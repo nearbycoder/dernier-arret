@@ -1,0 +1,20 @@
+// Console helper for viewer.html: `await (await import('/src/engine/fx/live.js')).default()` → window.X (step, save, view, expo, amp, job/wait). Shots go to tools/fx/shotd.py.
+export default async function live() {
+  for (let i = 0; i < 100 && !window.__viewer?.ok; i++) await new Promise(r => setTimeout(r, 100));
+  const V = window.__viewer, E = V.engine, d = E.device, q = d.queue; V.manual = true; const { fx } = await import('/src/engine/fx/shared.ts'), xb = (await import('/src/engine/passes/exposure.ts')).exposureBuffer(d); window.fx = fx;
+  const X = window.X = { R: null, V, E, fx,
+    async step(n, dt = 1 / 60, f) { for (let i = 0; i < n; i++) { f?.(i); V.step(1, dt); if (i % 4 === 3) await q.onSubmittedWorkDone(); } await q.onSubmittedWorkDone(); },
+    async save(name, crop) { let b = await V.shot(); if (crop) { const m = await createImageBitmap(b, ...crop), o = new OffscreenCanvas(crop[2], crop[3]); o.getContext('2d').drawImage(m, 0, 0); b = await o.convertToBlob({ type: 'image/png' }); } await fetch('http://127.0.0.1:5199/' + name, { method: 'POST', body: b }); return b.size; },
+    async strip(name, times, setup, w = 800) { const cs = []; let t = 0; setup?.(); for (const x of times) { const n = Math.round((x - t) * 60); if (n > 0) await X.step(n); t = x; cs.push(await createImageBitmap(await V.shot())); } const h = Math.round(w * cs[0].height / cs[0].width), c = Math.ceil(Math.sqrt(cs.length)), o = new OffscreenCanvas(c * w, Math.ceil(cs.length / c) * h), g = o.getContext('2d'); cs.forEach((b, i) => g.drawImage(b, (i % c) * w, Math.floor(i / c) * h, w, h)); await fetch('http://127.0.0.1:5199/' + name, { method: 'POST', body: await o.convertToBlob({ type: 'image/png' }) }); },
+    /** contact sheet: one tile per setup function */
+    async sheet(name, setups, n = 12, w = 800) { const cs = []; for (const f of setups) { f(); await X.step(n); cs.push(await createImageBitmap(await V.shot())); } const h = Math.round(w * cs[0].height / cs[0].width), c = Math.ceil(Math.sqrt(cs.length)), o = new OffscreenCanvas(c * w, Math.ceil(cs.length / c) * h), g = o.getContext('2d'); cs.forEach((b, i) => g.drawImage(b, (i % c) * w, Math.floor(i / c) * h, w, h)); await fetch('http://127.0.0.1:5199/' + name, { method: 'POST', body: await o.convertToBlob({ type: 'image/png' }) }); },
+    view(n) { const s = V.level.shots.find(s => s.name === n); V.cam([...s.pos], s.yaw, s.pitch, 78); },
+    async expo() { const b = d.createBuffer({ size: 32, usage: 9 }), e = d.createCommandEncoder(); e.copyBufferToBuffer(xb, 0, b, 0, 32); q.submit([e.finish()]); await b.mapAsync(1); return [...new Float32Array(b.getMappedRange())].map(x => +x.toFixed(3)); },
+    /** ms per pass: encodes a pass K times in one frame and divides, so other apps sharing the GPU matter little */
+    async amp(names = ['fog', 'particles', 'taa', 'exposure', 'bloom', 'lens'], K = 17, reps = 9) { const one = async k => { const p = fx.dbg[k], o = p?.encode; if (p) p.encode = function (enc, f) { const c = f.color, dt = f.dt; for (let i = 0; i < K; i++) { f.color = c; if (i) f.dt = 0; o.call(this, enc, f); } f.dt = dt; }; V.step(1); await q.onSubmittedWorkDone(); const t = performance.now(); V.step(1); V.step(1); await q.onSubmittedWorkDone(); const r = (performance.now() - t) / 2; if (p) p.encode = o; return r; };
+      const D = {}, B = [], med = a => a.sort((x, y) => x - y)[a.length >> 1]; for (let r = 0; r < reps; r++) for (const k of names) { const b = await one('base'), x = await one(k); B.push(b); (D[k] ??= []).push((x - b) / (K - 1)); }
+      const o = { base: +med(B).toFixed(2) }; for (const k of names) { const a = D[k]; o[k] = [+med(a).toFixed(3), +a[a.length >> 2].toFixed(3), +a[(a.length * 3) >> 2].toFixed(3)]; } return o; },   // [median, q1, q3] of paired differences
+    job(f) { X.R = null; f().then(r => X.R = { r: r ?? 'ok', e: V.errors.slice(0, 5) }, e => X.R = { fail: String(e?.stack || e) }); return 1; },
+    async wait(s = 13) { for (let i = 0; i < s * 10 && !X.R; i++) await new Promise(r => setTimeout(r, 100)); return X.R; } };
+  return X;
+}

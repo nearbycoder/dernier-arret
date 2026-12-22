@@ -1,0 +1,107 @@
+[
+ {
+  "title": "PaintedMetal009 (ambientCG)",
+  "author": "Lennart Demes / ambientCG",
+  "licence": "CC0-1.0",
+  "source": "https://ambientcg.com/a/PaintedMetal009",
+  "usedFor": "train paint chipping/height detail"
+ },
+ {
+  "title": "Rust004 (ambientCG)",
+  "author": "Lennart Demes / ambientCG",
+  "licence": "CC0-1.0",
+  "source": "https://ambientcg.com/a/Rust004",
+  "usedFor": "train corrosion colour + normals"
+ },
+ {
+  "title": "Rust006 (ambientCG)",
+  "author": "Lennart Demes / ambientCG",
+  "licence": "CC0-1.0",
+  "source": "https://ambientcg.com/a/Rust006",
+  "usedFor": "train corrosion colour"
+ },
+ {
+  "title": "Scratches002 (ambientCG)",
+  "author": "Lennart Demes / ambientCG",
+  "licence": "CC0-1.0",
+  "source": "https://ambientcg.com/a/Scratches002",
+  "usedFor": "scratches on glass, steel, paint"
+ },
+ {
+  "title": "Fingerprints002 (ambientCG)",
+  "author": "Lennart Demes / ambientCG",
+  "licence": "CC0-1.0",
+  "source": "https://ambientcg.com/a/Fingerprints002",
+  "usedFor": "smears on glass and stainless"
+ },
+ {
+  "title": "SurfaceImperfections003 (ambientCG)",
+  "author": "Lennart Demes / ambientCG",
+  "licence": "CC0-1.0",
+  "source": "https://ambientcg.com/a/SurfaceImperfections003",
+  "usedFor": "train roughness variation"
+ },
+ {
+  "title": "Rubber004 (ambientCG)",
+  "author": "Lennart Demes / ambientCG",
+  "licence": "CC0-1.0",
+  "source": "https://ambientcg.com/a/Rubber004",
+  "usedFor": "gasket / tyre normals"
+ },
+ {
+  "title": "Fabric030 (ambientCG)",
+  "author": "Lennart Demes / ambientCG",
+  "licence": "CC0-1.0",
+  "source": "https://ambientcg.com/a/Fabric030",
+  "usedFor": "seat moquette weave, canvas"
+ },
+ {
+  "title": "linoleum_brown (Poly Haven)",
+  "author": "Poly Haven",
+  "licence": "CC0-1.0",
+  "source": "https://polyhaven.com/a/linoleum_brown",
+  "usedFor": "train floor"
+ },
+ {
+  "title": "leather_white (Poly Haven)",
+  "author": "Poly Haven",
+  "licence": "CC0-1.0",
+  "source": "https://polyhaven.com/a/leather_white",
+  "usedFor": "vinyl seat grain (normal map)"
+ },
+ {
+  "title": "rusty_metal_04 (Poly Haven)",
+  "author": "Poly Haven",
+  "licence": "CC0-1.0",
+  "source": "https://polyhaven.com/a/rusty_metal_04",
+  "usedFor": "undercarriage metal"
+ },
+ {
+  "title": "Backpack",
+  "author": "lizedwards",
+  "licence": "CC-BY-4.0",
+  "source": "https://sketchfab.com/3d-models/94f5ad3433c54aa788cd0d65463027aa",
+  "usedFor": "abandoned bag in the train cars (decimated, re-textured to 1K)"
+ },
+ {
+  "title": "Worn leather handbag",
+  "author": "thesidekick",
+  "licence": "CC-BY-4.0",
+  "source": "https://sketchfab.com/3d-models/0732e0dfee7747e49cef95f3d179d880",
+  "usedFor": "abandoned handbag in the train cars (decimated, re-textured to 1K)"
+ },
+ {
+  "title": "Barlow Condensed (font)",
+  "author": "Jeremy Tribby / The Barlow Project Authors",
+  "licence": "OFL-1.1",
+  "source": "https://fonts.google.com/specimen/Barlow+Condensed",
+  "usedFor": "lettering baked into train signage textures"
+ },
+ {
+  "title": "Permanent Marker (font)",
+  "author": "Font Diner",
+  "licence": "Apache-2.0",
+  "source": "https://fonts.google.com/specimen/Permanent+Marker",
+  "usedFor": "graffiti lettering baked into train textures"
+ }
+]

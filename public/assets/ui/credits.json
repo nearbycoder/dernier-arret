@@ -1,0 +1,3962 @@
+[
+ {
+  "title": "Asphalt 02",
+  "author": "Rob Tuytel",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/asphalt_02",
+  "usedFor": "station architecture material",
+  "area": "station"
+ },
+ {
+  "title": "Asphalt Floor",
+  "author": "eye-candy.xyz",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/asphalt_floor",
+  "usedFor": "station architecture material",
+  "area": "station"
+ },
+ {
+  "title": "Broken Brick Wall",
+  "author": "Amal Kumar",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/broken_brick_wall",
+  "usedFor": "station architecture material",
+  "area": "station"
+ },
+ {
+  "title": "Brown Mud 02",
+  "author": "Rob Tuytel",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/brown_mud_02",
+  "usedFor": "station architecture material",
+  "area": "station"
+ },
+ {
+  "title": "Concrete Debris",
+  "author": "Amal Kumar",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/concrete_debris",
+  "usedFor": "station architecture material",
+  "area": "station"
+ },
+ {
+  "title": "Concrete Floor Damaged 01",
+  "author": "Rob Tuytel",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/concrete_floor_damaged_01",
+  "usedFor": "station architecture material",
+  "area": "station"
+ },
+ {
+  "title": "Concrete Layers 02",
+  "author": "Rob Tuytel",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/concrete_layers_02",
+  "usedFor": "station architecture material",
+  "area": "station"
+ },
+ {
+  "title": "Concrete Wall 008",
+  "author": "Dario Barresi, Charlotte Baglioni",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/concrete_wall_008",
+  "usedFor": "station architecture material",
+  "area": "station"
+ },
+ {
+  "title": "Damaged Plaster",
+  "author": "Amal Kumar",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/damaged_plaster",
+  "usedFor": "station architecture material",
+  "area": "station"
+ },
+ {
+  "title": "Dirty Concrete",
+  "author": "Rob Tuytel",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/dirty_concrete",
+  "usedFor": "station architecture material",
+  "area": "station"
+ },
+ {
+  "title": "Gravel Floor 02",
+  "author": "Jenelle van Heerden, Dimitrios Savva",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/gravel_floor_02",
+  "usedFor": "station architecture material",
+  "area": "station"
+ },
+ {
+  "title": "Green Metal Rust",
+  "author": "Rob Tuytel",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/green_metal_rust",
+  "usedFor": "station architecture material",
+  "area": "station"
+ },
+ {
+  "title": "Grey Plaster 03",
+  "author": "Rob Tuytel",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/grey_plaster_03",
+  "usedFor": "station architecture material",
+  "area": "station"
+ },
+ {
+  "title": "Old Planks 02",
+  "author": "Rob Tuytel",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/old_planks_02",
+  "usedFor": "station architecture material",
+  "area": "station"
+ },
+ {
+  "title": "Peeling Painted Wall",
+  "author": "Dimitrios Savva",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/peeling_painted_wall",
+  "usedFor": "station architecture material",
+  "area": "station"
+ },
+ {
+  "title": "Rough Plaster Brick 02",
+  "author": "Rob Tuytel",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/rough_plaster_brick_02",
+  "usedFor": "station architecture material",
+  "area": "station"
+ },
+ {
+  "title": "Rust Coarse 01",
+  "author": "Dimitrios Savva, Rico Cilliers",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/rust_coarse_01",
+  "usedFor": "station architecture material",
+  "area": "station"
+ },
+ {
+  "title": "Rusty Metal 02",
+  "author": "Rob Tuytel",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/rusty_metal_02",
+  "usedFor": "station architecture material",
+  "area": "station"
+ },
+ {
+  "title": "Heap of construction old debris bricks",
+  "author": "matousekfoto",
+  "licence": "CC BY 4.0",
+  "source": "https://sketchfab.com/3d-models/f76f6ec4e06f4e5d9e1f7273a5bff619",
+  "usedFor": "collapse / tunnel rubble (levelled, decimated)",
+  "area": "station"
+ },
+ {
+  "title": "Debris concrete junk",
+  "author": "matousekfoto",
+  "licence": "CC BY 4.0",
+  "source": "https://sketchfab.com/3d-models/3f161258ebde4bd8afc98e57c9e06890",
+  "usedFor": "collapse / tunnel rubble (levelled, decimated)",
+  "area": "station"
+ },
+ {
+  "title": "Heap of construction debris bricks",
+  "author": "matousekfoto",
+  "licence": "CC BY 4.0",
+  "source": "https://sketchfab.com/3d-models/90da4fea10344039af1524951f907342",
+  "usedFor": "collapse / tunnel rubble (levelled, decimated)",
+  "area": "station"
+ },
+ {
+  "title": "Destroyed construction debris",
+  "author": "matousekfoto",
+  "licence": "CC BY 4.0",
+  "source": "https://sketchfab.com/3d-models/f08a177759244ed4a944f61b1622c7c2",
+  "usedFor": "collapse / tunnel rubble (levelled, decimated)",
+  "area": "station"
+ },
+ {
+  "title": "Set of 4 Concrete rubble chunks",
+  "author": "matousekfoto",
+  "licence": "CC BY 4.0",
+  "source": "https://sketchfab.com/3d-models/0d654a6e33624665ad20c5191f5d9d95",
+  "usedFor": "collapse / tunnel rubble (levelled, decimated)",
+  "area": "station"
+ },
+ {
+  "title": "PaintedMetal009 (ambientCG)",
+  "author": "Lennart Demes / ambientCG",
+  "licence": "CC0 1.0",
+  "source": "https://ambientcg.com/a/PaintedMetal009",
+  "usedFor": "train paint chipping/height detail",
+  "area": "rolling stock"
+ },
+ {
+  "title": "Rust004 (ambientCG)",
+  "author": "Lennart Demes / ambientCG",
+  "licence": "CC0 1.0",
+  "source": "https://ambientcg.com/a/Rust004",
+  "usedFor": "train corrosion colour + normals",
+  "area": "rolling stock"
+ },
+ {
+  "title": "Rust006 (ambientCG)",
+  "author": "Lennart Demes / ambientCG",
+  "licence": "CC0 1.0",
+  "source": "https://ambientcg.com/a/Rust006",
+  "usedFor": "train corrosion colour",
+  "area": "rolling stock"
+ },
+ {
+  "title": "Scratches002 (ambientCG)",
+  "author": "Lennart Demes / ambientCG",
+  "licence": "CC0 1.0",
+  "source": "https://ambientcg.com/a/Scratches002",
+  "usedFor": "scratches on glass, steel, paint",
+  "area": "rolling stock"
+ },
+ {
+  "title": "Fingerprints002 (ambientCG)",
+  "author": "Lennart Demes / ambientCG",
+  "licence": "CC0 1.0",
+  "source": "https://ambientcg.com/a/Fingerprints002",
+  "usedFor": "smears on glass and stainless",
+  "area": "rolling stock"
+ },
+ {
+  "title": "SurfaceImperfections003 (ambientCG)",
+  "author": "Lennart Demes / ambientCG",
+  "licence": "CC0 1.0",
+  "source": "https://ambientcg.com/a/SurfaceImperfections003",
+  "usedFor": "train roughness variation",
+  "area": "rolling stock"
+ },
+ {
+  "title": "Rubber004 (ambientCG)",
+  "author": "Lennart Demes / ambientCG",
+  "licence": "CC0 1.0",
+  "source": "https://ambientcg.com/a/Rubber004",
+  "usedFor": "gasket / tyre normals",
+  "area": "rolling stock"
+ },
+ {
+  "title": "Fabric030 (ambientCG)",
+  "author": "Lennart Demes / ambientCG",
+  "licence": "CC0 1.0",
+  "source": "https://ambientcg.com/a/Fabric030",
+  "usedFor": "seat moquette weave, canvas",
+  "area": "rolling stock"
+ },
+ {
+  "title": "linoleum_brown (Poly Haven)",
+  "author": "Poly Haven",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/linoleum_brown",
+  "usedFor": "train floor",
+  "area": "rolling stock"
+ },
+ {
+  "title": "leather_white (Poly Haven)",
+  "author": "Poly Haven",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/leather_white",
+  "usedFor": "vinyl seat grain (normal map)",
+  "area": "rolling stock"
+ },
+ {
+  "title": "rusty_metal_04 (Poly Haven)",
+  "author": "Poly Haven",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/rusty_metal_04",
+  "usedFor": "undercarriage metal",
+  "area": "rolling stock"
+ },
+ {
+  "title": "Backpack",
+  "author": "lizedwards",
+  "licence": "CC BY 4.0",
+  "source": "https://sketchfab.com/3d-models/94f5ad3433c54aa788cd0d65463027aa",
+  "usedFor": "abandoned bag in the train cars (decimated, re-textured to 1K)",
+  "area": "rolling stock"
+ },
+ {
+  "title": "Worn leather handbag",
+  "author": "thesidekick",
+  "licence": "CC BY 4.0",
+  "source": "https://sketchfab.com/3d-models/0732e0dfee7747e49cef95f3d179d880",
+  "usedFor": "abandoned handbag in the train cars (decimated, re-textured to 1K)",
+  "area": "rolling stock"
+ },
+ {
+  "title": "Barlow Condensed (font)",
+  "author": "Jeremy Tribby / The Barlow Project Authors",
+  "licence": "OFL-1.1",
+  "source": "https://fonts.google.com/specimen/Barlow+Condensed",
+  "usedFor": "lettering baked into train signage textures",
+  "area": "rolling stock"
+ },
+ {
+  "title": "Permanent Marker (font)",
+  "author": "Font Diner",
+  "licence": "Apache-2.0",
+  "source": "https://fonts.google.com/specimen/Permanent+Marker",
+  "usedFor": "graffiti lettering baked into train textures",
+  "area": "rolling stock"
+ },
+ {
+  "title": "Accordion -- Polycam LiDAR",
+  "author": "cpheinrich",
+  "licence": "CC BY 4.0",
+  "source": "https://sketchfab.com/3d-models/59553fbb097e41d9a80a9406fbc0c4f9",
+  "usedFor": "prop: accordion (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Ammo Box",
+  "author": "DanKit",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/ammo_box",
+  "usedFor": "prop: ammo_can (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Old Ammo Crate",
+  "author": "Geoffroy.Sainte.Catherine",
+  "licence": "CC BY 4.0",
+  "source": "https://sketchfab.com/3d-models/320d935472354cc79590bc35ade9d855",
+  "usedFor": "prop: ammo_crate (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Old Soviet Backpack",
+  "author": "twilightfox",
+  "licence": "CC BY 4.0",
+  "source": "https://sketchfab.com/3d-models/bb89dfa7ec13478e85645497dfeafdcd",
+  "usedFor": "prop: backpack_olive (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Backpack (photogrammetry)",
+  "author": "smallpoly",
+  "licence": "CC BY 4.0",
+  "source": "https://sketchfab.com/3d-models/d4b6b11d41ea401e98384401df735c12",
+  "usedFor": "prop: backpack_tan (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Baguette",
+  "author": "terrielsimmons",
+  "licence": "CC BY 4.0",
+  "source": "https://sketchfab.com/3d-models/ba8e9641ce0b433bbcb0416e035a9079",
+  "usedFor": "prop: baguette (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Bandage Roll",
+  "author": "Tactical_Beard",
+  "licence": "CC BY 4.0",
+  "source": "https://sketchfab.com/3d-models/dd33fad87aec468daeb0398ea4a6389f",
+  "usedFor": "prop: bandage_roll (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Barrel 03",
+  "author": "Serhii Khromov",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/barrel_03",
+  "usedFor": "prop: barrel_blue (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Barrel 02",
+  "author": "Jorge Camacho",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/Barrel_02",
+  "usedFor": "prop: barrel_plastic (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Barrel_01",
+  "author": "Jorge Camacho",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/Barrel_01",
+  "usedFor": "prop: barrel_red (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Barricade fence (Game ready)",
+  "author": "PT34",
+  "licence": "CC BY 4.0",
+  "source": "https://sketchfab.com/3d-models/cecaa44a38374162b79b0c8b4e64f987",
+  "usedFor": "prop: barrier_vauban (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Beer Bottle",
+  "author": "rodrigogelmi",
+  "licence": "CC BY 4.0",
+  "source": "https://sketchfab.com/3d-models/c3de7f8b092e4092aef14d4ffc9fac7f",
+  "usedFor": "prop: beer_bottle (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Rusty Bicycle",
+  "author": "zachiar",
+  "licence": "CC BY 4.0",
+  "source": "https://sketchfab.com/3d-models/08d23d386ea54399bf56e5f01a392674",
+  "usedFor": "prop: bicycle (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "smartinius body bag 3D asset",
+  "author": "smartinius",
+  "licence": "CC BY 4.0",
+  "source": "https://sketchfab.com/3d-models/48d33832605545828f8297b64ddf599d",
+  "usedFor": "prop: body_bag_a, body_bag_b, body_bag_c (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Low Poly Dead Body Covered Game Ready",
+  "author": "Arthur.Zim",
+  "licence": "CC BY 4.0",
+  "source": "https://sketchfab.com/3d-models/1e6ae13f6c2e46429eaca4d22d8bdbaa",
+  "usedFor": "prop: body_covered (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Bones",
+  "author": "Fox.joshua",
+  "licence": "CC BY 4.0",
+  "source": "https://sketchfab.com/3d-models/925518d5d7ef4c7c94aa89c4b57ab394",
+  "usedFor": "prop: bone_a, bone_b, bone_c (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Old Books",
+  "author": "zian_0912",
+  "licence": "CC BY 4.0",
+  "source": "https://sketchfab.com/3d-models/f92ca232c92648a2aa28fa1ca3f9b907",
+  "usedFor": "prop: books (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Plastic Water Bottle",
+  "author": "TheRoutine",
+  "licence": "CC BY 4.0",
+  "source": "https://sketchfab.com/3d-models/731efe2635c9472c9c1e4fdb1f8fbd13",
+  "usedFor": "prop: bottle_water (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Red rose",
+  "author": "thesidekick",
+  "licence": "CC BY 4.0",
+  "source": "https://sketchfab.com/3d-models/74520e87c3ed46898668c83356dd9cfa",
+  "usedFor": "prop: bouquet_a, bouquet_wilted, rose (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Brick - Weathered - Low Poly - (Photoscanned)",
+  "author": "mcdougall57",
+  "licence": "CC BY 4.0",
+  "source": "https://sketchfab.com/3d-models/dbb2dc5a1f214d2eb07b53f5b545a83a",
+  "usedFor": "prop: brick (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "photogrammetry pull broken bricks",
+  "author": "deathcow",
+  "licence": "CC BY 4.0",
+  "source": "https://sketchfab.com/3d-models/c8999bf052204dbf9b4bbba52d42dea0",
+  "usedFor": "prop: bricks_burst (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Heap of construction old debris bricks",
+  "author": "matousekfoto",
+  "licence": "CC BY 4.0",
+  "source": "https://sketchfab.com/3d-models/f76f6ec4e06f4e5d9e1f7273a5bff619",
+  "usedFor": "prop: bricks_heap (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Old Suitcase // Game Ready",
+  "author": "Xlay3D",
+  "licence": "CC BY 4.0",
+  "source": "https://sketchfab.com/3d-models/1c927d3999e643bcaba078f03b7b2ee7",
+  "usedFor": "prop: briefcase (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Plastic Broom",
+  "author": "L",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/plastic_broom",
+  "usedFor": "prop: broom (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Old rusty bucket",
+  "author": "matousekfoto",
+  "licence": "CC BY 4.0",
+  "source": "https://sketchfab.com/3d-models/ae38b190d00843beabb31b6033383a73",
+  "usedFor": "prop: bucket_zinc (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Burned-out Cars",
+  "author": "kryik1023",
+  "licence": "CC BY 4.0",
+  "source": "https://sketchfab.com/3d-models/701066df6b914fd08318524c7ccd96a7",
+  "usedFor": "prop: burnt_car_a (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Burnt engine",
+  "author": "matousekfoto",
+  "licence": "CC BY 4.0",
+  "source": "https://sketchfab.com/3d-models/48c71ebadc8f402b8ee9dbe1aa0add4d",
+  "usedFor": "prop: burnt_engine (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Portable Gas Camping Stove",
+  "author": "GameDevNick",
+  "licence": "CC BY 4.0",
+  "source": "https://sketchfab.com/3d-models/4737490cbb4845c48ce6643ac3ddba86",
+  "usedFor": "prop: camp_stove (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Campfire fire pit hole ash with stones",
+  "author": "matousekfoto",
+  "licence": "CC BY 4.0",
+  "source": "https://sketchfab.com/3d-models/9ef5ef02ba7e4ac1a2ed3e8e379a6eed",
+  "usedFor": "prop: campfire_ash (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Long Life Food",
+  "author": "Mia Pecina Zorko",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/long_life_food",
+  "usedFor": "prop: can_beans, can_tomato, milk_carton, sardines (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Can Rusted",
+  "author": "Rahul Chaudhary",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/can_rusted",
+  "usedFor": "prop: can_rusted (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Candles",
+  "author": "thegraphicsgeek",
+  "licence": "CC BY 4.0",
+  "source": "https://sketchfab.com/3d-models/92bb9f59fd9046b1beb9dca6b21489e2",
+  "usedFor": "prop: candles_tall (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Cardboard Box 01",
+  "author": "Rahul Chaudhary",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/cardboard_box_01",
+  "usedFor": "prop: cardboard_box (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Old Paper & Cardboard Boxes",
+  "author": "toomanydemons",
+  "licence": "CC BY 4.0",
+  "source": "https://sketchfab.com/3d-models/72a4804f8a4d4de18e59abb60b81c54f",
+  "usedFor": "prop: cardboard_heap (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Cardboard transport shipping box",
+  "author": "3dhdscan",
+  "licence": "CC BY 4.0",
+  "source": "https://sketchfab.com/3d-models/7ec06f3b181c47149d31b521b87ed799",
+  "usedFor": "prop: carton_long (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Cash Register 01",
+  "author": "Joe Seabuhr",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/CashRegister_01",
+  "usedFor": "prop: cash_register (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Cement Bag",
+  "author": "PierreB3D",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/cement_bag",
+  "usedFor": "prop: cement_bag (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Plastic Monobloc Chair 01",
+  "author": "Kuutti Siitonen",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/plastic_monobloc_chair_01",
+  "usedFor": "prop: chair_monobloc (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "School Chair 01",
+  "author": "Ethan Place",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/SchoolChair_01",
+  "usedFor": "prop: chair_school (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Painted Wooden Chair 01",
+  "author": "Kuutti Siitonen",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/painted_wooden_chair_01",
+  "usedFor": "prop: chair_wood (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Hoodie",
+  "author": "Badboy17Aiden",
+  "licence": "CC BY 4.0",
+  "source": "https://sketchfab.com/3d-models/6dca9cd855a8441881f0b324236cf325",
+  "usedFor": "prop: clothes_heap (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Old Caffee Vending Machine",
+  "author": "gorzi90",
+  "licence": "CC BY 4.0",
+  "source": "https://sketchfab.com/3d-models/eb605bea59574e43a6abc4109798d36d",
+  "usedFor": "prop: coffee_machine (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Concrete Road Barrier 02",
+  "author": "Amal Kumar",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/concrete_road_barrier_02",
+  "usedFor": "prop: concrete_barrier (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Concrete Road Barrier",
+  "author": "Amal Kumar",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/concrete_road_barrier",
+  "usedFor": "prop: concrete_barrier_bw (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Set of 4 Concrete rubble chunks",
+  "author": "matousekfoto",
+  "licence": "CC BY 4.0",
+  "source": "https://sketchfab.com/3d-models/0d654a6e33624665ad20c5191f5d9d95",
+  "usedFor": "prop: concrete_chunk_a, concrete_chunk_b, concrete_chunk_c, concrete_chunk_d (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Rusted corrugated panels",
+  "author": "sousinho",
+  "licence": "CC BY 4.0",
+  "source": "https://sketchfab.com/3d-models/ea06568a9e304ecc806cb7cb0552e269",
+  "usedFor": "prop: corrugated_a (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Plastic Crate 01",
+  "author": "PierreB3D",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/plastic_crate_01",
+  "usedFor": "prop: crate_milk (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Plastic Crate 03",
+  "author": "Pacific Penguin",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/plastic_crate_03",
+  "usedFor": "prop: crate_red (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Wooden Crate 01",
+  "author": "James Ray Cock",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/wooden_crate_01",
+  "usedFor": "prop: crate_wood_a (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Wooden Crate 02",
+  "author": "James Ray Cock, Jurita Burger",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/wooden_crate_02",
+  "usedFor": "prop: crate_wood_b (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Plastic Crate 02",
+  "author": "Fabi_G",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/plastic_crate_02",
+  "usedFor": "prop: crate_yellow (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Crowbar 01",
+  "author": "Alexander Otterbeck",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/crowbar_01",
+  "usedFor": "prop: crowbar (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Vintage Crutches 01",
+  "author": "James Ray Cock",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/vintage_crutches_01",
+  "usedFor": "prop: crutches (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Metal Office Desk",
+  "author": "Ulan Cabanilla",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/metal_office_desk",
+  "usedFor": "prop: desk_metal (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Dirty Football",
+  "author": "Rohit Seervi",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/dirty_football",
+  "usedFor": "prop: football (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "LPG Gas Cylinder",
+  "author": "lord_hypersonic",
+  "licence": "CC BY 4.0",
+  "source": "https://sketchfab.com/3d-models/18ca9f4949fa4682a530af2fa29f6191",
+  "usedFor": "prop: gas_canister (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Small Lpg Tank",
+  "author": "Ulan Cabanilla",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/small_lpg_tank",
+  "usedFor": "prop: gas_tank_small (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Portable Generator",
+  "author": "James Ray Cock",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/portable_generator",
+  "usedFor": "prop: generator (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Hospital Stretcher",
+  "author": "gunnarcorrea",
+  "licence": "CC BY 4.0",
+  "source": "https://sketchfab.com/3d-models/a74239ec0dfe454a906c339071855d87",
+  "usedFor": "prop: gurney_covered (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Hand Truck",
+  "author": "Mutanzom3D",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/hand_truck",
+  "usedFor": "prop: hand_truck (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Worn leather handbag",
+  "author": "thesidekick",
+  "licence": "CC BY 4.0",
+  "source": "https://sketchfab.com/3d-models/0732e0dfee7747e49cef95f3d179d880",
+  "usedFor": "prop: handbag (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Homeless shelter",
+  "author": "matousekfoto",
+  "licence": "CC BY 4.0",
+  "source": "https://sketchfab.com/3d-models/c80b6d7e31bf42f3a85593792c3f9121",
+  "usedFor": "prop: homeless_shelter (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Old hospital bed (PBR|GR)",
+  "author": "tris09",
+  "licence": "CC BY 4.0",
+  "source": "https://sketchfab.com/3d-models/3b2ccb0cc5fc4dda8c929300ccd3d49c",
+  "usedFor": "prop: hospital_bed (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "IV Pole",
+  "author": "Mountrise",
+  "licence": "CC BY 4.0",
+  "source": "https://sketchfab.com/3d-models/76521e2f71704b1986cf5ac54368b14f",
+  "usedFor": "prop: iv_stand_bag (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Jeans Jacket #AgisoftClothesChallenge",
+  "author": "Sircher",
+  "licence": "CC BY 4.0",
+  "source": "https://sketchfab.com/3d-models/4348be24475c45dd9a5bdf6e62ba7ebc",
+  "usedFor": "prop: jacket_heap, jean_jacket (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Plastic Jerrycan",
+  "author": "Ulan Cabanilla",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/plastic_jerrycan",
+  "usedFor": "prop: jerrycan_plastic (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Metal Jerrycan",
+  "author": "Sean Buckley",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/metal_jerrycan",
+  "usedFor": "prop: jerrycan_red (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Rusty Petrol can",
+  "author": "matousekfoto",
+  "licence": "CC BY 4.0",
+  "source": "https://sketchfab.com/3d-models/675aa59ec1d945b784812ab6277d7903",
+  "usedFor": "prop: jerrycan_rust (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Plastic Bottle Gallon",
+  "author": "Rahul Chaudhary",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/plastic_bottle_gallon",
+  "usedFor": "prop: jug_plastic (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Ladder Sectioned 01",
+  "author": "MP",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/ladder_sectioned_01",
+  "usedFor": "prop: ladder_alu (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Wooden Ladder",
+  "author": "Miroslav Turura",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/wooden_ladder",
+  "usedFor": "prop: ladder_wood (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Street Garbage",
+  "author": "thunderpwn",
+  "licence": "CC BY 4.0",
+  "source": "https://sketchfab.com/3d-models/ac3cbefaaaaa4719bd2410bffc2556bb",
+  "usedFor": "prop: litter_06, litter_07, litter_11, litter_13 (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Old Mattress",
+  "author": "Quentin.Fontanel",
+  "licence": "CC BY 4.0",
+  "source": "https://sketchfab.com/3d-models/f8bca903fda348568e18adc33884103d",
+  "usedFor": "prop: mattress_bent (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Old dirty mattress",
+  "author": "kifir",
+  "licence": "CC BY 4.0",
+  "source": "https://sketchfab.com/3d-models/e914df64a021484a91613b38c28ee538",
+  "usedFor": "prop: mattress_flat (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Medical Supplies Collection",
+  "author": "theauditor",
+  "licence": "CC BY 4.0",
+  "source": "https://sketchfab.com/3d-models/eae9fc470e674c458791cf00b892340f",
+  "usedFor": "prop: medical_supplies (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "First AID",
+  "author": "Andrew_Fox",
+  "licence": "CC BY 4.0",
+  "source": "https://sketchfab.com/3d-models/ff57f112feb342aa9b87bf052e16f230",
+  "usedFor": "prop: medkit (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Megaphone 01",
+  "author": "Ethan Simon-Law",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/Megaphone_01",
+  "usedFor": "prop: megaphone (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Wooden Pallets",
+  "author": "erroratten",
+  "licence": "CC BY 4.0",
+  "source": "https://sketchfab.com/3d-models/dba5c00928cd400796d9f6fffdd724b3",
+  "usedFor": "prop: pallet (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Throw Pillows 01",
+  "author": "Serhii Khromov",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/throw_pillows_01",
+  "usedFor": "prop: pillow (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Set of wood Wood Planks",
+  "author": "sousinho",
+  "licence": "CC BY 4.0",
+  "source": "https://sketchfab.com/3d-models/1901d8f1e7354ea289860d29c6ba0046",
+  "usedFor": "prop: plank_a, plank_b, plank_c, plank_d, plank_e (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Stroller \"Malvina\" (USSR)",
+  "author": "sonreirse",
+  "licence": "CC BY 4.0",
+  "source": "https://sketchfab.com/3d-models/2d5a44bcd0f64721a1aee3f1ab4f278f",
+  "usedFor": "prop: pram (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Street Rat",
+  "author": "Sean Buckley",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/street_rat",
+  "usedFor": "prop: rat (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Police shield",
+  "author": "hukan008",
+  "licence": "CC BY 4.0",
+  "source": "https://sketchfab.com/3d-models/8c86db4c1565486f9e49edba540317b8",
+  "usedFor": "prop: riot_shield (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Debris concrete junk",
+  "author": "matousekfoto",
+  "licence": "CC BY 4.0",
+  "source": "https://sketchfab.com/3d-models/3f161258ebde4bd8afc98e57c9e06890",
+  "usedFor": "prop: rubble_concrete (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Destroyed construction debris",
+  "author": "matousekfoto",
+  "licence": "CC BY 4.0",
+  "source": "https://sketchfab.com/3d-models/f08a177759244ed4a944f61b1622c7c2",
+  "usedFor": "prop: rubble_demo (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "A Pile Of Concrete Debris - 3D Scan",
+  "author": "albentan2012",
+  "licence": "CC BY 4.0",
+  "source": "https://sketchfab.com/3d-models/194bec2429da4b74b3926ac981616da8",
+  "usedFor": "prop: rubble_fine (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Roof Rubble Pile Debris Tiles Scan PBR",
+  "author": "perz_scans",
+  "licence": "CC BY 4.0",
+  "source": "https://sketchfab.com/3d-models/c7544d9183c24ed3a716f8255536afa8",
+  "usedFor": "prop: rubble_roof (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "RUBBLE PILE - SCAN (Shadows not baked in)",
+  "author": "Colin.Greenall",
+  "licence": "CC BY 4.0",
+  "source": "https://sketchfab.com/3d-models/be4004fb62df4f6ab4869e1f7c339867",
+  "usedFor": "prop: rubble_slabs (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Sandbags",
+  "author": "Evanz",
+  "licence": "CC BY 4.0",
+  "source": "https://sketchfab.com/3d-models/8cda4370170746d393aa311a7c080c50",
+  "usedFor": "prop: sandbags_curve, sandbags_wall_a (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Portable Searchlight",
+  "author": "Elijah Cragg",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/portable_searchlight",
+  "usedFor": "prop: searchlight (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Security Camera 01",
+  "author": "Alexander Otterbeck, Yann Kervran",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/security_camera_01",
+  "usedFor": "prop: security_camera (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Steel Frame Shelves 01",
+  "author": "James Ray Cock",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/steel_frame_shelves_01",
+  "usedFor": "prop: shelves_steel (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Worn Rieker women leather shoe",
+  "author": "thesidekick",
+  "licence": "CC BY 4.0",
+  "source": "https://sketchfab.com/3d-models/2b65570e57ba4d0fa667b7858d441f99",
+  "usedFor": "prop: shoe_boot_red (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Party shoe for girls",
+  "author": "thesidekick",
+  "licence": "CC BY 4.0",
+  "source": "https://sketchfab.com/3d-models/0c5fe22847984344840c22e973874e35",
+  "usedFor": "prop: shoe_child (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Lasocki Shoe Black 3D Scan",
+  "author": "zdenkoroman",
+  "licence": "CC BY 4.0",
+  "source": "https://sketchfab.com/3d-models/0825f868a57a455c895e4f9b4613ca59",
+  "usedFor": "prop: shoe_dress (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Old Oxford Shoe",
+  "author": "inciprocal.com",
+  "licence": "CC BY 4.0",
+  "source": "https://sketchfab.com/3d-models/29a5ed053eab46a7af308215600985a2",
+  "usedFor": "prop: shoe_loafer (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Sledgehammer 01",
+  "author": "Dylan Guzman",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/sledgehammer_01",
+  "usedFor": "prop: sledgehammer (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Sleeping bag",
+  "author": "jhepic",
+  "licence": "CC BY 4.0",
+  "source": "https://sketchfab.com/3d-models/b1b452fe764a4cc9af3030f69939f506",
+  "usedFor": "prop: sleeping_bag (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Beer Can",
+  "author": "therendercode",
+  "licence": "CC BY 4.0",
+  "source": "https://sketchfab.com/3d-models/1a5e3960db804fb881ff879194eb348c",
+  "usedFor": "prop: soda_can (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Rusted Spade 01",
+  "author": "Blemonade",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/rusted_spade_01",
+  "usedFor": "prop: spade (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Spray Paint Bottles",
+  "author": "James Ray Cock",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/spray_paint_bottles",
+  "usedFor": "prop: spray_cans (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Rusty steel scrap pile",
+  "author": "matousekfoto",
+  "licence": "CC BY 4.0",
+  "source": "https://sketchfab.com/3d-models/c04d941a7ff344dd8ddec9a76b772c7e",
+  "usedFor": "prop: steel_scrap (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Rock 07",
+  "author": "Jenelle van Heerden",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/rock_07",
+  "usedFor": "prop: stone_a (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Rock 09",
+  "author": "Jenelle van Heerden",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/rock_09",
+  "usedFor": "prop: stone_b (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Folding Wooden Stool",
+  "author": "Ulan Cabanilla",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/folding_wooden_stool",
+  "usedFor": "prop: stool_folding (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Industrial Storage Cart",
+  "author": "Jule Bielitz",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/industrial_storage_cart",
+  "usedFor": "prop: storage_cart (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Stretcher",
+  "author": "re1monsen",
+  "licence": "CC BY 4.0",
+  "source": "https://sketchfab.com/3d-models/ec575b9c79b04a1fbda3f40e260d1cb5",
+  "usedFor": "prop: stretcher (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Suitcase",
+  "author": "sergeilihandristov",
+  "licence": "CC BY 4.0",
+  "source": "https://sketchfab.com/3d-models/73505b69be8f4be09194deafdd96c684",
+  "usedFor": "prop: suitcase_brown (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Vintage Suitcase",
+  "author": "Maximilian Schuster",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/vintage_suitcase",
+  "usedFor": "prop: suitcase_green, suitcase_stickers (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Suitcases",
+  "author": "Olli_one",
+  "licence": "CC BY 4.0",
+  "source": "https://sketchfab.com/3d-models/998cccab49ed496586994d9f4774daa0",
+  "usedFor": "prop: suitcase_stack (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Craft Teddy Bear Photogrammetry",
+  "author": "haniloo",
+  "licence": "CC BY 4.0",
+  "source": "https://sketchfab.com/3d-models/cb81496a28ba423eb5e3bd2149143bc8",
+  "usedFor": "prop: teddy (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Tool Cart",
+  "author": "Savva Zakharov",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/tool_cart",
+  "usedFor": "prop: tool_cart (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Metal Toolbox",
+  "author": "Mateusz Sadek",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/metal_toolbox",
+  "usedFor": "prop: toolbox (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Plastic Torch 6V",
+  "author": "James Cocks",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/pastic_torch_6v",
+  "usedFor": "prop: torch_6v (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Metal Trash Can",
+  "author": "GurJas Studios",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/metal_trash_can",
+  "usedFor": "prop: trash_can (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Trashbag",
+  "author": "Benny Weimer",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/trashbag",
+  "usedFor": "prop: trashbag (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Soviet Tricycle For Kids Redesign",
+  "author": "santyfrow",
+  "licence": "CC BY 4.0",
+  "source": "https://sketchfab.com/3d-models/faaf2b38d0f747ba904d8f37319b1a9c",
+  "usedFor": "prop: tricycle (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Television 01",
+  "author": "Gabriel Radić",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/Television_01",
+  "usedFor": "prop: tv_old (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Old Tyre",
+  "author": "MP",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/old_tyre",
+  "usedFor": "prop: tyre (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Elegant umbrella",
+  "author": "araon",
+  "licence": "CC BY 4.0",
+  "source": "https://sketchfab.com/3d-models/ca9bb8c8ffc640c6a9be8ad5f341c9c4",
+  "usedFor": "prop: umbrella (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Utility Box 01",
+  "author": "James Ray Cock",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/utility_box_01",
+  "usedFor": "prop: utility_box (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Wet Floor Sign 01",
+  "author": "Fran Calvente",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/WetFloorSign_01",
+  "usedFor": "prop: wet_floor_sign (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Rusted Wheel Rim 01",
+  "author": "John Hutcheson",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/rusted_wheel_rim_01",
+  "usedFor": "prop: wheel_rim (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Wheelchair 01",
+  "author": "Garreth Dean",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/wheelchair_01",
+  "usedFor": "prop: wheelchair (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Wine Bottles 01",
+  "author": "Rico Cilliers, Jurita Burger",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/wine_bottles_01",
+  "usedFor": "prop: wine_bottle_a, wine_bottle_b (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Waste construction wood",
+  "author": "matousekfoto",
+  "licence": "CC BY 4.0",
+  "source": "https://sketchfab.com/3d-models/4623014e273d4e38a6582a51c4a4fb7a",
+  "usedFor": "prop: wood_waste (decimated, re-baked, weathered)",
+  "area": "props"
+ },
+ {
+  "title": "Rusty Metal 02",
+  "author": "Rob Tuytel",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/rusty_metal_02",
+  "usedFor": "material of modelled props",
+  "area": "props"
+ },
+ {
+  "title": "Worn Planks",
+  "author": "Dimitrios Savva",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/worn_planks",
+  "usedFor": "material of modelled props",
+  "area": "props"
+ },
+ {
+  "title": "Rough Linen",
+  "author": "colormass, Rico Cilliers",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/rough_linen",
+  "usedFor": "material of modelled props",
+  "area": "props"
+ },
+ {
+  "title": "Granular Concrete",
+  "author": "Dario Barresi, Michael Jenkins",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/granular_concrete",
+  "usedFor": "material of modelled props",
+  "area": "props"
+ },
+ {
+  "title": "Green Metal Rust",
+  "author": "Rob Tuytel",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/green_metal_rust",
+  "usedFor": "material of modelled props",
+  "area": "props"
+ },
+ {
+  "title": "Red Brick Plaster Patch 02",
+  "author": "Rob Tuytel",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/red_brick_plaster_patch_02",
+  "usedFor": "material of modelled props",
+  "area": "props"
+ },
+ {
+  "title": "Terry Cloth",
+  "author": "colormass, Rico Cilliers",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/terry_cloth",
+  "usedFor": "material of modelled props",
+  "area": "props"
+ },
+ {
+  "title": "White Plaster Rough 01",
+  "author": "Rob Tuytel",
+  "licence": "CC0 1.0",
+  "source": "https://polyhaven.com/a/white_plaster_rough_01",
+  "usedFor": "material of modelled props",
+  "area": "props"
+ },
+ {
+  "title": "Leaking001 (ambientCG)",
+  "author": "Lennart Demes / ambientCG",
+  "licence": "CC0 1.0",
+  "source": "https://ambientcg.com/a/Leaking001",
+  "usedFor": "decal leak_moss_0",
+  "area": "posters and decals"
+ },
+ {
+  "title": "Leaking003 (ambientCG)",
+  "author": "Lennart Demes / ambientCG",
+  "licence": "CC0 1.0",
+  "source": "https://ambientcg.com/a/Leaking003",
+  "usedFor": "decal leak_moss_1",
+  "area": "posters and decals"
+ },
+ {
+  "title": "Leaking005 (ambientCG)",
+  "author": "Lennart Demes / ambientCG",
+  "licence": "CC0 1.0",
+  "source": "https://ambientcg.com/a/Leaking005",
+  "usedFor": "decal leak_grime",
+  "area": "posters and decals"
+ },
+ {
+  "title": "Leaking006 (ambientCG)",
+  "author": "Lennart Demes / ambientCG",
+  "licence": "CC0 1.0",
+  "source": "https://ambientcg.com/a/Leaking006",
+  "usedFor": "decal rust_run",
+  "area": "posters and decals"
+ },
+ {
+  "title": "Leaking007 (ambientCG)",
+  "author": "Lennart Demes / ambientCG",
+  "licence": "CC0 1.0",
+  "source": "https://ambientcg.com/a/Leaking007",
+  "usedFor": "decal base_moss_0",
+  "area": "posters and decals"
+ },
+ {
+  "title": "Leaking008 (ambientCG)",
+  "author": "Lennart Demes / ambientCG",
+  "licence": "CC0 1.0",
+  "source": "https://ambientcg.com/a/Leaking008",
+  "usedFor": "decal base_moss_1",
+  "area": "posters and decals"
+ },
+ {
+  "title": "Leaking009 (ambientCG)",
+  "author": "Lennart Demes / ambientCG",
+  "licence": "CC0 1.0",
+  "source": "https://ambientcg.com/a/Leaking009",
+  "usedFor": "decal base_moss_2",
+  "area": "posters and decals"
+ },
+ {
+  "title": "Leaking010A (ambientCG)",
+  "author": "Lennart Demes / ambientCG",
+  "licence": "CC0 1.0",
+  "source": "https://ambientcg.com/a/Leaking010A",
+  "usedFor": "decal leak_hole_0",
+  "area": "posters and decals"
+ },
+ {
+  "title": "Leaking011B (ambientCG)",
+  "author": "Lennart Demes / ambientCG",
+  "licence": "CC0 1.0",
+  "source": "https://ambientcg.com/a/Leaking011B",
+  "usedFor": "decal leak_hole_1",
+  "area": "posters and decals"
+ },
+ {
+  "title": "ChewingGum001 (ambientCG)",
+  "author": "Lennart Demes / ambientCG",
+  "licence": "CC0 1.0",
+  "source": "https://ambientcg.com/a/ChewingGum001",
+  "usedFor": "decal gum_0",
+  "area": "posters and decals"
+ },
+ {
+  "title": "ChewingGum002 (ambientCG)",
+  "author": "Lennart Demes / ambientCG",
+  "licence": "CC0 1.0",
+  "source": "https://ambientcg.com/a/ChewingGum002",
+  "usedFor": "decal gum_1",
+  "area": "posters and decals"
+ },
+ {
+  "title": "LeafSet005 (ambientCG)",
+  "author": "Lennart Demes / ambientCG",
+  "licence": "CC0 1.0",
+  "source": "https://ambientcg.com/a/LeafSet005",
+  "usedFor": "decals leaves",
+  "area": "posters and decals"
+ },
+ {
+  "title": "LeafSet010 (ambientCG)",
+  "author": "Lennart Demes / ambientCG",
+  "licence": "CC0 1.0",
+  "source": "https://ambientcg.com/a/LeafSet010",
+  "usedFor": "decals leaves",
+  "area": "posters and decals"
+ },
+ {
+  "title": "LeafSet024 (ambientCG)",
+  "author": "Lennart Demes / ambientCG",
+  "licence": "CC0 1.0",
+  "source": "https://ambientcg.com/a/LeafSet024",
+  "usedFor": "decals leaves",
+  "area": "posters and decals"
+ },
+ {
+  "title": "AbrilFatface (font)",
+  "author": "Veronika Burian, Jos Scaglione",
+  "licence": "OFL-1.1",
+  "source": "https://github.com/google/fonts",
+  "usedFor": "lettering rasterised into signs, posters and graffiti (font files are not shipped)",
+  "area": "posters and decals"
+ },
+ {
+  "title": "AlfaSlabOne (font)",
+  "author": "JM Sole",
+  "licence": "OFL-1.1",
+  "source": "https://github.com/google/fonts",
+  "usedFor": "lettering rasterised into signs, posters and graffiti (font files are not shipped)",
+  "area": "posters and decals"
+ },
+ {
+  "title": "Anton (font)",
+  "author": "Vernon Adams",
+  "licence": "OFL-1.1",
+  "source": "https://github.com/google/fonts",
+  "usedFor": "lettering rasterised into signs, posters and graffiti (font files are not shipped)",
+  "area": "posters and decals"
+ },
+ {
+  "title": "ArchivoBlack (font)",
+  "author": "Hector Gatti",
+  "licence": "OFL-1.1",
+  "source": "https://github.com/google/fonts",
+  "usedFor": "lettering rasterised into signs, posters and graffiti (font files are not shipped)",
+  "area": "posters and decals"
+ },
+ {
+  "title": "BagelFatOne (font)",
+  "author": "Kyung-won Kim",
+  "licence": "OFL-1.1",
+  "source": "https://github.com/google/fonts",
+  "usedFor": "lettering rasterised into signs, posters and graffiti (font files are not shipped)",
+  "area": "posters and decals"
+ },
+ {
+  "title": "BarlowCondensed (font)",
+  "author": "Jeremy Tribby",
+  "licence": "OFL-1.1",
+  "source": "https://github.com/google/fonts",
+  "usedFor": "lettering rasterised into signs, posters and graffiti (font files are not shipped)",
+  "area": "posters and decals"
+ },
+ {
+  "title": "BowlbyOne (font)",
+  "author": "vernon adams",
+  "licence": "OFL-1.1",
+  "source": "https://github.com/google/fonts",
+  "usedFor": "lettering rasterised into signs, posters and graffiti (font files are not shipped)",
+  "area": "posters and decals"
+ },
+ {
+  "title": "Cabin (font)",
+  "author": "Pablo Impallari",
+  "licence": "OFL-1.1",
+  "source": "https://github.com/google/fonts",
+  "usedFor": "lettering rasterised into signs, posters and graffiti (font files are not shipped)",
+  "area": "posters and decals"
+ },
+ {
+  "title": "CabinCondensed (font)",
+  "author": "Pablo Impallari",
+  "licence": "OFL-1.1",
+  "source": "https://github.com/google/fonts",
+  "usedFor": "lettering rasterised into signs, posters and graffiti (font files are not shipped)",
+  "area": "posters and decals"
+ },
+ {
+  "title": "Caprasimo (font)",
+  "author": "The DocRepair Project, Phaedra Charles, Flavia Zimbardi",
+  "licence": "OFL-1.1",
+  "source": "https://github.com/google/fonts",
+  "usedFor": "lettering rasterised into signs, posters and graffiti (font files are not shipped)",
+  "area": "posters and decals"
+ },
+ {
+  "title": "Chango (font)",
+  "author": "Manuel Lupez",
+  "licence": "OFL-1.1",
+  "source": "https://github.com/google/fonts",
+  "usedFor": "lettering rasterised into signs, posters and graffiti (font files are not shipped)",
+  "area": "posters and decals"
+ },
+ {
+  "title": "CormorantGaramond (font)",
+  "author": "Christian Thalmann (Catharsis Fonts)",
+  "licence": "OFL-1.1",
+  "source": "https://github.com/google/fonts",
+  "usedFor": "lettering rasterised into signs, posters and graffiti (font files are not shipped)",
+  "area": "posters and decals"
+ },
+ {
+  "title": "CourierPrime (font)",
+  "author": "Alan Dague-Greene, Quote-Unquote Apps",
+  "licence": "OFL-1.1",
+  "source": "https://github.com/google/fonts",
+  "usedFor": "lettering rasterised into signs, posters and graffiti (font files are not shipped)",
+  "area": "posters and decals"
+ },
+ {
+  "title": "CoveredByYourGrace (font)",
+  "author": "Kimberly Geswein",
+  "licence": "OFL-1.1",
+  "source": "https://github.com/google/fonts",
+  "usedFor": "lettering rasterised into signs, posters and graffiti (font files are not shipped)",
+  "area": "posters and decals"
+ },
+ {
+  "title": "DMSerifDisplay (font)",
+  "author": "Colophon Foundry, Frank Grießhammer",
+  "licence": "OFL-1.1",
+  "source": "https://github.com/google/fonts",
+  "usedFor": "lettering rasterised into signs, posters and graffiti (font files are not shipped)",
+  "area": "posters and decals"
+ },
+ {
+  "title": "Dokdo (font)",
+  "author": "FONTRIX",
+  "licence": "OFL-1.1",
+  "source": "https://github.com/google/fonts",
+  "usedFor": "lettering rasterised into signs, posters and graffiti (font files are not shipped)",
+  "area": "posters and decals"
+ },
+ {
+  "title": "GravitasOne (font)",
+  "author": "Riccardo De Franceschi",
+  "licence": "OFL-1.1",
+  "source": "https://github.com/google/fonts",
+  "usedFor": "lettering rasterised into signs, posters and graffiti (font files are not shipped)",
+  "area": "posters and decals"
+ },
+ {
+  "title": "JosefinSans (font)",
+  "author": "Santiago Orozco",
+  "licence": "OFL-1.1",
+  "source": "https://github.com/google/fonts",
+  "usedFor": "lettering rasterised into signs, posters and graffiti (font files are not shipped)",
+  "area": "posters and decals"
+ },
+ {
+  "title": "KaushanScript (font)",
+  "author": "Pablo Impallari",
+  "licence": "OFL-1.1",
+  "source": "https://github.com/google/fonts",
+  "usedFor": "lettering rasterised into signs, posters and graffiti (font files are not shipped)",
+  "area": "posters and decals"
+ },
+ {
+  "title": "KolkerBrush (font)",
+  "author": "Robert E. Leuschke",
+  "licence": "OFL-1.1",
+  "source": "https://github.com/google/fonts",
+  "usedFor": "lettering rasterised into signs, posters and graffiti (font files are not shipped)",
+  "area": "posters and decals"
+ },
+ {
+  "title": "LeagueGothic (font)",
+  "author": "The League of Moveable Type",
+  "licence": "OFL-1.1",
+  "source": "https://github.com/google/fonts",
+  "usedFor": "lettering rasterised into signs, posters and graffiti (font files are not shipped)",
+  "area": "posters and decals"
+ },
+ {
+  "title": "LibreBaskerville (font)",
+  "author": "Pablo Impallari, Rodrigo Fuenzalida",
+  "licence": "OFL-1.1",
+  "source": "https://github.com/google/fonts",
+  "usedFor": "lettering rasterised into signs, posters and graffiti (font files are not shipped)",
+  "area": "posters and decals"
+ },
+ {
+  "title": "LilitaOne (font)",
+  "author": "Juan Montoreano",
+  "licence": "OFL-1.1",
+  "source": "https://github.com/google/fonts",
+  "usedFor": "lettering rasterised into signs, posters and graffiti (font files are not shipped)",
+  "area": "posters and decals"
+ },
+ {
+  "title": "Limelight (font)",
+  "author": "Nicole Fally",
+  "licence": "OFL-1.1",
+  "source": "https://github.com/google/fonts",
+  "usedFor": "lettering rasterised into signs, posters and graffiti (font files are not shipped)",
+  "area": "posters and decals"
+ },
+ {
+  "title": "Michroma (font)",
+  "author": "Vernon Adams",
+  "licence": "OFL-1.1",
+  "source": "https://github.com/google/fonts",
+  "usedFor": "lettering rasterised into signs, posters and graffiti (font files are not shipped)",
+  "area": "posters and decals"
+ },
+ {
+  "title": "NothingYouCouldDo (font)",
+  "author": "Kimberly Geswein",
+  "licence": "OFL-1.1",
+  "source": "https://github.com/google/fonts",
+  "usedFor": "lettering rasterised into signs, posters and graffiti (font files are not shipped)",
+  "area": "posters and decals"
+ },
+ {
+  "title": "Oswald (font)",
+  "author": "Vernon Adams",
+  "licence": "OFL-1.1",
+  "source": "https://github.com/google/fonts",
+  "usedFor": "lettering rasterised into signs, posters and graffiti (font files are not shipped)",
+  "area": "posters and decals"
+ },
+ {
+  "title": "Parisienne (font)",
+  "author": "Astigmatic (AOETI)",
+  "licence": "OFL-1.1",
+  "source": "https://github.com/google/fonts",
+  "usedFor": "lettering rasterised into signs, posters and graffiti (font files are not shipped)",
+  "area": "posters and decals"
+ },
+ {
+  "title": "PermanentMarker (font)",
+  "author": "Font Diner, Inc",
+  "licence": "Apache-2.0",
+  "source": "https://github.com/google/fonts",
+  "usedFor": "lettering rasterised into signs, posters and graffiti (font files are not shipped)",
+  "area": "posters and decals"
+ },
+ {
+  "title": "PlayfairDisplay (font)",
+  "author": "Claus Eggers Sørensen",
+  "licence": "OFL-1.1",
+  "source": "https://github.com/google/fonts",
+  "usedFor": "lettering rasterised into signs, posters and graffiti (font files are not shipped)",
+  "area": "posters and decals"
+ },
+ {
+  "title": "RammettoOne (font)",
+  "author": "Vernon Adams",
+  "licence": "OFL-1.1",
+  "source": "https://github.com/google/fonts",
+  "usedFor": "lettering rasterised into signs, posters and graffiti (font files are not shipped)",
+  "area": "posters and decals"
+ },
+ {
+  "title": "ReenieBeanie (font)",
+  "author": "James Grieshaber",
+  "licence": "OFL-1.1",
+  "source": "https://github.com/google/fonts",
+  "usedFor": "lettering rasterised into signs, posters and graffiti (font files are not shipped)",
+  "area": "posters and decals"
+ },
+ {
+  "title": "RockSalt (font)",
+  "author": "Squid",
+  "licence": "Apache-2.0",
+  "source": "https://github.com/google/fonts",
+  "usedFor": "lettering rasterised into signs, posters and graffiti (font files are not shipped)",
+  "area": "posters and decals"
+ },
+ {
+  "title": "SairaStencilOne (font)",
+  "author": "Hector Gatti with collaboration of the Omnibus-Type team",
+  "licence": "OFL-1.1",
+  "source": "https://github.com/google/fonts",
+  "usedFor": "lettering rasterised into signs, posters and graffiti (font files are not shipped)",
+  "area": "posters and decals"
+ },
+ {
+  "title": "SedgwickAveDisplay (font)",
+  "author": "Kevin Burke, Pedro Vergani",
+  "licence": "OFL-1.1",
+  "source": "https://github.com/google/fonts",
+  "usedFor": "lettering rasterised into signs, posters and graffiti (font files are not shipped)",
+  "area": "posters and decals"
+ },
+ {
+  "title": "Shrikhand (font)",
+  "author": "Jonny Pinhorn",
+  "licence": "OFL-1.1",
+  "source": "https://github.com/google/fonts",
+  "usedFor": "lettering rasterised into signs, posters and graffiti (font files are not shipped)",
+  "area": "posters and decals"
+ },
+ {
+  "title": "SpecialElite (font)",
+  "author": "Astigmatic (AOETI)",
+  "licence": "Apache-2.0",
+  "source": "https://github.com/google/fonts",
+  "usedFor": "lettering rasterised into signs, posters and graffiti (font files are not shipped)",
+  "area": "posters and decals"
+ },
+ {
+  "title": "StardosStencil (font)",
+  "author": "Copyright (c) 2011 by vernon adams. All rights reserved.",
+  "licence": "OFL-1.1",
+  "source": "https://github.com/google/fonts",
+  "usedFor": "lettering rasterised into signs, posters and graffiti (font files are not shipped)",
+  "area": "posters and decals"
+ },
+ {
+  "title": "Ultra (font)",
+  "author": "Astigmatic (AOETI)",
+  "licence": "Apache-2.0",
+  "source": "https://github.com/google/fonts",
+  "usedFor": "lettering rasterised into signs, posters and graffiti (font files are not shipped)",
+  "area": "posters and decals"
+ },
+ {
+  "title": "WorkSans (font)",
+  "author": "Wei Huang",
+  "licence": "OFL-1.1",
+  "source": "https://github.com/google/fonts",
+  "usedFor": "lettering rasterised into signs, posters and graffiti (font files are not shipped)",
+  "area": "posters and decals"
+ },
+ {
+  "title": "100STYLE motion capture dataset",
+  "author": "Ian Mason, Sebastian Starke, Taku Komura",
+  "licence": "CC BY 4.0",
+  "source": "https://zenodo.org/records/8127870",
+  "usedFor": "shamble/walk/run/idle/turn clips (retargeted, retimed, posture-modified, looped)",
+  "area": "passengers"
+ },
+ {
+  "title": "CMU Graphics Lab Motion Capture Database",
+  "author": "Carnegie Mellon University (NSF EIA-0196217)",
+  "licence": "Free to use and modify, incl. in commercial products; the data itself may not be resold",
+  "source": "http://mocap.cs.cmu.edu (BVH conversion: https://github.com/una-dinosauria/cmu-mocap)",
+  "usedFor": "getup, fall, crawl, attack and reaction clip sources (retargeted, edited, blended)",
+  "area": "passengers"
+ },
+ {
+  "title": "MakeHuman base mesh, morph targets and system assets",
+  "author": "MakeHuman team / makehumancommunity.org",
+  "licence": "CC0 1.0",
+  "source": "http://www.makehumancommunity.org",
+  "usedFor": "body mesh and morphs, skin detail sources, eyes, teeth, tongue, eyebrows, suit, work suit, dress shoes, hair coverage regions (all re-sculpted, re-atlased and repainted)",
+  "area": "passengers"
+ },
+ {
+  "title": "toigo_camisole_dress_with_full_skirt",
+  "author": "MargaretToigo",
+  "licence": "CC0 1.0",
+  "source": "http://www.makehumancommunity.org/node/1730",
+  "usedFor": "screamer dress (modified: refitted, decimated, torn, repainted)",
+  "area": "passengers"
+ },
+ {
+  "title": "toigo_wool_pants",
+  "author": "MargaretToigo",
+  "licence": "CC0 1.0",
+  "source": "http://www.makehumancommunity.org/node/1194",
+  "usedFor": "medic trousers (modified: refitted, decimated, torn, repainted)",
+  "area": "passengers"
+ },
+ {
+  "title": "mindfront_male_trousers_1",
+  "author": "Mindfront",
+  "licence": "CC BY 4.0",
+  "source": "http://www.makehumancommunity.org/node/746",
+  "usedFor": "runner/burnt trousers (modified: refitted, decimated, torn, repainted)",
+  "area": "passengers"
+ },
+ {
+  "title": "mindfront_male_trousers_2",
+  "author": "Mindfront",
+  "licence": "CC BY 4.0",
+  "source": "http://www.makehumancommunity.org/node/1497",
+  "usedFor": "brute trousers (modified: refitted, decimated, torn, repainted)",
+  "area": "passengers"
+ },
+ {
+  "title": "punkduck_female_tight_jeans",
+  "author": "punkduck",
+  "licence": "CC BY 3.0",
+  "source": "http://www.makehumancommunity.org/node/391",
+  "usedFor": "coat jeans (modified: refitted, decimated, torn, repainted)",
+  "area": "passengers"
+ },
+ {
+  "title": "punkduck_male_classic_jeans",
+  "author": "punkduck",
+  "licence": "CC BY 4.0",
+  "source": "http://www.makehumancommunity.org/node/1655",
+  "usedFor": "teen/crawler jeans (modified: refitted, decimated, torn, repainted)",
+  "area": "passengers"
+ },
+ {
+  "title": "elvs_crude_t-shirt_male",
+  "author": "Elvaerwyn",
+  "licence": "CC0 1.0",
+  "source": "http://www.makehumancommunity.org/node/1416",
+  "usedFor": "brute T-shirt (modified: refitted, decimated, torn, repainted)",
+  "area": "passengers"
+ },
+ {
+  "title": "elvs_hooded_sweat_jacket1",
+  "author": "Elvaerwyn",
+  "licence": "CC-BY",
+  "source": "http://www.makehumancommunity.org/node/1450",
+  "usedFor": "teen hoodie (modified: refitted, decimated, torn, repainted)",
+  "area": "passengers"
+ },
+ {
+  "title": "elvs_male_shirt_untucked_bd1",
+  "author": "Elvaerwyn",
+  "licence": "CC-BY",
+  "source": "http://www.makehumancommunity.org/node/1800",
+  "usedFor": "medic tunic base (modified: refitted, decimated, torn, repainted)",
+  "area": "passengers"
+ },
+ {
+  "title": "mindfront_cardigan_long_open_front",
+  "author": "Mindfront",
+  "licence": "CC BY 4.0",
+  "source": "http://www.makehumancommunity.org/node/1528",
+  "usedFor": "coat (woman in coat) (modified: refitted, decimated, torn, repainted)",
+  "area": "passengers"
+ },
+ {
+  "title": "mindfront_knitted_sweater_01",
+  "author": "Mindfront",
+  "licence": "CC BY 4.0",
+  "source": "http://www.makehumancommunity.org/node/660",
+  "usedFor": "coat sweater (modified: refitted, decimated, torn, repainted)",
+  "area": "passengers"
+ },
+ {
+  "title": "elvs_male_athletic_tank1",
+  "author": "Elvaerwyn",
+  "licence": "CC-BY",
+  "source": "http://www.makehumancommunity.org/node/1431",
+  "usedFor": "burnt/crawler tank top (modified: refitted, decimated, torn, repainted)",
+  "area": "passengers"
+ },
+ {
+  "title": "mindfront_shoes_oxford_female",
+  "author": "Mindfront",
+  "licence": "CC BY 4.0",
+  "source": "http://www.makehumancommunity.org/node/619",
+  "usedFor": "coat shoes (modified: refitted, decimated, torn, repainted)",
+  "area": "passengers"
+ },
+ {
+  "title": "punkduck_comfortable_sneakers",
+  "author": "punkduck",
+  "licence": "CC BY 3.0",
+  "source": "http://www.makehumancommunity.org/node/438",
+  "usedFor": "medic shoes (modified: refitted, decimated, torn, repainted)",
+  "area": "passengers"
+ },
+ {
+  "title": "punkduck_tennis_shoes",
+  "author": "punkduck",
+  "licence": "CC BY 3.0",
+  "source": "http://www.makehumancommunity.org/node/748",
+  "usedFor": "teen shoes (modified: refitted, decimated, torn, repainted)",
+  "area": "passengers"
+ },
+ {
+  "title": "mindfront_shoes_biker_boots_male",
+  "author": "Mindfront",
+  "licence": "CC BY 4.0",
+  "source": "http://www.makehumancommunity.org/node/624",
+  "usedFor": "worker/brute boots (modified: refitted, decimated, torn, repainted)",
+  "area": "passengers"
+ },
+ {
+  "title": "jartur69_middleage_slavic_male",
+  "author": "jartur69",
+  "licence": "CC0 1.0",
+  "source": "http://www.makehumancommunity.org/node/1508",
+  "usedFor": "runner skin detail source (modified: refitted, decimated, torn, repainted)",
+  "area": "passengers"
+ },
+ {
+  "title": "mindfront_skin_male_african_middleage",
+  "author": "Mindfront",
+  "licence": "CC0 1.0",
+  "source": "http://www.makehumancommunity.org/node/526",
+  "usedFor": "worker skin detail source (modified: refitted, decimated, torn, repainted)",
+  "area": "passengers"
+ },
+ {
+  "title": "heavy pistol animated",
+  "author": "DJMaesen (sketchfab.com/bumstrum)",
+  "licence": "CC BY 4.0",
+  "source": "https://sketchfab.com/3d-models/heavy-pistol-animated-b7c78c533ced40cd986c44594b778ed6",
+  "usedFor": "pistol: two-handed animation set and arm rig, magazine motion (modified: animations smoothed/resampled/split, meshes and textures reworked, weapon lights and watch added)",
+  "area": "weapons"
+ },
+ {
+  "title": "fps pistol Animated",
+  "author": "DJMaesen (sketchfab.com/bumstrum)",
+  "licence": "CC BY 4.0",
+  "source": "https://sketchfab.com/3d-models/fps-pistol-animated-a8cdd6c2e936484aaf67e1786c8320d9",
+  "usedFor": "pistol: gun mesh/textures and grip pose; original slide marking replaced (modified: animations smoothed/resampled/split, meshes and textures reworked, weapon lights and watch added)",
+  "area": "weapons"
+ },
+ {
+  "title": "shotgun animated",
+  "author": "DJMaesen (sketchfab.com/bumstrum)",
+  "licence": "CC BY 4.0",
+  "source": "https://sketchfab.com/3d-models/shotgun-animated-226237e0f49c4f69a9fc5a78df6a236c",
+  "usedFor": "shotgun: gun and animations (modified: animations smoothed/resampled/split, meshes and textures reworked, weapon lights and watch added)",
+  "area": "weapons"
+ },
+ {
+  "title": "fps smg9 animated",
+  "author": "DJMaesen (sketchfab.com/bumstrum)",
+  "licence": "CC BY 4.0",
+  "source": "https://sketchfab.com/3d-models/fps-smg9-animated-e77e2cd81dc048b998fd4652da644eb0",
+  "usedFor": "SMG: gun, sight and animations (modified: animations smoothed/resampled/split, meshes and textures reworked, weapon lights and watch added)",
+  "area": "weapons"
+ },
+ {
+  "title": "fps AK animated",
+  "author": "DJMaesen (sketchfab.com/bumstrum)",
+  "licence": "CC BY 4.0",
+  "source": "https://sketchfab.com/3d-models/fps-ak-animated-b0b1bae40337449189483f6187cf7af7",
+  "usedFor": "rifle: gun and animations; base arm mesh used by all four weapons (modified: animations smoothed/resampled/split, meshes and textures reworked, weapon lights and watch added)",
+  "area": "weapons"
+ },
+ {
+  "title": "VFX image sequences (Flame02, SmallFlame01, SmallFlame01-mini, FireBall01, Explosion00, Explosion02HD, WispySmoke01, WispySmoke03, DiscSmoke01, CandleSmoke01)",
+  "author": "Unity Labs Paris (Thomas Iché)",
+  "licence": "CC0 1.0",
+  "source": "https://unity.com/blog/engine-platform/free-vfx-image-sequences-flipbooks",
+  "usedFor": "fire, smoke and explosion flipbooks (public/assets/fx, repacked by tools/fx/build_flip.py)",
+  "area": "effects"
+ },
+ {
+  "title": "Luciole (Regular, Bold)",
+  "author": "Laurent Bourcellier & Jonathan Perez",
+  "licence": "CC BY 4.0",
+  "source": "https://luciole-vision.com/",
+  "usedFor": "Interface signage and text typeface",
+  "area": "interface"
+ },
+ {
+  "title": "Sofia Sans Extra Condensed",
+  "author": "The Sofia Sans Project Authors (Lettersoup)",
+  "licence": "SIL OFL 1.1",
+  "source": "https://github.com/lettersoup/Sofia-Sans",
+  "usedFor": "Interface numerals, title lockup, departure board",
+  "area": "interface"
+ },
+ {
+  "title": "B612 Mono",
+  "author": "The B612 Project Authors",
+  "licence": "SIL OFL 1.1",
+  "source": "https://github.com/polarsys/b612",
+  "usedFor": "Bodycam overlay and ticket small print",
+  "area": "interface"
+ },
+ {
+  "title": "meshoptimizer 1.3.0 (simplifier, WebAssembly)",
+  "author": "Arseny Kapoulkine",
+  "licence": "MIT",
+  "source": "https://github.com/zeux/meshoptimizer",
+  "usedFor": "mesh LODs built at load time (src/engine/vendor)",
+  "area": "engine"
+ },
+ {
+  "title": "Stein Aufschlag mit langem Decay 10.wav",
+  "author": "mbezzola",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/mbezzola/sounds/105287/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "cry.wav",
+  "author": "silversatyr",
+  "licence": "CC BY 4.0",
+  "source": "https://freesound.org/people/silversatyr/sounds/113364/",
+  "usedFor": "zombie voices (heavily processed) - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "AKManipulation.wav",
+  "author": "Mittelmorder",
+  "licence": "CC BY 3.0",
+  "source": "https://freesound.org/people/Mittelmorder/sounds/122690/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Monster Groans, Grunts, Slobbers.aif",
+  "author": "jasonLON",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/jasonLON/sounds/125405/",
+  "usedFor": "zombie voices (heavily processed) - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Drop_Fast_Long_02.wav",
+  "author": "www.bonson.ca",
+  "licence": "CC BY 4.0",
+  "source": "https://freesound.org/people/www.bonson.ca/sounds/12653/",
+  "usedFor": "station ambience, explosions - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Whoosh_Swish_03.wav",
+  "author": "www.bonson.ca",
+  "licence": "CC BY 4.0",
+  "source": "https://freesound.org/people/www.bonson.ca/sounds/12658/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "woman crying sobbing cry sob sad.wav",
+  "author": "bulbastre",
+  "licence": "CC BY 4.0",
+  "source": "https://freesound.org/people/bulbastre/sounds/127005/",
+  "usedFor": "station ambience, explosions; zombie voices (heavily processed) - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "fast simple chop 5.aif",
+  "author": "dave.des",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/dave.des/sounds/127197/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "gestrichene_Becken.wav",
+  "author": "taminotamerlano",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/taminotamerlano/sounds/132293/",
+  "usedFor": "score percussion/texture layers - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Gun shots.wav",
+  "author": "Audionautics",
+  "licence": "CC BY 3.0",
+  "source": "https://freesound.org/people/Audionautics/sounds/133966/",
+  "usedFor": "weapon shots (layered) - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Horrific Zombie Growl",
+  "author": "MrPokephile",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/MrPokephile/sounds/133974/",
+  "usedFor": "zombie voices (heavily processed) - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Water Drip Loop [mono]",
+  "author": "DWOBoyle",
+  "licence": "CC BY 4.0",
+  "source": "https://freesound.org/people/DWOBoyle/sounds/136692/",
+  "usedFor": "station ambience, explosions - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Explode001",
+  "author": "mitchelk",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/mitchelk/sounds/136765/",
+  "usedFor": "station ambience, explosions - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Shotgun shell ejection.aif",
+  "author": "JohnDelayniKIng",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/JohnDelayniKIng/sounds/147261/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "tiles smashing.mp3",
+  "author": "ToaTom",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/ToaTom/sounds/148036/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Zombie Flesh Bites",
+  "author": "MrPokephile",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/MrPokephile/sounds/155973/",
+  "usedFor": "zombie voices (heavily processed) - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Explosion",
+  "author": "Iwiploppenisse",
+  "licence": "CC BY 4.0",
+  "source": "https://freesound.org/people/Iwiploppenisse/sounds/156031/",
+  "usedFor": "station ambience, explosions - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Hero Zombie",
+  "author": "Slave2theLight",
+  "licence": "CC BY 4.0",
+  "source": "https://freesound.org/people/Slave2theLight/sounds/157010/",
+  "usedFor": "zombie voices (heavily processed) - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Mossberg 500A - 1 shot and pump",
+  "author": "AnthonyChan0",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/AnthonyChan0/sounds/159710/",
+  "usedFor": "weapon shots (layered) - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "body-fall-5.wav",
+  "author": "CosmicEmbers",
+  "licence": "CC BY 3.0",
+  "source": "https://freesound.org/people/CosmicEmbers/sounds/160742/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Crack of branch 3.wav",
+  "author": "deleted_user_2104797",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/deleted_user_2104797/sounds/164472/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Water_drop_9.wav",
+  "author": "deleted_user_2104797",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/deleted_user_2104797/sounds/166325/",
+  "usedFor": "reload/casing/impact/gore/footstep foley; station ambience, explosions - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Chicken Carcass Mangling 1.wav",
+  "author": "lolamadeus",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/lolamadeus/sounds/166488/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Moans and screams of agony of military soldiers.flac",
+  "author": "qubodup",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/qubodup/sounds/166943/",
+  "usedFor": "zombie voices (heavily processed) - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Female scream 01",
+  "author": "missozzy",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/missozzy/sounds/169810/",
+  "usedFor": "station ambience, explosions; zombie voices (heavily processed) - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Footsteps, Tile, Male Tennis Shoes, Fast Pace.wav",
+  "author": "SpliceSound",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/SpliceSound/sounds/170501/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Magazine Insert",
+  "author": "brianhanson2nd",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/brianhanson2nd/sounds/171209/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Zombie Growling",
+  "author": "primeval_polypod",
+  "licence": "CC BY 3.0",
+  "source": "https://freesound.org/people/primeval_polypod/sounds/171638/",
+  "usedFor": "zombie voices (heavily processed) - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Zombie",
+  "author": "Taodan",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/Taodan/sounds/173128/",
+  "usedFor": "zombie voices (heavily processed) - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "M4 Mag insert 1.mp3",
+  "author": "Pjkasinski3",
+  "licence": "CC BY 3.0",
+  "source": "https://freesound.org/people/Pjkasinski3/sounds/174057/",
+  "usedFor": "reload/casing/impact/gore/footstep foley; interface, reward and player-body sounds - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "fire_embers_large_campfire.aif",
+  "author": "Dynamicell",
+  "licence": "CC BY 4.0",
+  "source": "https://freesound.org/people/Dynamicell/sounds/17554/",
+  "usedFor": "station ambience, explosions - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "metro.wav",
+  "author": "Marec",
+  "licence": "CC BY 3.0",
+  "source": "https://freesound.org/people/Marec/sounds/17601/",
+  "usedFor": "interface, reward and player-body sounds; station ambience, explosions - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Water Dripping in Cave.wav",
+  "author": "Sclolex",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/Sclolex/sounds/177958/",
+  "usedFor": "station ambience, explosions - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Earth_Subway_Train_Pass.aif",
+  "author": "Dynamicell",
+  "licence": "CC BY 4.0",
+  "source": "https://freesound.org/people/Dynamicell/sounds/17830/",
+  "usedFor": "station ambience, explosions - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Monster Zombie Scream.wav",
+  "author": "lolamadeus",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/lolamadeus/sounds/179345/",
+  "usedFor": "zombie voices (heavily processed) - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Body falling to floor.wav",
+  "author": "jmdh",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/jmdh/sounds/181177/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Dropped Metal Sheet",
+  "author": "TBMcQueen",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/TBMcQueen/sounds/181277/",
+  "usedFor": "reload/casing/impact/gore/footstep foley; score percussion/texture layers; interface, reward and player-body sounds - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Fire Crackling 01.wav",
+  "author": "kingsrow",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/kingsrow/sounds/181563/",
+  "usedFor": "station ambience, explosions - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "subwayrumble.wav",
+  "author": "schafferdavid",
+  "licence": "CC BY 4.0",
+  "source": "https://freesound.org/people/schafferdavid/sounds/181928/",
+  "usedFor": "station ambience, explosions - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "subwayleaving.wav",
+  "author": "schafferdavid",
+  "licence": "CC BY 4.0",
+  "source": "https://freesound.org/people/schafferdavid/sounds/181929/",
+  "usedFor": "station ambience, explosions - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Wood Crack 1",
+  "author": "utsuru",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/utsuru/sounds/183453/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Angry Beast.flac",
+  "author": "qubodup",
+  "licence": "CC BY 3.0",
+  "source": "https://freesound.org/people/qubodup/sounds/184677/",
+  "usedFor": "zombie voices (heavily processed) - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Flashlight Clicking On.wav",
+  "author": "baidonovan",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/baidonovan/sounds/187335/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Bones breaking",
+  "author": "VlatkoBlazek",
+  "licence": "CC BY 4.0",
+  "source": "https://freesound.org/people/VlatkoBlazek/sounds/189736/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Zombie",
+  "author": "nanity05",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/nanity05/sounds/193759/",
+  "usedFor": "zombie voices (heavily processed) - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "JacobsLadderSingle2.flac",
+  "author": "Halleck",
+  "licence": "CC BY 4.0",
+  "source": "https://freesound.org/people/Halleck/sounds/19487/",
+  "usedFor": "station ambience, explosions - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Bowed Stairwell.WAV",
+  "author": "dpren",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/dpren/sounds/197302/",
+  "usedFor": "score percussion/texture layers - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Pineapple_SlushySplooge_001.wav",
+  "author": "duckduckpony",
+  "licence": "CC BY 4.0",
+  "source": "https://freesound.org/people/duckduckpony/sounds/204038/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Metal Steps",
+  "author": "Phil25",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/Phil25/sounds/208101/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Punch Sounds",
+  "author": "uEffects",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/uEffects/sounds/208791/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Scream, female x2",
+  "author": "peridactyloptrix",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/peridactyloptrix/sounds/208893/",
+  "usedFor": "station ambience, explosions; zombie voices (heavily processed) - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Brass bullet shell casing drop onto concrete, multiple takes",
+  "author": "GrayJoy",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/GrayJoy/sounds/210102/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "highvoltagearc.wav",
+  "author": "Sclolex",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/Sclolex/sounds/210878/",
+  "usedFor": "station ambience, explosions - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Bullet Hit Grunts",
+  "author": "MilkyMilkshke",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/MilkyMilkshke/sounds/211536/",
+  "usedFor": "zombie voices (heavily processed) - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Breaking a glass bottle",
+  "author": "dasebr",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/dasebr/sounds/212698/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Zombie Voice",
+  "author": "PatrickLieberkind",
+  "licence": "CC BY 4.0",
+  "source": "https://freesound.org/people/PatrickLieberkind/sounds/213835/",
+  "usedFor": "zombie voices (heavily processed) - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Old Till Printer Feeding Receipt Paper.wav",
+  "author": "lolamadeus",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/lolamadeus/sounds/217181/",
+  "usedFor": "interface, reward and player-body sounds - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "human grunts 3",
+  "author": "Halgrimm",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/Halgrimm/sounds/218895/",
+  "usedFor": "zombie voices (heavily processed) - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "neck_crack_pure.aif",
+  "author": "Halleck",
+  "licence": "CC BY 4.0",
+  "source": "https://freesound.org/people/Halleck/sounds/21915/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Light Metal Gate Close",
+  "author": "qubodup",
+  "licence": "CC BY 4.0",
+  "source": "https://freesound.org/people/qubodup/sounds/219587/",
+  "usedFor": "score percussion/texture layers; interface, reward and player-body sounds; station ambience, explosions - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Wounded man scream",
+  "author": "joseppujol",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/joseppujol/sounds/221544/",
+  "usedFor": "station ambience, explosions; zombie voices (heavily processed) - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "ticket_canceler.flac",
+  "author": "m1rk0",
+  "licence": "CC BY 3.0",
+  "source": "https://freesound.org/people/m1rk0/sounds/23215/",
+  "usedFor": "interface, reward and player-body sounds - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "shotgun UTS-15 slugshot with pump action.wav",
+  "author": "klangfabrik",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/klangfabrik/sounds/232954/",
+  "usedFor": "weapon shots (layered) - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Breaking Glass #1.wav",
+  "author": "abstraktgeneriert",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/abstraktgeneriert/sounds/233607/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Explosion_01.wav",
+  "author": "tommccann",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/tommccann/sounds/235968/",
+  "usedFor": "station ambience, explosions - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Heavy Breathing",
+  "author": "Shinplaster",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/Shinplaster/sounds/240867/",
+  "usedFor": "interface, reward and player-body sounds - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Werewolf Stalks Then Pounces",
+  "author": "ketamineface",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/ketamineface/sounds/242195/",
+  "usedFor": "zombie voices (heavily processed) - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Glass Smash.wav",
+  "author": "chewiesmissus",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/chewiesmissus/sounds/244238/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "ANI Big Pipe Hit",
+  "author": "ani_music",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/ani_music/sounds/244983/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "zombie roar",
+  "author": "Thanra",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/Thanra/sounds/245223/",
+  "usedFor": "zombie voices (heavily processed) - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Male Grunts",
+  "author": "Kodack",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/Kodack/sounds/256603/",
+  "usedFor": "zombie voices (heavily processed) - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "stabs.wav",
+  "author": "nicktermer",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/nicktermer/sounds/259542/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Body falling to floor 5",
+  "author": "JakLocke",
+  "licence": "CC BY 4.0",
+  "source": "https://freesound.org/people/JakLocke/sounds/261298/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Water Droplet.wav",
+  "author": "gkillhour",
+  "licence": "CC BY 4.0",
+  "source": "https://freesound.org/people/gkillhour/sounds/267221/",
+  "usedFor": "reload/casing/impact/gore/footstep foley; station ambience, explosions - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Fluro_on_warmup.wav",
+  "author": "Soundmark_Melbourne",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/Soundmark_Melbourne/sounds/268220/",
+  "usedFor": "station ambience, explosions - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Heart Beating",
+  "author": "michorvath",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/michorvath/sounds/273150/",
+  "usedFor": "interface, reward and player-body sounds - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Bell bowed with grief.wav",
+  "author": "fran_ky",
+  "licence": "CC BY 3.0",
+  "source": "https://freesound.org/people/fran_ky/sounds/27553/",
+  "usedFor": "score percussion/texture layers; station ambience, explosions - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "bullet ricochet.wav",
+  "author": "aust_paul",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/aust_paul/sounds/30932/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "metal gate 11.aif",
+  "author": "ThenCameNow",
+  "licence": "CC BY 4.0",
+  "source": "https://freesound.org/people/ThenCameNow/sounds/31240/",
+  "usedFor": "station ambience, explosions - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Shaking Gate.wav",
+  "author": "FreqMan",
+  "licence": "CC BY 4.0",
+  "source": "https://freesound.org/people/FreqMan/sounds/31370/",
+  "usedFor": "station ambience, explosions - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Zombie Growling",
+  "author": "gneube",
+  "licence": "CC BY 4.0",
+  "source": "https://freesound.org/people/gneube/sounds/315847/",
+  "usedFor": "zombie voices (heavily processed) - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Surprise Breath1",
+  "author": "wchrapcynski",
+  "licence": "CC BY 4.0",
+  "source": "https://freesound.org/people/wchrapcynski/sounds/316948/",
+  "usedFor": "interface, reward and player-body sounds - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Index Card Flips (handle business paper mvmt) 02.wav",
+  "author": "cmorris035",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/cmorris035/sounds/319154/",
+  "usedFor": "interface, reward and player-body sounds - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "woman screaming of fear .wav",
+  "author": "The_Sound_Side",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/The_Sound_Side/sounds/319258/",
+  "usedFor": "station ambience, explosions; zombie voices (heavily processed) - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "woman crying",
+  "author": "FreyaMaluk",
+  "licence": "CC BY 3.0",
+  "source": "https://freesound.org/people/FreyaMaluk/sounds/319537/",
+  "usedFor": "zombie voices (heavily processed) - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "zombie growl",
+  "author": "adharca",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/adharca/sounds/323819/",
+  "usedFor": "zombie voices (heavily processed) - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Footsteps, Puddles, C.wav",
+  "author": "InspectorJ",
+  "licence": "CC BY 4.0",
+  "source": "https://freesound.org/people/InspectorJ/sounds/329607/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Metal Hit 1",
+  "author": "Czarcazas",
+  "licence": "CC BY 3.0",
+  "source": "https://freesound.org/people/Czarcazas/sounds/330803/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Demonic Woman Scream.wav",
+  "author": "nick121087",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/nick121087/sounds/333832/",
+  "usedFor": "zombie voices (heavily processed) - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Door_Metal_Groans_Unedited Version.wav",
+  "author": "Cell31_Sound_Productions",
+  "licence": "CC BY 4.0",
+  "source": "https://freesound.org/people/Cell31_Sound_Productions/sounds/340145/",
+  "usedFor": "station ambience, explosions - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Glass Smash, Bottle, E.wav",
+  "author": "InspectorJ",
+  "licence": "CC BY 4.0",
+  "source": "https://freesound.org/people/InspectorJ/sounds/344272/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "epson receipt printer7",
+  "author": "azumarill",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/azumarill/sounds/345057/",
+  "usedFor": "interface, reward and player-body sounds - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Zombie Monster Scream",
+  "author": "redafs",
+  "licence": "CC BY 4.0",
+  "source": "https://freesound.org/people/redafs/sounds/348310/",
+  "usedFor": "zombie voices (heavily processed) - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Footsteps on Tile",
+  "author": "jtnewlin13",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/jtnewlin13/sounds/349865/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Crunching, Wooden Fence, A.wav",
+  "author": "InspectorJ",
+  "licence": "CC BY 4.0",
+  "source": "https://freesound.org/people/InspectorJ/sounds/352207/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "woman scream",
+  "author": "Supercolio",
+  "licence": "CC BY 4.0",
+  "source": "https://freesound.org/people/Supercolio/sounds/355741/",
+  "usedFor": "zombie voices (heavily processed) - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "glock_loading.wav",
+  "author": "kante",
+  "licence": "CC BY 3.0",
+  "source": "https://freesound.org/people/kante/sounds/35798/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Iron Hits.wav",
+  "author": "Mrthenoronha",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/Mrthenoronha/sounds/371353/",
+  "usedFor": "reload/casing/impact/gore/footstep foley; score percussion/texture layers - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "AR Reload.wav",
+  "author": "Bunny_Clark",
+  "licence": "CC BY 4.0",
+  "source": "https://freesound.org/people/Bunny_Clark/sounds/377551/",
+  "usedFor": "reload/casing/impact/gore/footstep foley; weapon shots (layered) - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "gun_.22mm_7.5mm_9mm_close_single_shots_m10.wav",
+  "author": "johanwestling",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/johanwestling/sounds/377786/",
+  "usedFor": "weapon shots (layered) - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Semi-Auto Rifle Shot (Open Field/Mixed)",
+  "author": "EvanBoyerman",
+  "licence": "CC BY 3.0",
+  "source": "https://freesound.org/people/EvanBoyerman/sounds/378204/",
+  "usedFor": "weapon shots (layered) - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Metal Door Groaning",
+  "author": "Mafon2",
+  "licence": "CC BY 4.0",
+  "source": "https://freesound.org/people/Mafon2/sounds/379803/",
+  "usedFor": "station ambience, explosions - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Inserting Magazine.wav",
+  "author": "morganpurkis",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/morganpurkis/sounds/379977/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Metal Creaks_Groans.wav",
+  "author": "Cell31_Sound_Productions",
+  "licence": "CC BY 4.0",
+  "source": "https://freesound.org/people/Cell31_Sound_Productions/sounds/380403/",
+  "usedFor": "station ambience, explosions - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Breaking Ceramic Tile",
+  "author": "deleted_user_7146007",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/deleted_user_7146007/sounds/383720/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Foot_Step_grit_Sand.wav",
+  "author": "savataivanov",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/savataivanov/sounds/384082/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Body Falls on Floor; loud",
+  "author": "Australopithecusman",
+  "licence": "CC BY 4.0",
+  "source": "https://freesound.org/people/Australopithecusman/sounds/388891/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "hole puncher",
+  "author": "Australopithecusman",
+  "licence": "CC BY 4.0",
+  "source": "https://freesound.org/people/Australopithecusman/sounds/388946/",
+  "usedFor": "interface, reward and player-body sounds - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Ricochet 2.wav",
+  "author": "morganpurkis",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/morganpurkis/sounds/392975/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Glock 19 Handgun Pistol Slide Cocking Sounds",
+  "author": "jackthemurray",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/jackthemurray/sounds/393734/",
+  "usedFor": "reload/casing/impact/gore/footstep foley; weapon shots (layered) - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Electric Arc Sparks",
+  "author": "Wakerone",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/Wakerone/sounds/393822/",
+  "usedFor": "station ambience, explosions - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Welding_Electric Sparks.wav",
+  "author": "weaveofkev",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/weaveofkev/sounds/396240/",
+  "usedFor": "station ambience, explosions - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Splash",
+  "author": "swordofkings128",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/swordofkings128/sounds/398032/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Electricity",
+  "author": "FlashTrauma",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/FlashTrauma/sounds/398274/",
+  "usedFor": "interface, reward and player-body sounds; station ambience, explosions - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Old Fluorescent Fixture",
+  "author": "Stocksnapper",
+  "licence": "CC BY 4.0",
+  "source": "https://freesound.org/people/Stocksnapper/sounds/399365/",
+  "usedFor": "station ambience, explosions - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "AK47 and various other gunshots at indoor shooting range",
+  "author": "acidsnowflake",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/acidsnowflake/sounds/402791/",
+  "usedFor": "weapon shots (layered) - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Male grunts and groans",
+  "author": "pfranzen",
+  "licence": "CC BY 4.0",
+  "source": "https://freesound.org/people/pfranzen/sounds/404327/",
+  "usedFor": "interface, reward and player-body sounds; zombie voices (heavily processed) - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "AssaultRifle1.wav",
+  "author": "SuperPhat",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/SuperPhat/sounds/404562/",
+  "usedFor": "weapon shots (layered) - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Bell, Candle Damper, A (H1).wav",
+  "author": "InspectorJ",
+  "licence": "CC BY 4.0",
+  "source": "https://freesound.org/people/InspectorJ/sounds/411089/",
+  "usedFor": "score percussion/texture layers - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "glass shatter.wav",
+  "author": "datasoundsample",
+  "licence": "CC BY 4.0",
+  "source": "https://freesound.org/people/datasoundsample/sounds/41348/",
+  "usedFor": "reload/casing/impact/gore/footstep foley; interface, reward and player-body sounds - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Splash, Small, A.wav",
+  "author": "InspectorJ",
+  "licence": "CC BY 4.0",
+  "source": "https://freesound.org/people/InspectorJ/sounds/416710/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Warrior Death Cry - British Male",
+  "author": "theuncertainman",
+  "licence": "CC BY 4.0",
+  "source": "https://freesound.org/people/theuncertainman/sounds/417539/",
+  "usedFor": "interface, reward and player-body sounds; zombie voices (heavily processed) - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Body fall.wav",
+  "author": "DylanTheFish",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/DylanTheFish/sounds/417994/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "SemiAutoRifleShot.wav",
+  "author": "SuperPhat",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/SuperPhat/sounds/421710/",
+  "usedFor": "weapon shots (layered) - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "snarl.wav",
+  "author": "SmallQuadruped",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/SmallQuadruped/sounds/42201/",
+  "usedFor": "zombie voices (heavily processed) - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Zombie Choking.wav",
+  "author": "mrh4hn",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/mrh4hn/sounds/426637/",
+  "usedFor": "zombie voices (heavily processed) - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "psycho screams 3.wav",
+  "author": "FreqMan",
+  "licence": "CC BY 4.0",
+  "source": "https://freesound.org/people/FreqMan/sounds/42849/",
+  "usedFor": "zombie voices (heavily processed) - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "PistolReloadSound.wav",
+  "author": "MaximBomba",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/MaximBomba/sounds/432139/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Zombie Demon Scream",
+  "author": "Wakerone",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/Wakerone/sounds/435651/",
+  "usedFor": "zombie voices (heavily processed) - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Flashlight Click",
+  "author": "dersuperanton",
+  "licence": "CC BY 4.0",
+  "source": "https://freesound.org/people/dersuperanton/sounds/435845/",
+  "usedFor": "reload/casing/impact/gore/footstep foley; interface, reward and player-body sounds - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "12 Gauge Shell drop",
+  "author": "rammbostein",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/rammbostein/sounds/436070/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "G31-01-Metal Rattling Door.wav",
+  "author": "craigsmith",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/craigsmith/sounds/438439/",
+  "usedFor": "station ambience, explosions - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "G55-07-Howling wind.wav",
+  "author": "craigsmith",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/craigsmith/sounds/438861/",
+  "usedFor": "station ambience, explosions - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "smashing glass.wav",
+  "author": "mgamabile",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/mgamabile/sounds/440773/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "es-stamp.wav",
+  "author": "eddies2000",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/eddies2000/sounds/448474/",
+  "usedFor": "interface, reward and player-body sounds - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "SXP_SHOTGUN_RACK_01",
+  "author": "dasBUTCHER84",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/dasBUTCHER84/sounds/449614/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "wind drone howl tunnel stairwell5 eerie.flac",
+  "author": "kyles",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/kyles/sounds/454356/",
+  "usedFor": "station ambience, explosions - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Zombie_Attack_1.wav",
+  "author": "MisterKidX",
+  "licence": "CC BY 4.0",
+  "source": "https://freesound.org/people/MisterKidX/sounds/454836/",
+  "usedFor": "zombie voices (heavily processed) - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "metal hit 1.wav",
+  "author": "deleted_user_4541234",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/deleted_user_4541234/sounds/455184/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "heavy breathing while running",
+  "author": "florianreichelt",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/florianreichelt/sounds/456037/",
+  "usedFor": "interface, reward and player-body sounds - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Handgun / Pistol Removing Mag and Inserting Mag Foley",
+  "author": "e9118586020",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/e9118586020/sounds/456195/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Footsteps on concrete",
+  "author": "florianreichelt",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/florianreichelt/sounds/459964/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Footsteps on hollow wood",
+  "author": "florianreichelt",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/florianreichelt/sounds/459970/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Fast whoosh",
+  "author": "alanmcki",
+  "licence": "CC BY 4.0",
+  "source": "https://freesound.org/people/alanmcki/sounds/461017/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Melon Stab",
+  "author": "d.n.audio.uk",
+  "licence": "CC BY 4.0",
+  "source": "https://freesound.org/people/d.n.audio.uk/sounds/461048/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "17_stamp, rubber, plastic.wav",
+  "author": "15FPanska_KristynaHaupt",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/15FPanska_KristynaHaupt/sounds/461888/",
+  "usedFor": "interface, reward and player-body sounds - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Burp Monster Zombie groan moan",
+  "author": "EricsSoundschmiede",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/EricsSoundschmiede/sounds/463721/",
+  "usedFor": "zombie voices (heavily processed) - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Pistol Dry Fire (Bersa BP9CC 9x19)",
+  "author": "Sophia_C",
+  "licence": "CC BY 4.0",
+  "source": "https://freesound.org/people/Sophia_C/sounds/467183/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "small rock dropped into creek.wav",
+  "author": "JPBILLINGSLEYJR",
+  "licence": "CC BY 4.0",
+  "source": "https://freesound.org/people/JPBILLINGSLEYJR/sounds/468526/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "flys-I.wav",
+  "author": "galeku",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/galeku/sounds/46938/",
+  "usedFor": "station ambience, explosions - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "traditional stamp.wav",
+  "author": "I.fekry",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/I.fekry/sounds/470710/",
+  "usedFor": "interface, reward and player-body sounds - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Pistols dry firing",
+  "author": "Ruben_Uitenweerde",
+  "licence": "CC BY 3.0",
+  "source": "https://freesound.org/people/Ruben_Uitenweerde/sounds/486226/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Bone Fracture",
+  "author": "Fission9",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/Fission9/sounds/488659/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Metal Sheet Hit",
+  "author": "dmitryleeo",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/dmitryleeo/sounds/492177/",
+  "usedFor": "station ambience, explosions - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "bullet shells falling on the floor",
+  "author": "casadalenha",
+  "licence": "CC BY 4.0",
+  "source": "https://freesound.org/people/casadalenha/sounds/494402/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Shotgun Shell Load",
+  "author": "Bratish",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/Bratish/sounds/500293/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Body falling",
+  "author": "NeoSpica",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/NeoSpica/sounds/504617/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Coughing Young Man (me).wav",
+  "author": "RutgerMuller",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/RutgerMuller/sounds/51136/",
+  "usedFor": "zombie voices (heavily processed) - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Splash and squishy gross sound",
+  "author": "aarrnnoo",
+  "licence": "CC BY 4.0",
+  "source": "https://freesound.org/people/aarrnnoo/sounds/516189/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Wet Impact (2)",
+  "author": "Kastenfrosch",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/Kastenfrosch/sounds/521958/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "pang.wav",
+  "author": "jenc",
+  "licence": "CC BY 3.0",
+  "source": "https://freesound.org/people/jenc/sounds/525/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Switch and Ballast 1.wav",
+  "author": "lonemonk",
+  "licence": "CC BY 4.0",
+  "source": "https://freesound.org/people/lonemonk/sounds/53679/",
+  "usedFor": "station ambience, explosions - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Factory Fluorescent light buzz",
+  "author": "janbezouska",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/janbezouska/sounds/537769/",
+  "usedFor": "station ambience, explosions - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "FX - Rock / stone falling debris",
+  "author": "bolkmar",
+  "licence": "CC BY 4.0",
+  "source": "https://freesound.org/people/bolkmar/sounds/539178/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "man_screaming",
+  "author": "ohheyvoid",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/ohheyvoid/sounds/540821/",
+  "usedFor": "zombie voices (heavily processed) - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "small puddle splash sound effect",
+  "author": "Garuda1982",
+  "licence": "CC BY 4.0",
+  "source": "https://freesound.org/people/Garuda1982/sounds/540886/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Voice_AdultMale_PainGrunts_09.wav",
+  "author": "MrFossy",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/MrFossy/sounds/547209/",
+  "usedFor": "interface, reward and player-body sounds; zombie voices (heavily processed) - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Walking through puddle",
+  "author": "NachtmahrTV",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/NachtmahrTV/sounds/553238/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Scared Male Heavy Breathing",
+  "author": "casiba842",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/casiba842/sounds/554307/",
+  "usedFor": "interface, reward and player-body sounds - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Foley_Impact_Smash_Tiles_Stereo.wav",
+  "author": "Nox_Sound",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/Nox_Sound/sounds/554367/",
+  "usedFor": "reload/casing/impact/gore/footstep foley; station ambience, explosions - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Rocks - Crumbling / Falling - Designed Rocks",
+  "author": "GregorQuendel",
+  "licence": "CC BY 4.0",
+  "source": "https://freesound.org/people/GregorQuendel/sounds/555048/",
+  "usedFor": "station ambience, explosions - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Gun-Mag Insert.wav",
+  "author": "MGA95",
+  "licence": "CC BY 4.0",
+  "source": "https://freesound.org/people/MGA95/sounds/555754/",
+  "usedFor": "reload/casing/impact/gore/footstep foley; interface, reward and player-body sounds - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Footsteps_Mountain_Boots_Gravel_Mono.wav",
+  "author": "Nox_Sound",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/Nox_Sound/sounds/556002/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Foley_Object_Flashlight_Small_SingleButton_Mono.wav",
+  "author": "Nox_Sound",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/Nox_Sound/sounds/557509/",
+  "usedFor": "reload/casing/impact/gore/footstep foley; interface, reward and player-body sounds - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Explosion.mp3",
+  "author": "florianreichelt",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/florianreichelt/sounds/563010/",
+  "usedFor": "station ambience, explosions - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "fire crackles",
+  "author": "florianreichelt",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/florianreichelt/sounds/563766/",
+  "usedFor": "station ambience, explosions - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Grunting/Agony for use in a film",
+  "author": "beavis_and_butthead_fan_2001",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/beavis_and_butthead_fan_2001/sounds/564253/",
+  "usedFor": "zombie voices (heavily processed) - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Bone Breaks (celery snaps)",
+  "author": "ericnorcross81",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/ericnorcross81/sounds/574752/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Stool_bow_stereo_reverb_2.wav",
+  "author": "leonseptavaux",
+  "licence": "CC BY 4.0",
+  "source": "https://freesound.org/people/leonseptavaux/sounds/580261/",
+  "usedFor": "score percussion/texture layers - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Tile Breaking",
+  "author": "Fission9",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/Fission9/sounds/583310/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Rock Splash",
+  "author": "Fission9",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/Fission9/sounds/583348/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Metal door creak",
+  "author": "BloodPixelHero",
+  "licence": "CC BY 4.0",
+  "source": "https://freesound.org/people/BloodPixelHero/sounds/585323/",
+  "usedFor": "station ambience, explosions - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "A Moaning Zombie.wav",
+  "author": "kathol",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/kathol/sounds/58626/",
+  "usedFor": "zombie voices (heavily processed) - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "OWI - Gun Casing hitting wooden floor sound effect",
+  "author": "CrusaderNella",
+  "licence": "CC BY 3.0",
+  "source": "https://freesound.org/people/CrusaderNella/sounds/592675/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Fast Sword Swing Sound",
+  "author": "qubodup",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/qubodup/sounds/60004/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Gore Cabbage",
+  "author": "IENBA",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/IENBA/sounds/607909/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Medium Male Pain Grunts",
+  "author": "unfa",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/unfa/sounds/610998/",
+  "usedFor": "interface, reward and player-body sounds; zombie voices (heavily processed) - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "INFECTED ZOMBIE MAN DYING GROWL",
+  "author": "spootyskater",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/spootyskater/sounds/612699/",
+  "usedFor": "zombie voices (heavily processed) - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Tropical Rain - Heavy with dripping on concrete floor",
+  "author": "nyoz",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/nyoz/sounds/614204/",
+  "usedFor": "station ambience, explosions - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Zombie attack Noise.wav",
+  "author": "Sticks5611",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/Sticks5611/sounds/614674/",
+  "usedFor": "zombie voices (heavily processed) - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Shot Gun - 12 Gauge- Fire Four Shots Quickly",
+  "author": "mrrap4food",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/mrrap4food/sounds/619041/",
+  "usedFor": "weapon shots (layered) - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Metal creaks.mp3",
+  "author": "hannahbelle144",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/hannahbelle144/sounds/625616/",
+  "usedFor": "station ambience, explosions - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "bass rumble close natural heavy ventilation Montreal metro tunnel opening subway.flac",
+  "author": "kyles",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/kyles/sounds/629864/",
+  "usedFor": "station ambience, explosions - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Grunts_Various Male.mp3",
+  "author": "SnowFightStudios",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/SnowFightStudios/sounds/643670/",
+  "usedFor": "interface, reward and player-body sounds; zombie voices (heavily processed) - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Nylon Jacket or Raincoat",
+  "author": "IENBA",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/IENBA/sounds/658410/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "S10-20 Heavy stone falling onto stone.wav",
+  "author": "craigsmith",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/craigsmith/sounds/675741/",
+  "usedFor": "station ambience, explosions - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Colt SMG - Firing, Handling",
+  "author": "hyperix6",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/hyperix6/sounds/676588/",
+  "usedFor": "weapon shots (layered) - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "quick woosh",
+  "author": "florianreichelt",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/florianreichelt/sounds/683101/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "broken_bottle_01.wav",
+  "author": "cdrk",
+  "licence": "CC BY 4.0",
+  "source": "https://freesound.org/people/cdrk/sounds/68449/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Multiple Pipe Banging Metal Hit Sound Effects",
+  "author": "DanJFilms",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/DanJFilms/sounds/687242/",
+  "usedFor": "reload/casing/impact/gore/footstep foley; score percussion/texture layers - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Weird Throat Clicking",
+  "author": "Fupicat",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/Fupicat/sounds/688417/",
+  "usedFor": "zombie voices (heavily processed) - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Walking on metal",
+  "author": "Sanderboah",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/Sanderboah/sounds/696374/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "ELECSprk_Electrical Discharges With Sparking.Steady 2_EM.mp3",
+  "author": "newlocknew",
+  "licence": "CC BY 4.0",
+  "source": "https://freesound.org/people/newlocknew/sounds/702908/",
+  "usedFor": "interface, reward and player-body sounds - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Colt Model 733, Exterior close",
+  "author": "areniporgen",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/areniporgen/sounds/704511/",
+  "usedFor": "weapon shots (layered) - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "220607 Rain, heavy concrete street bright wash, Toronto 3pm",
+  "author": "TRP",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/TRP/sounds/717571/",
+  "usedFor": "station ambience, explosions - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "A rifle being moved around and handled w/ magazine removals",
+  "author": "serøutōnin--deprivəd",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/ser%C3%B8ut%C5%8Dnin--depriv%C9%99d/sounds/725403/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "watermelon rip squelch",
+  "author": "MaddieCooper",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/MaddieCooper/sounds/739188/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "BLLTShel_Casing (Metal) 12 Gauge Falling On Stone Floor 01_KVV AUDIO_FREE",
+  "author": "KVV_Audio",
+  "licence": "CC BY 4.0",
+  "source": "https://freesound.org/people/KVV_Audio/sounds/742952/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "knife_stabbing_water_melon_06212024",
+  "author": "Artninja",
+  "licence": "CC BY 4.0",
+  "source": "https://freesound.org/people/Artninja/sounds/743650/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Explosion Outdoors (Medium)",
+  "author": "EvanBoyerman",
+  "licence": "CC BY 4.0",
+  "source": "https://freesound.org/people/EvanBoyerman/sounds/753843/",
+  "usedFor": "station ambience, explosions - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Remington 870 12 gauge shotgun pump racking cha chock",
+  "author": "TotallyPhilip",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/TotallyPhilip/sounds/755495/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Ricochet 3_2.wav",
+  "author": "Benboncan",
+  "licence": "CC BY 4.0",
+  "source": "https://freesound.org/people/Benboncan/sounds/78092/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "GUNShotg_Winchester 1300 Dryfire 01_KVV AUDIO_FREE",
+  "author": "KVV_Audio",
+  "licence": "CC BY 4.0",
+  "source": "https://freesound.org/people/KVV_Audio/sounds/790976/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "GUNShotg_Winchester 1300 Load Push 01_KVV AUDIO_FREE",
+  "author": "KVV_Audio",
+  "licence": "CC BY 4.0",
+  "source": "https://freesound.org/people/KVV_Audio/sounds/790979/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "GUNShotg_Winchester 1300 Pump Action 01_KVV AUDIO_FREE",
+  "author": "KVV_Audio",
+  "licence": "CC BY 4.0",
+  "source": "https://freesound.org/people/KVV_Audio/sounds/790980/",
+  "usedFor": "weapon shots (layered) - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Grunts.wav",
+  "author": "bennychico11",
+  "licence": "CC BY 4.0",
+  "source": "https://freesound.org/people/bennychico11/sounds/80438/",
+  "usedFor": "interface, reward and player-body sounds; zombie voices (heavily processed) - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Creature's Last Breath",
+  "author": "qubodup",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/qubodup/sounds/813270/",
+  "usedFor": "zombie voices (heavily processed) - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "FPS Footsteps Loop",
+  "author": "qubodup",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/qubodup/sounds/816019/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Water Drip Free",
+  "author": "AardsReal",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/AardsReal/sounds/842164/",
+  "usedFor": "reload/casing/impact/gore/footstep foley; station ambience, explosions - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Glock17_Slide",
+  "author": "Stoniac",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/Stoniac/sounds/842731/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Glock 17 Trigger Pull",
+  "author": "qubodup",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/qubodup/sounds/842748/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "ScreamingManSounds",
+  "author": "JacobMatthews00",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/JacobMatthews00/sounds/845162/",
+  "usedFor": "station ambience, explosions; zombie voices (heavily processed) - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "FGHTImpt_Punch Sounds Strong_Guilherme, Gabriel, Leonardo_DSBA",
+  "author": "posdesigndesom",
+  "licence": "CC BY 4.0",
+  "source": "https://freesound.org/people/posdesigndesom/sounds/847838/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "artninja__custom_rock_impact_sound_pt4_03122026",
+  "author": "Artninja",
+  "licence": "CC BY 4.0",
+  "source": "https://freesound.org/people/Artninja/sounds/847898/",
+  "usedFor": "reload/casing/impact/gore/footstep foley; station ambience, explosions - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Soft Fabric Rustle",
+  "author": "IENBA",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/IENBA/sounds/850705/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "AMBUndr_Subterranean Howling Wind Loop_KOLBYR_FREE SOUNDS",
+  "author": "KolbyRFX",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/KolbyRFX/sounds/852822/",
+  "usedFor": "station ambience, explosions - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "A Glock handgun having its magazine removed and re-inserted // 3 takes",
+  "author": "serøutōnin--deprivəd",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/ser%C3%B8ut%C5%8Dnin--depriv%C9%99d/sounds/854460/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Pulling and Releasing Barrett M82A1 Charging Handle to Load Round 2",
+  "author": "qubodup",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/qubodup/sounds/855599/",
+  "usedFor": "reload/casing/impact/gore/footstep foley; interface, reward and player-body sounds - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Splashing Footsteps Shallow Water",
+  "author": "ChristopherJngs",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/ChristopherJngs/sounds/861369/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "sponge_squish_water_blood_squirt_10032026",
+  "author": "Artninja",
+  "licence": "CC BY 4.0",
+  "source": "https://freesound.org/people/Artninja/sounds/873150/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "A SPAS 12 shotgun being loaded with 3 shells and cocked",
+  "author": "serøutōnin--deprivəd",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/ser%C3%B8ut%C5%8Dnin--depriv%C9%99d/sounds/882671/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "Grenade pin pull.flac",
+  "author": "CGEffex",
+  "licence": "CC BY 4.0",
+  "source": "https://freesound.org/people/CGEffex/sounds/93837/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "women_scream_AAA.aiff",
+  "author": "thanvannispen",
+  "licence": "CC BY 4.0",
+  "source": "https://freesound.org/people/thanvannispen/sounds/9429/",
+  "usedFor": "zombie voices (heavily processed) - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "male_Thijs_loud_scream.aiff",
+  "author": "thanvannispen",
+  "licence": "CC BY 4.0",
+  "source": "https://freesound.org/people/thanvannispen/sounds/9432/",
+  "usedFor": "station ambience, explosions; zombie voices (heavily processed) - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "JBF Plywood Breaking 2.aif",
+  "author": "cmusounddesign",
+  "licence": "CC BY 4.0",
+  "source": "https://freesound.org/people/cmusounddesign/sounds/96167/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "wooden plank snap.wav",
+  "author": "Tomlija",
+  "licence": "CC BY 3.0",
+  "source": "https://freesound.org/people/Tomlija/sounds/98056/",
+  "usedFor": "reload/casing/impact/gore/footstep foley - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "almost empty metro station in Paris.wav",
+  "author": "wniebelski",
+  "licence": "CC0 1.0",
+  "source": "https://freesound.org/people/wniebelski/sounds/98690/",
+  "usedFor": "station ambience, explosions - edited, layered and processed",
+  "area": "sound"
+ },
+ {
+  "title": "SIWIS French speech synthesis database (voice \"siwis\" for Piper)",
+  "author": "P.-E. Honnet, A. Lazaridis, P. N. Garner, J. Yamagishi",
+  "licence": "CC BY 4.0",
+  "source": "https://datashare.ed.ac.uk/handle/10283/2353",
+  "usedFor": "station announcements (synthesised with Piper, then degraded to a broken loudspeaker)",
+  "area": "sound"
+ }
+]

@@ -1,0 +1,5 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>UI sheet</title><style>html,body{margin:0;height:100%;background:#000;overflow:hidden}iframe{position:absolute;border:0;transform-origin:0 0}</style></head><body><script>
+/* Contact sheet: ?w=1280&h=720&s=fight,menu&bg=<url> frames each bench state at an exact viewport size, whatever the tab size. */
+const q=new URLSearchParams(location.search),w=+(q.get('w')||1280),h=+(q.get('h')||720),s=(q.get('s')||'fight').split(','),c=+(q.get('c')||Math.ceil(Math.sqrt(s.length))),r=Math.ceil(s.length/c),k=Math.min(innerWidth/c/w,innerHeight/r/h,1);
+s.forEach((n,i)=>{const f=document.createElement('iframe');f.src='./test.html?clean&s='+n+(q.get('bg')?'&bg='+encodeURIComponent(q.get('bg')):'');Object.assign(f.style,{width:w+'px',height:h+'px',left:(i%c)*w*k+'px',top:Math.floor(i/c)*h*k+'px',transform:`scale(${k})`});document.body.append(f)});
+</script></body></html>

@@ -1,0 +1,149 @@
+[
+ {
+  "title": "100STYLE motion capture dataset",
+  "author": "Ian Mason, Sebastian Starke, Taku Komura",
+  "licence": "CC-BY-4.0",
+  "source": "https://zenodo.org/records/8127870",
+  "usedFor": "shamble/walk/run/idle/turn clips (retargeted, retimed, posture-modified, looped)"
+ },
+ {
+  "title": "CMU Graphics Lab Motion Capture Database",
+  "author": "Carnegie Mellon University (NSF EIA-0196217)",
+  "licence": "Free to use and modify, incl. in commercial products; the data itself may not be resold",
+  "source": "http://mocap.cs.cmu.edu (BVH conversion: https://github.com/una-dinosauria/cmu-mocap)",
+  "usedFor": "getup, fall, crawl, attack and reaction clip sources (retargeted, edited, blended)"
+ },
+ {
+  "title": "MakeHuman base mesh, morph targets and system assets",
+  "author": "MakeHuman team / makehumancommunity.org",
+  "licence": "CC0-1.0",
+  "source": "http://www.makehumancommunity.org",
+  "usedFor": "body mesh and morphs, skin detail sources, eyes, teeth, tongue, eyebrows, suit, work suit, dress shoes, hair coverage regions (all re-sculpted, re-atlased and repainted)"
+ },
+ {
+  "title": "toigo_camisole_dress_with_full_skirt",
+  "author": "MargaretToigo",
+  "licence": "CC0-1.0",
+  "source": "http://www.makehumancommunity.org/node/1730",
+  "usedFor": "screamer dress (modified: refitted, decimated, torn, repainted)"
+ },
+ {
+  "title": "toigo_wool_pants",
+  "author": "MargaretToigo",
+  "licence": "CC0-1.0",
+  "source": "http://www.makehumancommunity.org/node/1194",
+  "usedFor": "medic trousers (modified: refitted, decimated, torn, repainted)"
+ },
+ {
+  "title": "mindfront_male_trousers_1",
+  "author": "Mindfront",
+  "licence": "CC-BY-4.0",
+  "source": "http://www.makehumancommunity.org/node/746",
+  "usedFor": "runner/burnt trousers (modified: refitted, decimated, torn, repainted)"
+ },
+ {
+  "title": "mindfront_male_trousers_2",
+  "author": "Mindfront",
+  "licence": "CC-BY-4.0",
+  "source": "http://www.makehumancommunity.org/node/1497",
+  "usedFor": "brute trousers (modified: refitted, decimated, torn, repainted)"
+ },
+ {
+  "title": "punkduck_female_tight_jeans",
+  "author": "punkduck",
+  "licence": "CC-BY-3.0",
+  "source": "http://www.makehumancommunity.org/node/391",
+  "usedFor": "coat jeans (modified: refitted, decimated, torn, repainted)"
+ },
+ {
+  "title": "punkduck_male_classic_jeans",
+  "author": "punkduck",
+  "licence": "CC-BY-4.0",
+  "source": "http://www.makehumancommunity.org/node/1655",
+  "usedFor": "teen/crawler jeans (modified: refitted, decimated, torn, repainted)"
+ },
+ {
+  "title": "elvs_crude_t-shirt_male",
+  "author": "Elvaerwyn",
+  "licence": "CC0-1.0",
+  "source": "http://www.makehumancommunity.org/node/1416",
+  "usedFor": "brute T-shirt (modified: refitted, decimated, torn, repainted)"
+ },
+ {
+  "title": "elvs_hooded_sweat_jacket1",
+  "author": "Elvaerwyn",
+  "licence": "CC-BY",
+  "source": "http://www.makehumancommunity.org/node/1450",
+  "usedFor": "teen hoodie (modified: refitted, decimated, torn, repainted)"
+ },
+ {
+  "title": "elvs_male_shirt_untucked_bd1",
+  "author": "Elvaerwyn",
+  "licence": "CC-BY",
+  "source": "http://www.makehumancommunity.org/node/1800",
+  "usedFor": "medic tunic base (modified: refitted, decimated, torn, repainted)"
+ },
+ {
+  "title": "mindfront_cardigan_long_open_front",
+  "author": "Mindfront",
+  "licence": "CC-BY-4.0",
+  "source": "http://www.makehumancommunity.org/node/1528",
+  "usedFor": "coat (woman in coat) (modified: refitted, decimated, torn, repainted)"
+ },
+ {
+  "title": "mindfront_knitted_sweater_01",
+  "author": "Mindfront",
+  "licence": "CC-BY-4.0",
+  "source": "http://www.makehumancommunity.org/node/660",
+  "usedFor": "coat sweater (modified: refitted, decimated, torn, repainted)"
+ },
+ {
+  "title": "elvs_male_athletic_tank1",
+  "author": "Elvaerwyn",
+  "licence": "CC-BY",
+  "source": "http://www.makehumancommunity.org/node/1431",
+  "usedFor": "burnt/crawler tank top (modified: refitted, decimated, torn, repainted)"
+ },
+ {
+  "title": "mindfront_shoes_oxford_female",
+  "author": "Mindfront",
+  "licence": "CC-BY-4.0",
+  "source": "http://www.makehumancommunity.org/node/619",
+  "usedFor": "coat shoes (modified: refitted, decimated, torn, repainted)"
+ },
+ {
+  "title": "punkduck_comfortable_sneakers",
+  "author": "punkduck",
+  "licence": "CC-BY-3.0",
+  "source": "http://www.makehumancommunity.org/node/438",
+  "usedFor": "medic shoes (modified: refitted, decimated, torn, repainted)"
+ },
+ {
+  "title": "punkduck_tennis_shoes",
+  "author": "punkduck",
+  "licence": "CC-BY-3.0",
+  "source": "http://www.makehumancommunity.org/node/748",
+  "usedFor": "teen shoes (modified: refitted, decimated, torn, repainted)"
+ },
+ {
+  "title": "mindfront_shoes_biker_boots_male",
+  "author": "Mindfront",
+  "licence": "CC-BY-4.0",
+  "source": "http://www.makehumancommunity.org/node/624",
+  "usedFor": "worker/brute boots (modified: refitted, decimated, torn, repainted)"
+ },
+ {
+  "title": "jartur69_middleage_slavic_male",
+  "author": "jartur69",
+  "licence": "CC0-1.0",
+  "source": "http://www.makehumancommunity.org/node/1508",
+  "usedFor": "runner skin detail source (modified: refitted, decimated, torn, repainted)"
+ },
+ {
+  "title": "mindfront_skin_male_african_middleage",
+  "author": "Mindfront",
+  "licence": "CC0-1.0",
+  "source": "http://www.makehumancommunity.org/node/526",
+  "usedFor": "worker skin detail source (modified: refitted, decimated, torn, repainted)"
+ }
+]

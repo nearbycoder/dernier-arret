@@ -1,0 +1,14 @@
+node_modules/
+dist/
+work/
+server/data/
+.DS_Store
+__pycache__/
+*.pyc
+*.part
+*.log
+.env*
+# local ffmpeg binary used by the audio tools
+/tools/ffmpeg
+.claude/
+.vscode/

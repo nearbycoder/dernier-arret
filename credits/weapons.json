@@ -1,0 +1,37 @@
+[
+ {
+  "title": "heavy pistol animated",
+  "author": "DJMaesen (sketchfab.com/bumstrum)",
+  "licence": "CC-BY-4.0",
+  "source": "https://sketchfab.com/3d-models/heavy-pistol-animated-b7c78c533ced40cd986c44594b778ed6",
+  "usedFor": "pistol: two-handed animation set and arm rig, magazine motion (modified: animations smoothed/resampled/split, meshes and textures reworked, weapon lights and watch added)"
+ },
+ {
+  "title": "fps pistol Animated",
+  "author": "DJMaesen (sketchfab.com/bumstrum)",
+  "licence": "CC-BY-4.0",
+  "source": "https://sketchfab.com/3d-models/fps-pistol-animated-a8cdd6c2e936484aaf67e1786c8320d9",
+  "usedFor": "pistol: gun mesh/textures and grip pose; original slide marking replaced (modified: animations smoothed/resampled/split, meshes and textures reworked, weapon lights and watch added)"
+ },
+ {
+  "title": "shotgun animated",
+  "author": "DJMaesen (sketchfab.com/bumstrum)",
+  "licence": "CC-BY-4.0",
+  "source": "https://sketchfab.com/3d-models/shotgun-animated-226237e0f49c4f69a9fc5a78df6a236c",
+  "usedFor": "shotgun: gun and animations (modified: animations smoothed/resampled/split, meshes and textures reworked, weapon lights and watch added)"
+ },
+ {
+  "title": "fps smg9 animated",
+  "author": "DJMaesen (sketchfab.com/bumstrum)",
+  "licence": "CC-BY-4.0",
+  "source": "https://sketchfab.com/3d-models/fps-smg9-animated-e77e2cd81dc048b998fd4652da644eb0",
+  "usedFor": "SMG: gun, sight and animations (modified: animations smoothed/resampled/split, meshes and textures reworked, weapon lights and watch added)"
+ },
+ {
+  "title": "fps AK animated",
+  "author": "DJMaesen (sketchfab.com/bumstrum)",
+  "licence": "CC-BY-4.0",
+  "source": "https://sketchfab.com/3d-models/fps-ak-animated-b0b1bae40337449189483f6187cf7af7",
+  "usedFor": "rifle: gun and animations; base arm mesh used by all four weapons (modified: animations smoothed/resampled/split, meshes and textures reworked, weapon lights and watch added)"
+ }
+]

@@ -1,0 +1,5 @@
+[
+  { "title": "Luciole (Regular, Bold)", "author": "Laurent Bourcellier & Jonathan Perez", "licence": "CC BY 4.0", "source": "https://luciole-vision.com/", "usedFor": "Interface signage and text typeface" },
+  { "title": "Sofia Sans Extra Condensed", "author": "The Sofia Sans Project Authors (Lettersoup)", "licence": "SIL OFL 1.1", "source": "https://github.com/lettersoup/Sofia-Sans", "usedFor": "Interface numerals, title lockup, departure board" },
+  { "title": "B612 Mono", "author": "The B612 Project Authors", "licence": "SIL OFL 1.1", "source": "https://github.com/polarsys/b612", "usedFor": "Bodycam overlay and ticket small print" }
+]

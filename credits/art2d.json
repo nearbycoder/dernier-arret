@@ -1,0 +1,380 @@
+[
+ {
+  "title": "Leaking001 (ambientCG)",
+  "author": "Lennart Demes / ambientCG",
+  "licence": "CC0-1.0",
+  "source": "https://ambientcg.com/a/Leaking001",
+  "usedFor": "decal leak_moss_0"
+ },
+ {
+  "title": "Leaking003 (ambientCG)",
+  "author": "Lennart Demes / ambientCG",
+  "licence": "CC0-1.0",
+  "source": "https://ambientcg.com/a/Leaking003",
+  "usedFor": "decal leak_moss_1"
+ },
+ {
+  "title": "Leaking005 (ambientCG)",
+  "author": "Lennart Demes / ambientCG",
+  "licence": "CC0-1.0",
+  "source": "https://ambientcg.com/a/Leaking005",
+  "usedFor": "decal leak_grime"
+ },
+ {
+  "title": "Leaking006 (ambientCG)",
+  "author": "Lennart Demes / ambientCG",
+  "licence": "CC0-1.0",
+  "source": "https://ambientcg.com/a/Leaking006",
+  "usedFor": "decal rust_run"
+ },
+ {
+  "title": "Leaking007 (ambientCG)",
+  "author": "Lennart Demes / ambientCG",
+  "licence": "CC0-1.0",
+  "source": "https://ambientcg.com/a/Leaking007",
+  "usedFor": "decal base_moss_0"
+ },
+ {
+  "title": "Leaking008 (ambientCG)",
+  "author": "Lennart Demes / ambientCG",
+  "licence": "CC0-1.0",
+  "source": "https://ambientcg.com/a/Leaking008",
+  "usedFor": "decal base_moss_1"
+ },
+ {
+  "title": "Leaking009 (ambientCG)",
+  "author": "Lennart Demes / ambientCG",
+  "licence": "CC0-1.0",
+  "source": "https://ambientcg.com/a/Leaking009",
+  "usedFor": "decal base_moss_2"
+ },
+ {
+  "title": "Leaking010A (ambientCG)",
+  "author": "Lennart Demes / ambientCG",
+  "licence": "CC0-1.0",
+  "source": "https://ambientcg.com/a/Leaking010A",
+  "usedFor": "decal leak_hole_0"
+ },
+ {
+  "title": "Leaking011B (ambientCG)",
+  "author": "Lennart Demes / ambientCG",
+  "licence": "CC0-1.0",
+  "source": "https://ambientcg.com/a/Leaking011B",
+  "usedFor": "decal leak_hole_1"
+ },
+ {
+  "title": "ChewingGum001 (ambientCG)",
+  "author": "Lennart Demes / ambientCG",
+  "licence": "CC0-1.0",
+  "source": "https://ambientcg.com/a/ChewingGum001",
+  "usedFor": "decal gum_0"
+ },
+ {
+  "title": "ChewingGum002 (ambientCG)",
+  "author": "Lennart Demes / ambientCG",
+  "licence": "CC0-1.0",
+  "source": "https://ambientcg.com/a/ChewingGum002",
+  "usedFor": "decal gum_1"
+ },
+ {
+  "title": "LeafSet005 (ambientCG)",
+  "author": "Lennart Demes / ambientCG",
+  "licence": "CC0-1.0",
+  "source": "https://ambientcg.com/a/LeafSet005",
+  "usedFor": "decals leaves"
+ },
+ {
+  "title": "LeafSet010 (ambientCG)",
+  "author": "Lennart Demes / ambientCG",
+  "licence": "CC0-1.0",
+  "source": "https://ambientcg.com/a/LeafSet010",
+  "usedFor": "decals leaves"
+ },
+ {
+  "title": "LeafSet024 (ambientCG)",
+  "author": "Lennart Demes / ambientCG",
+  "licence": "CC0-1.0",
+  "source": "https://ambientcg.com/a/LeafSet024",
+  "usedFor": "decals leaves"
+ },
+ {
+  "title": "AbrilFatface (font)",
+  "author": "Veronika Burian, Jos Scaglione",
+  "licence": "OFL-1.1",
+  "source": "https://github.com/google/fonts",
+  "usedFor": "lettering rasterised into signs, posters and graffiti (font files are not shipped)"
+ },
+ {
+  "title": "AlfaSlabOne (font)",
+  "author": "JM Sole",
+  "licence": "OFL-1.1",
+  "source": "https://github.com/google/fonts",
+  "usedFor": "lettering rasterised into signs, posters and graffiti (font files are not shipped)"
+ },
+ {
+  "title": "Anton (font)",
+  "author": "Vernon Adams",
+  "licence": "OFL-1.1",
+  "source": "https://github.com/google/fonts",
+  "usedFor": "lettering rasterised into signs, posters and graffiti (font files are not shipped)"
+ },
+ {
+  "title": "ArchivoBlack (font)",
+  "author": "Hector Gatti",
+  "licence": "OFL-1.1",
+  "source": "https://github.com/google/fonts",
+  "usedFor": "lettering rasterised into signs, posters and graffiti (font files are not shipped)"
+ },
+ {
+  "title": "BagelFatOne (font)",
+  "author": "Kyung-won Kim",
+  "licence": "OFL-1.1",
+  "source": "https://github.com/google/fonts",
+  "usedFor": "lettering rasterised into signs, posters and graffiti (font files are not shipped)"
+ },
+ {
+  "title": "BarlowCondensed (font)",
+  "author": "Jeremy Tribby",
+  "licence": "OFL-1.1",
+  "source": "https://github.com/google/fonts",
+  "usedFor": "lettering rasterised into signs, posters and graffiti (font files are not shipped)"
+ },
+ {
+  "title": "BowlbyOne (font)",
+  "author": "vernon adams",
+  "licence": "OFL-1.1",
+  "source": "https://github.com/google/fonts",
+  "usedFor": "lettering rasterised into signs, posters and graffiti (font files are not shipped)"
+ },
+ {
+  "title": "Cabin (font)",
+  "author": "Pablo Impallari",
+  "licence": "OFL-1.1",
+  "source": "https://github.com/google/fonts",
+  "usedFor": "lettering rasterised into signs, posters and graffiti (font files are not shipped)"
+ },
+ {
+  "title": "CabinCondensed (font)",
+  "author": "Pablo Impallari",
+  "licence": "OFL-1.1",
+  "source": "https://github.com/google/fonts",
+  "usedFor": "lettering rasterised into signs, posters and graffiti (font files are not shipped)"
+ },
+ {
+  "title": "Caprasimo (font)",
+  "author": "The DocRepair Project, Phaedra Charles, Flavia Zimbardi",
+  "licence": "OFL-1.1",
+  "source": "https://github.com/google/fonts",
+  "usedFor": "lettering rasterised into signs, posters and graffiti (font files are not shipped)"
+ },
+ {
+  "title": "Chango (font)",
+  "author": "Manuel Lupez",
+  "licence": "OFL-1.1",
+  "source": "https://github.com/google/fonts",
+  "usedFor": "lettering rasterised into signs, posters and graffiti (font files are not shipped)"
+ },
+ {
+  "title": "CormorantGaramond (font)",
+  "author": "Christian Thalmann (Catharsis Fonts)",
+  "licence": "OFL-1.1",
+  "source": "https://github.com/google/fonts",
+  "usedFor": "lettering rasterised into signs, posters and graffiti (font files are not shipped)"
+ },
+ {
+  "title": "CourierPrime (font)",
+  "author": "Alan Dague-Greene, Quote-Unquote Apps",
+  "licence": "OFL-1.1",
+  "source": "https://github.com/google/fonts",
+  "usedFor": "lettering rasterised into signs, posters and graffiti (font files are not shipped)"
+ },
+ {
+  "title": "CoveredByYourGrace (font)",
+  "author": "Kimberly Geswein",
+  "licence": "OFL-1.1",
+  "source": "https://github.com/google/fonts",
+  "usedFor": "lettering rasterised into signs, posters and graffiti (font files are not shipped)"
+ },
+ {
+  "title": "DMSerifDisplay (font)",
+  "author": "Colophon Foundry, Frank Grießhammer",
+  "licence": "OFL-1.1",
+  "source": "https://github.com/google/fonts",
+  "usedFor": "lettering rasterised into signs, posters and graffiti (font files are not shipped)"
+ },
+ {
+  "title": "Dokdo (font)",
+  "author": "FONTRIX",
+  "licence": "OFL-1.1",
+  "source": "https://github.com/google/fonts",
+  "usedFor": "lettering rasterised into signs, posters and graffiti (font files are not shipped)"
+ },
+ {
+  "title": "GravitasOne (font)",
+  "author": "Riccardo De Franceschi",
+  "licence": "OFL-1.1",
+  "source": "https://github.com/google/fonts",
+  "usedFor": "lettering rasterised into signs, posters and graffiti (font files are not shipped)"
+ },
+ {
+  "title": "JosefinSans (font)",
+  "author": "Santiago Orozco",
+  "licence": "OFL-1.1",
+  "source": "https://github.com/google/fonts",
+  "usedFor": "lettering rasterised into signs, posters and graffiti (font files are not shipped)"
+ },
+ {
+  "title": "KaushanScript (font)",
+  "author": "Pablo Impallari",
+  "licence": "OFL-1.1",
+  "source": "https://github.com/google/fonts",
+  "usedFor": "lettering rasterised into signs, posters and graffiti (font files are not shipped)"
+ },
+ {
+  "title": "KolkerBrush (font)",
+  "author": "Robert E. Leuschke",
+  "licence": "OFL-1.1",
+  "source": "https://github.com/google/fonts",
+  "usedFor": "lettering rasterised into signs, posters and graffiti (font files are not shipped)"
+ },
+ {
+  "title": "LeagueGothic (font)",
+  "author": "The League of Moveable Type",
+  "licence": "OFL-1.1",
+  "source": "https://github.com/google/fonts",
+  "usedFor": "lettering rasterised into signs, posters and graffiti (font files are not shipped)"
+ },
+ {
+  "title": "LibreBaskerville (font)",
+  "author": "Pablo Impallari, Rodrigo Fuenzalida",
+  "licence": "OFL-1.1",
+  "source": "https://github.com/google/fonts",
+  "usedFor": "lettering rasterised into signs, posters and graffiti (font files are not shipped)"
+ },
+ {
+  "title": "LilitaOne (font)",
+  "author": "Juan Montoreano",
+  "licence": "OFL-1.1",
+  "source": "https://github.com/google/fonts",
+  "usedFor": "lettering rasterised into signs, posters and graffiti (font files are not shipped)"
+ },
+ {
+  "title": "Limelight (font)",
+  "author": "Nicole Fally",
+  "licence": "OFL-1.1",
+  "source": "https://github.com/google/fonts",
+  "usedFor": "lettering rasterised into signs, posters and graffiti (font files are not shipped)"
+ },
+ {
+  "title": "Michroma (font)",
+  "author": "Vernon Adams",
+  "licence": "OFL-1.1",
+  "source": "https://github.com/google/fonts",
+  "usedFor": "lettering rasterised into signs, posters and graffiti (font files are not shipped)"
+ },
+ {
+  "title": "NothingYouCouldDo (font)",
+  "author": "Kimberly Geswein",
+  "licence": "OFL-1.1",
+  "source": "https://github.com/google/fonts",
+  "usedFor": "lettering rasterised into signs, posters and graffiti (font files are not shipped)"
+ },
+ {
+  "title": "Oswald (font)",
+  "author": "Vernon Adams",
+  "licence": "OFL-1.1",
+  "source": "https://github.com/google/fonts",
+  "usedFor": "lettering rasterised into signs, posters and graffiti (font files are not shipped)"
+ },
+ {
+  "title": "Parisienne (font)",
+  "author": "Astigmatic (AOETI)",
+  "licence": "OFL-1.1",
+  "source": "https://github.com/google/fonts",
+  "usedFor": "lettering rasterised into signs, posters and graffiti (font files are not shipped)"
+ },
+ {
+  "title": "PermanentMarker (font)",
+  "author": "Font Diner, Inc",
+  "licence": "Apache-2.0",
+  "source": "https://github.com/google/fonts",
+  "usedFor": "lettering rasterised into signs, posters and graffiti (font files are not shipped)"
+ },
+ {
+  "title": "PlayfairDisplay (font)",
+  "author": "Claus Eggers Sørensen",
+  "licence": "OFL-1.1",
+  "source": "https://github.com/google/fonts",
+  "usedFor": "lettering rasterised into signs, posters and graffiti (font files are not shipped)"
+ },
+ {
+  "title": "RammettoOne (font)",
+  "author": "Vernon Adams",
+  "licence": "OFL-1.1",
+  "source": "https://github.com/google/fonts",
+  "usedFor": "lettering rasterised into signs, posters and graffiti (font files are not shipped)"
+ },
+ {
+  "title": "ReenieBeanie (font)",
+  "author": "James Grieshaber",
+  "licence": "OFL-1.1",
+  "source": "https://github.com/google/fonts",
+  "usedFor": "lettering rasterised into signs, posters and graffiti (font files are not shipped)"
+ },
+ {
+  "title": "RockSalt (font)",
+  "author": "Squid",
+  "licence": "Apache-2.0",
+  "source": "https://github.com/google/fonts",
+  "usedFor": "lettering rasterised into signs, posters and graffiti (font files are not shipped)"
+ },
+ {
+  "title": "SairaStencilOne (font)",
+  "author": "Hector Gatti with collaboration of the Omnibus-Type team",
+  "licence": "OFL-1.1",
+  "source": "https://github.com/google/fonts",
+  "usedFor": "lettering rasterised into signs, posters and graffiti (font files are not shipped)"
+ },
+ {
+  "title": "SedgwickAveDisplay (font)",
+  "author": "Kevin Burke, Pedro Vergani",
+  "licence": "OFL-1.1",
+  "source": "https://github.com/google/fonts",
+  "usedFor": "lettering rasterised into signs, posters and graffiti (font files are not shipped)"
+ },
+ {
+  "title": "Shrikhand (font)",
+  "author": "Jonny Pinhorn",
+  "licence": "OFL-1.1",
+  "source": "https://github.com/google/fonts",
+  "usedFor": "lettering rasterised into signs, posters and graffiti (font files are not shipped)"
+ },
+ {
+  "title": "SpecialElite (font)",
+  "author": "Astigmatic (AOETI)",
+  "licence": "Apache-2.0",
+  "source": "https://github.com/google/fonts",
+  "usedFor": "lettering rasterised into signs, posters and graffiti (font files are not shipped)"
+ },
+ {
+  "title": "StardosStencil (font)",
+  "author": "Copyright (c) 2011 by vernon adams. All rights reserved.",
+  "licence": "OFL-1.1",
+  "source": "https://github.com/google/fonts",
+  "usedFor": "lettering rasterised into signs, posters and graffiti (font files are not shipped)"
+ },
+ {
+  "title": "Ultra (font)",
+  "author": "Astigmatic (AOETI)",
+  "licence": "Apache-2.0",
+  "source": "https://github.com/google/fonts",
+  "usedFor": "lettering rasterised into signs, posters and graffiti (font files are not shipped)"
+ },
+ {
+  "title": "WorkSans (font)",
+  "author": "Wei Huang",
+  "licence": "OFL-1.1",
+  "source": "https://github.com/google/fonts",
+  "usedFor": "lettering rasterised into signs, posters and graffiti (font files are not shipped)"
+ }
+]
