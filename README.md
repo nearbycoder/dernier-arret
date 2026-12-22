@@ -68,9 +68,9 @@ On a Mac you can also double-click `Play.command`, which does all of this.
 
 `npm run dev` starts a development server on port 5173 · `npm test` · `npm run typecheck`.
 
-The files in `public/assets` are the published ones: compressed, with details nobody can see removed (`tools/publish/shrink.py`). The downloaded source material the scripts in `tools` work from is not in this repository; `credits/` says where each piece came from.
+The files in `public/assets` are the published ones: compressed, with details nobody can see removed (`tools/publish/shrink.py`, then `split.py`). The downloaded source material the scripts in `tools` work from is not in this repository; `credits/` says where each piece came from.
 
-To publish your own copy, put the contents of `dist/` on any static host. It works from any folder.
+To publish your own copy, put the contents of `dist/` on any static host. It works from any folder. `tools/publish/pages.sh` puts it on the `gh-pages` branch of your fork.
 
 ## Licence
 The code is under the [MIT licence](LICENSE). Models, textures, sounds and fonts have their own open licences: see [ASSETS-LICENSE.md](ASSETS-LICENSE.md) and [`credits/`](credits/). Thank you to every author listed there.
