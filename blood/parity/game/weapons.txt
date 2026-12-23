@@ -1,0 +1,156 @@
+/// Headless stand-in for the guns, the same as in src/game/__tests__/stubs.ts. build.sh puts it in the place of blood/weapons.
+namespace weapons
+
+@derive(Copy)
+pub struct Mods { pub damage: f32 = 1.0, pub fire_rate: f32 = 1.0, pub infinite_ammo: bool = false, pub reload_speed: f32 = 1.0 }
+struct Def { auto: bool, rpm: f64, mag: u32, reserve: u32, most: u32, damage: f64, pellets: u32, near: f64, far: f64, min: f64, pen: i32, pen_mul: f64, hip: f64, ads: f64, walk: f64, bloom: f64, bloom_max: f64, bloom_decay: f64, ads_time: f64, climb: f64, melee: f64 }
+const DEF: [Def; 4] = [
+    Def { auto: false, rpm: 420.0, mag: 15, reserve: 75, most: 150, damage: 36.0, pellets: 1, near: 14.0, far: 45.0, min: 0.55, pen: 0, pen_mul: 0.5, hip: 0.55, ads: 0.12, walk: 0.9, bloom: 0.35, bloom_max: 1.6, bloom_decay: 5.0, ads_time: 0.16, climb: 0.34, melee: 0.55 }
+    Def { auto: false, rpm: 78.0, mag: 7, reserve: 28, most: 56, damage: 17.0, pellets: 9, near: 7.0, far: 24.0, min: 0.3, pen: 1, pen_mul: 0.6, hip: 3.4, ads: 2.5, walk: 0.6, bloom: 0.0, bloom_max: 0.0, bloom_decay: 5.0, ads_time: 0.26, climb: 1.25, melee: 0.62 }
+    Def { auto: true, rpm: 820.0, mag: 32, reserve: 128, most: 256, damage: 25.0, pellets: 1, near: 11.0, far: 38.0, min: 0.5, pen: 0, pen_mul: 0.5, hip: 0.85, ads: 0.25, walk: 0.8, bloom: 0.14, bloom_max: 1.7, bloom_decay: 6.0, ads_time: 0.19, climb: 0.2, melee: 0.5 }
+    Def { auto: true, rpm: 610.0, mag: 30, reserve: 90, most: 210, damage: 46.0, pellets: 1, near: 25.0, far: 70.0, min: 0.7, pen: 2, pen_mul: 0.65, hip: 0.75, ads: 0.12, walk: 0.9, bloom: 0.16, bloom_max: 1.5, bloom_decay: 5.5, ads_time: 0.24, climb: 0.36, melee: 0.6 }
+]
+@derive(Copy)
+struct Nade { p: core.V3, t: f64 }
+
+pub struct Weapons {
+    pub mods: Mods = Mods {}
+    pub grenades: u32 = 2
+    pub current: core.Weapon = core.Weapon.Pistol
+    pub owned: [bool; 4] = [true, false, false, false]
+    mag: [u32; 4] = [15, 7, 32, 30]
+    res: [u32; 4] = [75, 28, 128, 90]
+    cd: f64 = 0.0
+    rel: f64 = 0.0
+    sw: f64 = 0.0
+    bloom: f64 = 0.0
+    nades: Vec<Nade> = []
+}
+pub fn Weapons.new() -> Weapons { Weapons {} }
+pub fn Weapons.load(mut w: Weapons, mut cx: sim.Ctx) -> engine.Progress needs { host.Js } { engine.Progress.Finished }
+pub fn Weapons.on_event(mut w: Weapons, mut cx: sim.Ctx, e: core.Event) {}
+fn Weapons.tell(w: Weapons, mut cx: sim.Ctx) {
+    let i = w.current.index()
+    cx.arms = sim.Arms { current: w.current, owned: w.owned, mag: w.mag[i], mag_size: DEF[i].mag, reserve: w.res[i], grenades: w.grenades }
+}
+pub fn Weapons.give(mut w: Weapons, mut cx: sim.Ctx, k: core.Weapon) {
+    w.owned[k.index()] = true
+    w.tell(mut cx)
+}
+fn Weapons.fill(mut w: Weapons, i: u64, n: u32) {
+    let r = w.res[i] + n
+    w.res[i] = if r > DEF[i].most { DEF[i].most } else { r }
+}
+pub fn Weapons.add_ammo(mut w: Weapons, mut cx: sim.Ctx, k: core.Weapon, n: Option<u32>) {
+    let i = k.index()
+    w.fill(i, n ?? DEF[i].reserve)
+    w.tell(mut cx)
+}
+pub fn Weapons.add_ammo_all(mut w: Weapons, mut cx: sim.Ctx) {
+    for i in 0u64..4 { if w.owned[i] { w.fill(i, DEF[i].reserve) } }
+    w.tell(mut cx)
+}
+pub fn Weapons.select(mut w: Weapons, mut cx: sim.Ctx, k: core.Weapon) {
+    w.current = k
+    w.sw = 0.5
+    w.rel = 0.0
+    w.tell(mut cx)
+}
+pub fn Weapons.reset(mut w: Weapons, mut cx: sim.Ctx) {
+    for i in 0u64..4 {
+        w.mag[i] = DEF[i].mag
+        w.res[i] = DEF[i].reserve
+    }
+    w.owned = [true, false, false, false]
+    w.current = core.Weapon.Pistol
+    w.grenades = 2
+    w.rel = 0.0
+    w.tell(mut cx)
+}
+fn deal(h: core.ZombieHit, damage: f64, dir: core.V3, impulse: f32, weapon: core.Source) -> core.Damage { core.Damage { hit: h, damage: damage.to_f32(), dir, impulse, weapon, distance: h.dist } }
+
+pub fn Weapons.update(mut w: Weapons, mut cx: sim.Ctx, mut z: zombies.Zombies, dt: f32) {
+    w.act(mut cx, mut z, dt)
+    w.tell(mut cx)
+}
+fn Weapons.act(mut w: Weapons, mut cx: sim.Ctx, mut z: zombies.Zombies, dt: f32) {
+    let s = cx.input
+    let i = w.current.index()
+    let t = dt.to_f64()
+    w.cd = w.cd - t
+    w.sw = w.sw - t
+    w.bloom = w.bloom - DEF[i].bloom_decay * t
+    if w.bloom < 0.0 { w.bloom = 0.0 }
+    let k = t / DEF[i].ads_time * 2.0
+    let ads = cx.player.ads.to_f64()
+    cx.player.ads = (ads + ((if s.aim { 1.0 } else { 0.0 }) - ads) * (if k < 1.0 { k } else { 1.0 })).to_f32()
+    if s.weapon_slot > 0 {
+        let to = core.WEAPONS[s.weapon_slot.to_u64() - 1]
+        if w.owned[to.index()] && to != w.current { w.select(mut cx, to) }
+    }
+    let n: u64 = 0
+    while n < w.nades.len() {
+        w.nades[n].t = w.nades[n].t - t
+        if w.nades[n].t > 0.0 {
+            n += 1
+            continue
+        }
+        let p = w.nades[n].p
+        let _ = w.nades.try_remove(n)
+        let _ = z.explode(mut cx, p, 6.0, 260.0)
+        cx.push(core.Event.Explosion { pos: p, radius: 6.0 })
+    }
+    let yaw = cx.player.yaw
+    let pitch = cx.player.pitch
+    let eye = cx.player.eye
+    if s.grenade && w.grenades > 0 {
+        w.grenades -= 1
+        w.nades.push(Nade { p: eye.mad(core.v3(0.0 - yaw.sin(), -0.1, 0.0 - yaw.cos()), 7.0), t: 1.6 })
+    }
+    if s.melee && w.cd <= 0.0 {
+        w.cd = DEF[i].melee
+        if z.raycast(eye, core.v3(0.0 - yaw.sin(), -0.2, 0.0 - yaw.cos()), 1.75) is .Some(h) { let _ = z.damage(mut cx, deal(h, 75.0 * w.mods.damage.to_f64(), core.v3(0.0, 0.0, 1.0), 6.0, core.Source.Melee)) }
+    }
+    if w.rel > 0.0 {
+        w.rel = w.rel - t * w.mods.reload_speed.to_f64()
+        if w.rel <= 0.0 {
+            let j = w.current.index()
+            let want = DEF[i].mag - w.mag[j]
+            let m = if want < w.res[j] { want } else { w.res[j] }
+            w.mag[j] = w.mag[j] + m
+            w.res[j] = w.res[j] - m
+        }
+        return
+    }
+    if w.sw > 0.0 || cx.player.sprinting { return }
+    if s.reload && w.mag[i] < DEF[i].mag && w.res[i] > 0 {
+        w.rel = if w.current == core.Weapon.Shotgun { 0.5 + 0.45 * (DEF[i].mag - w.mag[i]).to_f64() } else { 1.9 }
+        cx.push(core.Event.Reload { weapon: w.current, stage: core.ReloadStage.Start, pos: cx.player.pos })
+        return
+    }
+    if !(if DEF[i].auto { s.fire } else { s.fire_pressed }) || w.cd > 0.0 || w.mag[i] == 0 { return }
+    w.cd = 60.0 / DEF[i].rpm / w.mods.fire_rate.to_f64()
+    if !w.mods.infinite_ammo { w.mag[i] = w.mag[i] - 1 }
+    let f = core.v3(0.0 - yaw.sin() * pitch.cos(), pitch.sin(), 0.0 - yaw.cos() * pitch.cos())
+    cx.push(core.Event.Shot { weapon: w.current, pos: eye, dir: f, mag: w.mag[i], reserve: w.res[i], ads: cx.player.ads > 0.5 })
+    let sp = (DEF[i].hip + (DEF[i].ads - DEF[i].hip) * cx.player.ads.to_f64() + cx.player.moving.to_f64() * DEF[i].walk + w.bloom) * 0.01745
+    w.bloom = w.bloom + DEF[i].bloom
+    if w.bloom > DEF[i].bloom_max { w.bloom = DEF[i].bloom_max }
+    for pellet in 0..DEF[i].pellets {
+        let r = (cx.rng.next().sqrt().to_f64() * sp).to_f32()
+        let a = cx.rng.next() * 6.28
+        let d = core.v3(f.x + a.cos() * r * yaw.cos(), f.y + a.sin() * r, f.z - a.cos() * r * yaw.sin()).norm()
+        let far: f32 = if cx.phys.raycast(eye, d, 70.0) is .Some(h) { h.dist } else { 70.0 }
+        let pen = DEF[i].pen
+        let mul: f64 = 1.0
+        for h in z.raycast_all(eye, d, far) {
+            let u = (h.dist.to_f64() - DEF[i].near) / (DEF[i].far - DEF[i].near)
+            u = if u < 0.0 { 0.0 } else { if u > 1.0 { 1.0 } else { u } }
+            let _ = z.damage(mut cx, deal(h, DEF[i].damage * mul * (1.0 + (DEF[i].min - 1.0) * u) * w.mods.damage.to_f64(), d, 2.0, core.Source.Gun(w.current)))
+            mul = mul * DEF[i].pen_mul
+            pen -= 1
+            if pen < 0 { break }
+        }
+    }
+    cx.player.pitch = cx.player.pitch + (DEF[i].climb * 0.01745).to_f32()
+}

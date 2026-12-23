@@ -1,0 +1,137 @@
+/// GPU time per pass, a few frames late. Port of GpuTimer in src/engine/gpu.ts.
+namespace gfx
+
+const QUERIES: u32 = 256
+
+/// a frame's timestamps on their way back
+struct Stamps { buf: u32, read: u32 = 0, names: Vec<str> = [] }
+@derive(Copy)
+struct Span { a: u64, b: u64, name: u64 }
+
+pub struct Timer {
+    /// 0 = not available, or this frame is not measured
+    pub query_set: u32 = 0
+    /// 0 = not available
+    pub set: u32 = 0
+    /// Measuring costs up to 5 % of the frame: only every n-th is. Odd, so that work done every 2nd frame is seen in proportion
+    pub every: u32 = 9
+    tick: u32 = 0
+    /// names of this frame's passes, two queries each
+    pub names: Vec<str> = []
+    /// smoothed milliseconds by pass name
+    pub passes: Map<str, f32> = Map.new()
+    pub total: f32 = 0.0
+    /// latest frame, unsmoothed; `seq` counts measured frames
+    pub last: Map<str, f32> = Map.new()
+    pub last_total: f32 = 0.0
+    pub seq: u32 = 0
+    /// the quickest whole frame of the last 240: robust when other programs share the GPU
+    pub best: Map<str, f32> = Map.new()
+    pub best_total: f32 = 0.0
+    win: u32 = 0
+    res: u32 = 0
+    free: Vec<u32> = []
+    flying: Vec<Stamps> = []
+    words: Vec<u32> = []
+    spans: Vec<Span> = []
+}
+pub fn Timer.start(mut t: Timer, on: bool) needs { host.Js } {
+    if !on || t.set != 0 { return }
+    t.set = host.Js.gpu_make(host.MK_QUERY_SET, "{\"type\":\"timestamp\",\"count\":$QUERIES}")
+    t.res = host.Js.gpu_make(host.MK_BUFFER, "{\"size\":${QUERIES * 8},\"usage\":${host.B_QUERY | host.B_COPY_SRC}}")
+}
+pub fn Timer.begin(mut t: Timer) {
+    t.names.clear()
+    t.tick += 1
+    t.query_set = if t.tick % t.every == 0 { t.set } else { 0 }
+}
+/// first query of the next pass; hand it to begin_render / begin_compute together with `query_set`
+pub fn Timer.pass(mut t: Timer, name: str) -> u32 {
+    let n = t.names.len().to_u32() * 2
+    // the last pair takes what does not fit and is never read
+    if n + 4 > QUERIES { return QUERIES - 2 }
+    if t.query_set != 0 { t.names.push(name.clone()) }
+    n
+}
+/// before submit
+pub fn Timer.resolve(mut t: Timer, enc: u32) needs { host.Js } {
+    let n = t.names.len().to_u32() * 2
+    if t.query_set == 0 || n == 0 || t.flying.len() > 3 { return }
+    let buf = t.free.try_pop() ?? 0
+    if buf == 0 { buf = host.Js.gpu_make(host.MK_BUFFER, "{\"size\":${QUERIES * 8},\"usage\":${host.B_MAP_READ | host.B_COPY_DST}}") }
+    host.Js.enc_resolve(enc, t.query_set, 0, n, t.res, 0)
+    host.Js.enc_copy_buffer(enc, t.res, 0, buf, 0, n * 8)
+    t.flying.push(Stamps { buf, names: t.names.clone() })
+}
+/// after submit: starts reading back, and takes in what earlier frames measured
+pub fn Timer.collect(mut t: Timer) needs { host.Js } {
+    let i: u64 = 0
+    while i < t.flying.len() {
+        if t.flying[i].read == 0 {
+            t.flying[i].read = host.Js.gpu_read(t.flying[i].buf, 0, t.flying[i].names.len().to_u32() * 16)
+            i += 1
+            continue
+        }
+        let s = host.Js.state(t.flying[i].read)
+        if s == host.PENDING {
+            i += 1
+            continue
+        }
+        let .Some(f) = t.flying.try_remove(i) else { return }
+        if s == host.READY {
+            t.words.clear()
+            for _ in 0..f.names.len() * 4 { t.words.push(0) }
+            let _ = host.Js.blob_read_u32(f.read, 0, mut t.words)
+            t.measure(f.names)
+        }
+        host.Js.drop(f.read)
+        t.free.push(f.buf)
+    }
+}
+/// takes in the timestamps in `words`: 2 × u64 (ns) per name
+fn Timer.measure(mut t: Timer, names: [str]) {
+    t.last.clear()
+    t.spans.clear()
+    let hi: u64 = 0
+    for i in 0..names.len() {
+        if !t.last.contains(names[i]) { t.last.insert(names[i].clone(), 0.0) }
+        let a = t.words[i * 4].to_u64() | (t.words[i * 4 + 1].to_u64() << 32)
+        let b = t.words[i * 4 + 2].to_u64() | (t.words[i * 4 + 3].to_u64() << 32)
+        if b <= a || a == 0 || b - a > 500000000 { continue }
+        t.spans.push(Span { a, b, name: i })
+        if b > hi { hi = b }
+    }
+    // stamps left over from an earlier frame
+    t.spans.retain { s => hi - s.b <= 200000000 }
+    // passes overlap (a pass starts its clock at its vertex stage, under the previous pass' pixels): in order of completion each
+    // gets only the time since the one before finished, so the parts add up to the busy time
+    t.spans.sort_by { (x: Span, y: Span) -> Ordering => x.b.cmp(y.b) }
+    let busy: u64 = 0
+    let tot: f64 = 0.0
+    for i in 0..t.spans.len() {
+        let s = t.spans[i]
+        let from = if s.a > busy { s.a } else { busy }
+        let ms = (s.b - from).to_f64() / 1000000.0
+        let was = t.last.lookup(names[s.name]) ?? 0.0
+        t.last.insert(names[s.name].clone(), was + ms.to_f32())
+        tot = tot + ms
+        busy = s.b
+    }
+    let gone: Vec<str> = []
+    for k in t.passes.keys_view() { if !t.last.contains(k) { gone.push(k.clone()) } }
+    for k in gone { let _ = t.passes.remove(k) }
+    for k in t.last.keys_view() {
+        let v = t.last.lookup(k) ?? 0.0
+        let p = t.passes.lookup(k) ?? v
+        t.passes.insert(k.clone(), p * 0.92 + v * 0.08)
+    }
+    t.last_total = tot.to_f32()
+    t.seq += 1
+    if t.win % 240 == 0 { t.best_total = 1000000000.0 }
+    t.win += 1
+    if t.last_total > 0.0 && t.last_total < t.best_total {
+        t.best_total = t.last_total
+        t.best = t.last.clone()
+    }
+    t.total = if t.total > 0.0 { t.total * 0.92 + t.last_total * 0.08 } else { t.last_total }
+}

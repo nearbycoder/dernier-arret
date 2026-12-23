@@ -1,0 +1,159 @@
+/// Kill rewards: a cardboard ticket feeds in from the right edge, is punched and stamped, then joins the stack. Port of src/ui/hud/tickets.ts.
+namespace ui
+
+struct Reward { id: str, title: str, subtitle: str, points: u32, tier: u32, n: u32 = 1 }
+struct Live { el: El, body: u32, t: f32 = 0.0, life: f32, slot: u32 = 0, punched: bool = false, stamped: bool = false, tier: u32, out: bool = false }
+struct Tickets {
+    el: u32 = 0
+    /// 2D context that measures titles
+    meter: u32 = 0
+    queue: Vec<Reward> = []
+    live: Vec<Live> = []
+    gate: f32 = 0.0
+    serial: u32 = 2347
+}
+const TICKET_LIFE: [f32; 4] = [0.0, 2.3, 2.8, 3.8]
+
+fn Tickets.init(mut t: Tickets, hud: u32) needs { host.Js } {
+    let c = host.Js.dom_create("canvas", "")
+    t.meter = host.Js.call(c, "getContext", "[\"2d\"]")
+    host.Js.drop(c)
+    t.el = build(hud, "<section class='tickets' aria-label='Rewards'></section>")
+}
+
+/// width of `s` in capitals at `px`
+fn Tickets.measure(t: Tickets, s: str, px: u32) -> f64 needs { host.Js } {
+    host.Js.set_str(t.meter, "font", "850 ${px}px \"DA Num\"")
+    let m = host.Js.call(t.meter, "measureText", "[${core.jquote(upper(s))}]")
+    let w = host.Js.num(m, "width")
+    host.Js.drop(m)
+    w
+}
+
+fn Tickets.print(mut t: Tickets, mut k: Kit, r: Reward) needs { host.Js } {
+    let three = r.tier == 3
+    t.serial = t.serial + 1
+    let no = "${t.serial}"
+    let cover = if three && !k.reduced { "<div class='tk-cover'><b>CARNET</b><span>Ligne 0</span></div>" } else { "" }
+    let card = host.Js.dom_template("<div class='ticket t${r.tier}'>$cover<div class='tk-body'><div class='tk-band'><b>${if three { "★" } else { "0" }}</b></div><div class='tk-main'><strong></strong><span></span><small>№ ${"0".repeat(if no.len() < 6 { 6 - no.len() } else { 0 })}$no</small></div><div class='tk-pts'>+${fmt(r.points.to_i64())}</div><div class='tk-stamp'><em>COMPOSTÉ</em><em>${k.hhmm()}</em></div>${if three { "<div class='tk-sheen'></div>" } else { "" }}</div></div>")
+    let title = host.Js.dom_query(card, "strong")
+    let words = if r.n > 1 { "${r.title} ×${r.n}" } else { r.title.clone() }
+    host.Js.dom_text(title, words)
+    fill_in(card, ".tk-main span", if r.subtitle.is_empty() { "Ligne 0 · aller simple" } else { r.subtitle.clone() })
+    let room = if three { 262.0f64 } else { 232.0f64 }
+    let max = if three { 39u32 } else { 34u32 }
+    let w = t.measure(words, max)
+    if w > room {
+        host.Js.dom_style(title, "font-size", "${js(std.f64.max(20.0, (max.to_f64() * room / w).floor()))}px")
+        host.Js.dom_style(title, "line-height", "${js(max.to_f64() * 0.92)}px")
+    }
+    host.Js.drop(title)
+    host.Js.dom_append(t.el, card)
+    let body = host.Js.dom_query(card, ".tk-body")
+    for i in 0..t.live.len() { if !t.live[i].out { t.place(mut k, i, t.live[i].slot + 1) } }
+    t.live.push(Live { el: el(card), body, life: TICKET_LIFE[r.tier.to_u64()] / (if t.queue.len() > 2 { 1.6f32 } else { 1.0f32 }), tier: r.tier })
+    t.place(mut k, t.live.len() - 1, 0)
+    // stepped feed, like a dot-matrix printer pushing card
+    k.anim(body, "[{\"transform\":\"translate3d(112%,0,0)\"},{\"transform\":\"translate3d(70%,0,0)\",\"offset\":0.25},{\"transform\":\"translate3d(66%,0,0)\",\"offset\":0.38},{\"transform\":\"translate3d(24%,0,0)\",\"offset\":0.66},{\"transform\":\"translate3d(21%,0,0)\",\"offset\":0.76},{\"transform\":\"none\"}]", Opt { dur: if three { 300.0 } else { 230.0 }, easing: "linear", fill: "backwards" })
+    if !cover.is_empty() {
+        k.leave(host.Js.dom_query(card, ".tk-cover"), "[{\"transform\":\"translate3d(112%,0,0)\"},{\"transform\":\"none\",\"offset\":0.3},{\"transform\":\"rotateY(0deg)\",\"offset\":0.5,\"easing\":\"cubic-bezier(.5,0,.2,1)\"},{\"transform\":\"rotateY(-168deg)\"}]", Opt { dur: 620.0, fill: "both" })
+    }
+    k.sfx("print", r.tier.to_f32())
+}
+fn Tickets.place(mut t: Tickets, mut k: Kit, i: u64, slot: u32) needs { host.Js } {
+    t.live[i].slot = slot
+    if slot >= 3 {
+        t.leave(mut k, i)
+        return
+    }
+    let s = slot.to_f64()
+    let h = t.live[i].el.h
+    host.Js.dom_style(h, "z-index", "${10 - slot}")
+    host.Js.dom_style(h, "transform", if slot > 0 { "translate3d(${slot * 5}px,${slot * 27}px,0) scale(${js(1.0 - s * 0.045)}) rotate(${if slot % 2 == 1 { ".8" } else { "-.7" }}deg)" } else { "none" })
+    t.live[i].el.flag(0, "under", slot > 0)
+}
+/// the ticket drops off; its element goes once that is over
+fn Tickets.leave(mut t: Tickets, mut k: Kit, i: u64) needs { host.Js } {
+    if t.live[i].out { return }
+    t.live[i].out = true
+    let h = t.live[i].el.h
+    let c = host.Js.call(host.WINDOW, "getComputedStyle", "[\"@$h\"]")
+    let from = host.text(host.Js.str(c, "transform"))
+    host.Js.drop(c)
+    host.Js.drop(t.live[i].body)
+    host.Js.drop(k.start_then(Fin.Ticket, h, "[{\"transform\":\"$from\",\"opacity\":1},{\"transform\":\"translate3d(20px,${t.live[i].slot * 27 + 46}px,0) rotate(5deg) scale(.86)\",\"opacity\":0}]", Opt { dur: 260.0, easing: "cubic-bezier(.5,0,.9,.6)", fill: "forwards" }))
+}
+fn Tickets.punch(mut t: Tickets, mut k: Kit, i: u64) needs { host.Js } {
+    t.live[i].punched = true
+    host.Js.dom_class(t.live[i].body, "punched", true)
+    let s = if t.live[i].tier == 3 { 1.6f64 } else { 1.0f64 }
+    let h = t.live[i].el.h
+    k.anim(h, "[{\"translate\":\"0 0\"},{\"translate\":\"${js(-3.0 * s)}px ${js(5.0 * s)}px\",\"offset\":0.25},{\"translate\":\"${js(2.0 * s)}px ${js(-2.0 * s)}px\",\"offset\":0.6},{\"translate\":\"0 0\"}]", Opt { dur: 150.0 })
+    if !k.reduced { k.leave(put(h, "i", "chad", ""), "[{\"transform\":\"none\",\"opacity\":1},{\"transform\":\"translate3d(-14px,-10px,0) rotate(70deg)\",\"opacity\":1,\"offset\":0.2,\"easing\":\"cubic-bezier(.4,0,1,.6)\"},{\"transform\":\"translate3d(-34px,150px,0) rotate(400deg)\",\"opacity\":0}]", Opt { dur: 620.0, fill: "forwards" }) }
+    k.sfx("punch", t.live[i].tier.to_f32())
+}
+fn Tickets.push(mut t: Tickets, move r: Reward) {
+    for i in 0..t.queue.len() {
+        if t.queue[i].id == r.id {
+            t.queue[i].n = t.queue[i].n + 1
+            t.queue[i].points = t.queue[i].points + r.points
+            if r.tier > t.queue[i].tier { t.queue[i].tier = r.tier }
+            return
+        }
+    }
+    t.queue.push(move r)
+    if t.queue.len() > 6 {
+        let m: u64 = 0
+        for i in 0..t.queue.len() { if t.queue[i].tier < t.queue[m].tier { m = i } }
+        let _ = try { t.queue.remove(m)? } catch { _ => return }
+    }
+}
+fn Tickets.update(mut t: Tickets, mut k: Kit, dt: f32) needs { host.Js } {
+    t.gate = t.gate - dt
+    if t.queue.len() > 0 && t.gate <= 0.0 {
+        let r = try { t.queue.remove(0)? } catch { _ => return }
+        t.gate = if r.tier == 3 { 0.75 } else { if t.queue.len() > 2 { 0.24 } else { 0.42 } }
+        t.print(mut k, r)
+    }
+    let i = t.live.len()
+    let gone = false
+    while i > 0 {
+        i -= 1
+        if t.live[i].out {
+            gone = true
+            continue
+        }
+        t.live[i].t = t.live[i].t + dt
+        let age = t.live[i].t
+        let lag = if t.live[i].tier == 3 { 0.34f32 } else { 0.0f32 }
+        if !t.live[i].punched && age > 0.3 + lag { t.punch(mut k, i) }
+        if !t.live[i].stamped && age > 0.44 + lag {
+            t.live[i].stamped = true
+            host.Js.dom_class(t.live[i].body, "stamped", true)
+            let s = host.Js.dom_query(t.live[i].body, ".tk-stamp")
+            k.anim(s, "[{\"transform\":\"rotate(-9deg) scale(2.1)\",\"opacity\":0},{\"transform\":\"rotate(-9deg) scale(.93)\",\"opacity\":1,\"offset\":0.55},{\"transform\":\"rotate(-9deg) scale(1)\",\"opacity\":0.86}]", Opt { dur: 150.0, easing: "ease-in" })
+            host.Js.drop(s)
+            k.sfx("stamp", t.live[i].tier.to_f32())
+        }
+        if age > t.live[i].life {
+            t.leave(mut k, i)
+            gone = true
+        }
+    }
+    if gone { t.live.retain { l => !l.out } }
+}
+fn Tickets.reset(mut t: Tickets, mut k: Kit) needs { host.Js } {
+    t.queue.clear()
+    for l in t.live {
+        if l.out { continue }
+        host.Js.drop(l.body)
+        host.Js.dom_remove(l.el.h)
+    }
+    t.live.clear()
+    for i in 0..k.leaving.len() {
+        if k.leaving[i].what == Fin.Ticket {
+            host.Js.dom_remove(k.leaving[i].el)
+            k.leaving[i] = Leaving {}
+        }
+    }
+}

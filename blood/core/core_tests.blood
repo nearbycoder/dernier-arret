@@ -1,0 +1,59 @@
+/// Numbers produced by the TypeScript game (work/blood/gold.mjs).
+namespace core
+
+const G_Q: [f32; 4] = [-0.10582853, 0.35136804, 0.14371374, 0.91906863]
+const G_M: [f32; 16] = [1.06766060, 0.28469411, -1.01442110, 0.0, -0.16926757, 0.46814668, -0.04676727, 0.0, 1.23088930, 0.59104043, 1.46136330, 0.0, 1.0, 2.0, 3.0, 1.0]
+const G_I: [f32; 16] = [0.47451583, -0.67707026, 0.30772233, 0.0, 0.12653072, 1.87258670, 0.14776011, 0.0, -0.45085382, -0.18706909, 0.36534083, 0.0, 0.62498420, -2.50689580, -1.69926500, 1.0]
+const G_P: [f32; 16] = [0.43349865, -0.98967081, 0.0, -0.30772233, 0.11559340, 2.73715230, 0.0, -0.14776011, -0.41188201, -0.27343813, 0.0, -0.36534083, 0.57096058, -3.66431930, 0.04000000, 1.69926500]
+const G_S: [f32; 4] = [-0.02022156, 0.10426730, 0.14055526, 0.98435950]
+const G_T: [f32; 4] = [-0.10582854, 0.35136804, 0.14371374, 0.91906863]
+const G_L: [f32; 16] = [-0.93632919, 0.08002846, -0.34188172, 0.0, 0.0, 0.97367960, 0.22792116, 0.0, 0.35112345, 0.21340923, -0.91168463, 0.0, -0.11704115, -2.66761540, 2.62109330, 1.0]
+const G_B: [f32; 4] = [-0.55920732, 0.27960366, 0.0, 0.78045434]
+const G_R: [f32; 6] = [0.60110372, 0.44829056, 0.85246581, 0.66973406, 0.17481390, 0.52659255]
+const G_V: [f32; 3] = [1.88103750, 2.94894340, 1.32869520]
+
+fn close(a: [f32], b: [f32]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if (a[i] - b[i]).abs() > 0.00002 { return false }
+    }
+    true
+}
+fn qa(q: Quat) -> [f32; 4] { [q.x, q.y, q.z, q.w] }
+
+test "quaternions match the TypeScript game" {
+    let q = q_yaw_pitch(0.7, -0.3, 0.2)
+    assert close(qa(q), G_Q)
+    assert close(qa(q.slerp(q_yaw_pitch(-1.0, 0.4, 0.0), 0.3)), G_S)
+    assert close(qa(m4_quat(m4_trs(ZERO, q, ONE), 0)), G_T)
+    assert close(qa(q_between(v3(0.0, 0.0, 1.0), v3(1.0, 2.0, 0.5).norm())), G_B)
+    let r = q.rot(v3(1.0, 2.0, 3.0))
+    let ra: [f32; 3] = [r.x, r.y, r.z]
+    assert close(ra, G_V)
+}
+test "matrices match the TypeScript game" {
+    let m = m4_trs(v3(1.0, 2.0, 3.0), q_yaw_pitch(0.7, -0.3, 0.2), v3(1.5, 0.5, 2.0))
+    assert close(m, G_M)
+    let i = m4_invert(m, 0)
+    assert close(i, G_I)
+    assert close(m4_mul(m4_persp_rz(1.2, 1.6, 0.04), 0, i, 0), G_P)
+    assert close(m4_look(v3(1.0, 2.0, 3.0), v3(0.3, -0.2, 0.8), UP), G_L)
+}
+test "the random sequence is the TypeScript game's" {
+    let r = Rng.new(42)
+    for g in G_R { assert (r.next() - g).abs() < 0.0000002 }
+    for i in 0u64..1000 { assert r.below(7) < 7 }
+}
+test "loose JSON falls back" {
+    let v = json_parse(b"{\"a\": 1.5, \"p\": [1, 2, 3], \"s\": \"x\", \"b\": true}")
+    assert jnum(v, "a", 0.0) == 1.5 && jnum(v, "zz", 7.0) == 7.0 && jnum(v, "s", 3.0) == 3.0
+    assert jv3(v, "p", ZERO) == v3(1.0, 2.0, 3.0) && jstr(v, "s", "") == "x" && jbool(v, "b", false)
+    assert jlen(v, "p") == 3 && jlen(json_parse(b"{oops"), "p") == 0
+}
+test "a level file parses" {
+    let l = parse_level(b"{\"name\":\"X\",\"sky\":[1,2,3.4],\"water\":[{\"y\":-0.9,\"min\":[1,2],\"max\":[3,4]}],\"instances\":[{\"glb\":\"/a.glb\",\"pos\":[1,2,3],\"scale\":2}],\"emitters\":[{\"name\":\"fire\",\"pos\":[0,1,0]},{\"name\":\"nope\"}],\"spawns\":[{\"id\":\"s\",\"kind\":\"window\"}]}")
+    assert l.name == "X" && l.water.len() == 1 && l.water[0].max_z == 4.0
+    assert l.instances[0].scale == v3(2.0, 2.0, 2.0) && l.instances[0].rot == Q_IDENT
+    assert l.emitters.len() == 1 && l.emitters[0].kind == EmitterKind.Fire
+    assert l.spawns[0].kind == SpawnKind.Window
+}

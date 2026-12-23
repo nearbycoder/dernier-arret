@@ -1,10 +1,12 @@
 # DERNIER ARRÊT
 
-**[▶ Play it in your browser](https://nearbycoder.github.io/dernier-arret/)** — free, nothing to install.
+**[▶ Play it in your browser](https://nearbycoder.github.io/dernier-arret/)** — free, nothing to install. [Straight to the game](https://nearbycoder.github.io/dernier-arret/play.html).
 
 ![Croix-Noire station, seen through the bodycam](docs/media/hero.jpg)
 
-A first-person zombie shooter set in Croix-Noire, an abandoned station on the Paris métro's (invented) Ligne 0. Hold the platforms, keep the combo alive, get further down the line than last time. It runs on its own WebGPU engine, written for this game: no Three.js, no Unity, no runtime dependencies.
+A first-person zombie shooter set in Croix-Noire, an abandoned station on the Paris métro's (invented) Ligne 0. Hold the platforms, keep the combo alive, get further down the line than last time. It runs on its own WebGPU engine, written for this game: no Three.js, no Unity.
+
+The game is written in [Blood](https://blood-lang.org) and compiled to WebAssembly: see [`blood/`](blood/). The first version, in TypeScript, is still here in [`src/`](src/); the tests compare the two.
 
 | | |
 |---|---|
@@ -41,19 +43,28 @@ Kills build a combo that multiplies everything (up to ×25). Headshots, melee ki
 The leaderboard on the hosted version is yours alone: it is stored in your browser. Run the game locally and everyone on that computer shares one.
 
 ## Run it yourself
-You need [Node.js](https://nodejs.org) 22.18 or newer.
+You need Blood 0.0.19, a clang that can target wasm32 and wasm-ld ([details](blood/README.md)).
 
 ```sh
 git clone --depth 1 https://github.com/nearbycoder/dernier-arret
 cd dernier-arret
-npm install
-npm run build
-npm start          # opens http://127.0.0.1:4173
+blood/build.sh
+blood/out/server   # opens http://localhost:4173
 ```
 
-On a Mac you can also double-click `Play.command`, which does all of this.
+Without a Blood compiler you can run the TypeScript version, which plays the same. It needs [Node.js](https://nodejs.org) 22.18 or newer:
+
+```sh
+npm install
+npm run build
+npm start
+```
+
+On a Mac you can also double-click `Play.command`: it starts the Blood build if there is one, otherwise the TypeScript version.
 
 ## How it is built
+Folders of the Blood version are listed in [`blood/README.md`](blood/README.md). The TypeScript version has the same parts:
+
 | Folder | |
 |---|---|
 | `src/engine` | The renderer: deferred shading, clustered lights, baked lightmaps and light probes, ray-marched fog, reflections, temporal upscaling, GPU particles |
@@ -65,12 +76,13 @@ On a Mac you can also double-click `Play.command`, which does all of this.
 | `src/ui` | Everything drawn over the picture |
 | `tools` | The Python and Blender scripts that made the assets |
 | `docs` | Notes on each part |
+| `site` | The front page of the website |
 
 `npm run dev` starts a development server on port 5173 · `npm test` · `npm run typecheck`.
 
 The files in `public/assets` are the published ones: compressed, with details nobody can see removed (`tools/publish/shrink.py`, then `split.py`). The downloaded source material the scripts in `tools` work from is not in this repository; `credits/` says where each piece came from.
 
-To publish your own copy, put the contents of `dist/` on any static host. It works from any folder. `tools/publish/pages.sh` puts it on the `gh-pages` branch of your fork.
+To publish your own copy, run `blood/build.sh --release` and put `blood/out/game` on any static host. It works from any folder. `tools/publish/pages.sh` adds the front page and puts both on the `gh-pages` branch of your fork.
 
 ## Licence
 The code is under the [MIT licence](LICENSE). Models, textures, sounds and fonts have their own open licences: see [ASSETS-LICENSE.md](ASSETS-LICENSE.md) and [`credits/`](credits/). Thank you to every author listed there.

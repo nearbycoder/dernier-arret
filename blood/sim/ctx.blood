@@ -1,0 +1,52 @@
+/// What every gameplay system sees. Passed as `mut cx: sim.Ctx`.
+namespace sim
+
+/// The weapons' state for everybody else (HUD, audio, director). `weapons` writes it at the end of its update.
+pub struct Arms {
+    pub current: core.Weapon = core.Weapon.Pistol
+    pub owned: [bool; 4] = [true, false, false, false]
+    pub mag: u32 = 0
+    pub mag_size: u32 = 0
+    pub reserve: u32 = 0
+    pub grenades: u32 = 0
+}
+/// Living zombies for everybody else. `zombies` rewrites it at the end of its update.
+@derive(Copy)
+pub struct Walker { pub id: u32, pub kind: core.ZombieKind, pub pos: core.V3, pub hp: f32 }
+
+pub struct Ctx {
+    pub engine: engine.Engine
+    pub phys: physics.World
+    pub nav: physics.Nav
+    pub level: core.Level
+    pub events: core.Events
+    pub input: core.Input
+    pub time: core.Time
+    pub player: core.Player
+    pub settings: core.Settings
+    pub phase: core.Phase
+    pub stats: core.RunStats
+    pub rng: core.Rng
+    pub arms: Arms
+    pub horde: Vec<Walker>
+}
+
+pub fn Ctx.new(settings: core.Settings, seed: u32) -> Ctx {
+    Ctx {
+        engine: engine.Engine.new(settings.quality, settings.render_scale)
+        phys: physics.World {}
+        nav: physics.Nav {}
+        level: core.Level {}
+        events: core.Events {}
+        input: core.Input {}
+        time: core.Time {}
+        player: core.Player {}
+        settings
+        phase: core.Phase.Boot
+        stats: core.RunStats {}
+        rng: core.Rng.new(seed)
+        arms: Arms {}
+        horde: []
+    }
+}
+pub fn Ctx.push(mut cx: Ctx, move e: core.Event) { cx.events.queue.push(move e) }

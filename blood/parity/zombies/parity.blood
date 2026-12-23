@@ -1,0 +1,387 @@
+/// Exports for parity/zombies/run.mjs: the whole horde without a browser. The engine is only the list of things it was asked for.
+namespace parity_zombies
+
+struct Lab { cx: sim.Ctx, z: zombies.Zombies }
+
+fn with(h: u64, f: |mut Lab| -> ()) {
+    let .Some(b) = std.hot.try_box_take<Lab>(h) else { return }
+    f(mut b)
+    std.hot.box_put<Lab>(h, move b)
+}
+fn sum(s: str) -> f64 {
+    let n: u64 = 0
+    for i in 0..s.len() { n += s.byte(i).to_u64() }
+    n.to_f64()
+}
+fn put(v: Vec<f64>, mut out: [f64]) -> u32 {
+    for i in 0..std.num.min(v.len(), out.len()) { out[i] = v[i] }
+    v.len().to_u32()
+}
+fn add3(mut v: Vec<f64>, a: core.V3) {
+    v.push(a.x.to_f64())
+    v.push(a.y.to_f64())
+    v.push(a.z.to_f64())
+}
+fn row(mut v: Vec<f64>, k: f64, who: f64, a: f64, b: f64, c: f64, p: core.V3) {
+    v.push(k)
+    v.push(who)
+    v.push(a)
+    v.push(b)
+    v.push(c)
+    add3(mut v, p)
+}
+fn bit(b: bool) -> f64 { if b { 1.0 } else { 0.0 } }
+fn clip_no(c: u32) -> f64 { if c == zombies.NONE { -1.0 } else { c.to_f64() } }
+fn zone_no(z: core.HitZone) -> f64 { match z { .Head => 0.0, .Neck => 1.0, .Torso => 2.0, .Gut => 3.0, .ArmL => 4.0, .ArmR => 5.0, .LegL => 6.0, .LegR => 7.0 } }
+fn zone_of(i: u32) -> core.HitZone { match i { 0 => core.HitZone.Head, 1 => core.HitZone.Neck, 2 => core.HitZone.Torso, 3 => core.HitZone.Gut, 4 => core.HitZone.ArmL, 5 => core.HitZone.ArmR, 6 => core.HitZone.LegL, _ => core.HitZone.LegR } }
+fn source_of(i: u32) -> core.Source { match i { 0 => core.Source.Gun(core.Weapon.Pistol), 1 => core.Source.Gun(core.Weapon.Shotgun), 2 => core.Source.Gun(core.Weapon.Smg), 3 => core.Source.Gun(core.Weapon.Rifle), 4 => core.Source.Grenade, 5 => core.Source.Fire, 6 => core.Source.Melee, _ => core.Source.Env } }
+
+@export("pw_new")
+pub fn pw_new() -> u64 { std.hot.box_new<Lab>(Lab { cx: sim.Ctx.new(core.Settings {}, 1), z: zombies.Zombies.new() }) }
+@export("pw_plan")
+pub fn pw_plan(h: u64, bodies: [u8], clips: [u8], gore: [u8]) -> u32 {
+    let n: u32 = 0
+    with(h) { mut l =>
+        l.z.loader.plan(bodies, clips, gore)
+        n = l.z.loader.files.len().to_u32()
+    }
+    n
+}
+@export("pw_url")
+pub fn pw_url(h: u64, i: u32, mut out: [u8]) -> u32 {
+    let n: u64 = 0
+    with(h) { mut l =>
+        n = l.z.loader.files[i.to_u64()].len()
+        for k in 0..n { out[k] = l.z.loader.files[i.to_u64()].byte(k) }
+    }
+    n.to_u32()
+}
+@export("pw_file")
+pub fn pw_file(h: u64, glb: [u8]) {
+    with(h) { mut l =>
+        let ok = true
+        let m = try { model.parse_glb(glb, "/x.glb")? } catch { _ => { ok = false; model.Model {} } }
+        l.cx.engine.models.push(engine.ModelSlot { url: "", state: if ok { host.READY } else { host.FAILED }, data: move m })
+        l.z.loader.ids.push((l.cx.engine.models.len() - 1).to_u32())
+    }
+}
+/// 0 working, 1 finished, 2 failed
+@export("pw_build")
+pub fn pw_build(h: u64) -> u32 {
+    let r: u32 = 2
+    with(h) { mut l =>
+        r = match l.z.build(mut l.cx) { .Working { .. } => 0, .Finished => 1, .Failed => 2 }
+    }
+    r
+}
+@export("pw_world")
+pub fn pw_world(h: u64, glb: [u8], json: [u8], bin: [u8], level: [u8]) {
+    with(h) { mut l =>
+        l.cx.phys = physics.build(physics.soup_from_glb(glb, "/collision.glb"))
+        l.cx.nav = physics.nav_from_files(json, bin)
+        l.cx.level = core.parse_level(level)
+    }
+}
+/// b: x0 x1 z0 z1 top bottom; seeds xyz
+@export("pw_soup")
+pub fn pw_soup(h: u64, tris: [f32], b: [f64], seeds: [f32]) {
+    with(h) { mut l =>
+        l.cx.phys = physics.build(physics.Soup { tris: tris.to_vec(), surf: Vec.filled(tris.len() / 9, 0) })
+        let s: Vec<core.V3> = []
+        for i in 0..seeds.len() / 3 { s.push(core.v3_from(seeds, i * 3)) }
+        l.cx.nav = physics.build_nav(move physics.nav_from_physics(l.cx.phys, physics.Bounds { x0: b[0], x1: b[1], z0: b[2], z1: b[3], top: b[4], bottom: b[5] }, s, 0.25))
+        l.cx.level = core.Level {}
+    }
+}
+/// nobody there, clock and dice as new; world and assets stay
+@export("pw_reset")
+pub fn pw_reset(h: u64, seed: u32) {
+    with(h) { mut l =>
+        let a = std.mem.replace(mut l.z.e.a, zombies.Assets {})
+        let g = std.mem.replace(mut l.z.e.gibs, zbody.Gibs {})
+        l.z = zombies.Zombies.new()
+        for b in mut a.bodies { b.uses = 0 }
+        g.list.clear()
+        l.z.e.a = move a
+        l.z.e.gibs = move g
+        l.cx.rng = core.Rng.new(seed)
+        let m = std.mem.take(mut l.cx.engine.models)
+        l.cx.engine = engine.Engine.new(core.Quality.High, 1.0)
+        l.cx.engine.models = move m
+        l.cx.events.queue.clear()
+        l.cx.engine.camera.pos = core.v3(0.0, 1.6, 6.0)
+        l.cx.engine.camera.quat = core.Quat {}
+    }
+}
+@export("pw_player")
+pub fn pw_player(h: u64, x: f32, y: f32, z: f32, target: u32) {
+    with(h) { mut l =>
+        l.cx.player.pos = core.v3(x, y, z)
+        l.cx.player.eye = core.v3(x, y + 1.62, z)
+        if target != 0 { l.cx.nav.set_target(l.cx.player.pos) }
+    }
+}
+@export("pw_spawn")
+pub fn pw_spawn(h: u64, kind: u32, x: f32, y: f32, z: f32) -> u32 {
+    let id: u32 = 0
+    with(h) { mut l => id = l.z.spawn(mut l.cx, core.ZOMBIE_KINDS[kind.to_u64()], core.v3(x, y, z), zombies.SpawnOpts {}) }
+    id
+}
+/// at a spawn point made up on the spot; `how` in the order of core.SpawnKind
+@export("pw_spawn_at")
+pub fn pw_spawn_at(h: u64, kind: u32, x: f32, y: f32, z: f32, yaw: f32, how: u32) -> u32 {
+    let id: u32 = 0
+    with(h) { mut l =>
+        let k = match how { 0 => core.SpawnKind.Tunnel, 1 => core.SpawnKind.Corridor, 2 => core.SpawnKind.Climb, 3 => core.SpawnKind.Window, 4 => core.SpawnKind.Floor, _ => core.SpawnKind.Train }
+        l.cx.level.spawns.push(core.Spawn { id: "x", pos: core.v3(x, y, z), yaw, kind: k, zone: "" })
+        id = l.z.spawn_at(mut l.cx, core.ZOMBIE_KINDS[kind.to_u64()], l.cx.level.spawns.len() - 1, zombies.SpawnOpts {})
+        let _ = l.cx.level.spawns.try_pop()
+    }
+    id
+}
+/// answers the heap allocations and buffer copies it made
+@export("pw_step")
+pub fn pw_step(h: u64, dt: f32) -> u32 {
+    let n: u64 = 0
+    with(h) { mut l =>
+        let a = std.perf.heap_allocs() + std.perf.buffer_copies()
+        l.z.update(mut l.cx, dt)
+        n = std.perf.heap_allocs() + std.perf.buffer_copies() - a
+    }
+    n.to_u32()
+}
+@export("pw_rng")
+pub fn pw_rng(h: u64) -> f32 {
+    let r: f32 = 0.0
+    with(h) { mut l => r = l.cx.rng.next() }
+    r
+}
+@export("pw_poise")
+pub fn pw_poise(h: u64, i: u32, v: f32) {
+    with(h) { mut l => l.z.zs[i.to_u64()].poise = v }
+}
+
+/// middle of one capsule of a zone (sandbox.ts shoot): the k-th of n at n / 3
+@export("pw_aim")
+pub fn pw_aim(h: u64, i: u32, zone: u32, mut out: [f32]) {
+    with(h) { mut l =>
+        let z: view zombies.Zed = l.z.zs[i.to_u64()]
+        let rig: view zbody.Rig = l.z.e.a.bodies[z.bd].rig
+        let list: Vec<zbody.HitCap> = []
+        for c in rig.caps {
+            if c.zone == zone_of(zone) { list.push(c) }
+        }
+        let c = list[list.len() / 3]
+        let q = z.body.gq_at(c.node)
+        let a = z.body.to_world(z.body.gp_at(c.node).add(q.rot(c.a)))
+        let b = z.body.to_world(z.body.gp_at(c.node).add(q.rot(c.b)))
+        a.lerp(b, 0.5).put(mut out, 0)
+    }
+}
+/// q: origin, direction, reach. out: found, zombie, zone, node, dist, pos, normal
+@export("pw_ray")
+pub fn pw_ray(h: u64, q: [f32], mut out: [f32]) {
+    with(h) { mut l =>
+        out[0] = 0.0
+        if l.z.raycast(core.v3_from(q, 0), core.v3_from(q, 3), q[6]) is .Some(x) {
+            out[0] = 1.0
+            out[1] = x.zombie.to_f32()
+            out[2] = zone_no(x.zone).to_f32()
+            out[3] = x.node.to_f32()
+            out[4] = x.dist
+            x.pos.put(mut out, 5)
+            x.normal.put(mut out, 8)
+        }
+    }
+}
+@export("pw_ray_all")
+pub fn pw_ray_all(h: u64, q: [f32], mut out: [f64]) -> u32 {
+    let v: Vec<f64> = []
+    with(h) { mut l =>
+        for x in l.z.raycast_all(core.v3_from(q, 0), core.v3_from(q, 3), q[6]) {
+            v.push(x.zombie.to_f64())
+            v.push(zone_no(x.zone))
+            v.push(x.dist.to_f64())
+        }
+    }
+    put(v, mut out)
+}
+/// a: what pw_ray wrote; d: direction, damage, distance. Answers killed + 2 * (dealt > 0)
+@export("pw_damage")
+pub fn pw_damage(h: u64, a: [f32], d: [f32], weapon: u32) -> f32 {
+    let r: f32 = 0.0
+    with(h) { mut l =>
+        let hit = core.ZombieHit { zombie: a[1].to_u32(), zone: zone_of(a[2].to_u32()), node: a[3].to_u32(), dist: a[4], pos: core.v3_from(a, 5), normal: core.v3_from(a, 8) }
+        let x = l.z.damage(mut l.cx, core.Damage { hit, damage: d[3], dir: core.v3_from(d, 0), impulse: 3.0, weapon: source_of(weapon), distance: d[4] })
+        r = if x.killed { 1.0e6 + x.dealt } else { x.dealt }
+    }
+    r
+}
+@export("pw_explode")
+pub fn pw_explode(h: u64, x: f32, y: f32, z: f32, r: f32, dmg: f32) -> u32 {
+    let n: u32 = 0
+    with(h) { mut l => n = l.z.explode(mut l.cx, core.v3(x, y, z), r, dmg) }
+    n
+}
+
+/// numbers per infected in pw_state
+const ROW: u32 = 30
+@export("pw_row")
+pub fn pw_row() -> u32 { ROW }
+@export("pw_state")
+pub fn pw_state(h: u64, mut out: [f64]) -> u32 {
+    let v: Vec<f64> = []
+    with(h) { mut l =>
+        for z in l.z.zs {
+            v.push(z.id.to_f64())
+            v.push(match z.st { .Spawn => 0.0, .Move => 1.0, .Attack => 2.0, .Stagger => 3.0, .Down => 4.0, .Getup => 5.0, .Link => 6.0, .Scream => 7.0, .Fall => 8.0, .Dead => 9.0 })
+            v.push(z.hp.to_f64())
+            add3(mut v, z.body.pos)
+            v.push(z.body.yaw.to_f64())
+            v.push(z.body.phase.to_f64())
+            v.push(z.sp.to_f64())
+            v.push(z.poise.to_f64())
+            v.push(z.dist.to_f64())
+            v.push(clip_no(z.body.act))
+            v.push(clip_no(z.body.base))
+            v.push(z.tier.to_f64())
+            v.push(bit(z.crawl))
+            v.push(z.body.cut.to_f64())
+            v.push(bit(z.headless))
+            v.push(z.mode.to_f64())
+            add3(mut v, z.body.node(l.z.e.a.bodies[z.bd].rig.role.head))
+            v.push(z.bleed.to_f64())
+            v.push(z.body.scale.to_f64())
+            v.push(z.voice_t.to_f64())
+            v.push(z.ndist.to_f64())
+            v.push(bit(z.body.ragged && z.body.rag.asleep))
+            v.push(z.sink.to_f64())
+            v.push(z.dur.to_f64())
+            v.push(z.bd.to_f64())
+            v.push(z.body.jaw.to_f64())
+        }
+    }
+    put(v, mut out)
+}
+/// kind, who, a, b, c, x, y, z per event; empties the queue
+@export("pw_events")
+pub fn pw_events(h: u64, mut out: [f64]) -> u32 {
+    let v: Vec<f64> = []
+    let clear = out.len() > 0
+    with(h) { mut l =>
+        for e in l.cx.events.queue {
+            match e {
+                .ZombieHit { id, zone, damage, pos, killed, .. } => {
+                    row(mut v, 1.0, id.to_f64(), zone_no(zone), bit(killed), damage.to_f64(), pos)
+                }
+                .ZombieKill { id, zone, pos, dismember, airborne, .. } => {
+                    row(mut v, 2.0, id.to_f64(), zone_no(zone), if dismember is .Some(q) { zone_no(q) } else { -1.0 }, bit(airborne), pos)
+                }
+                .ZombieVoice { id, voice, pos, .. } => {
+                    row(mut v, 3.0, id.to_f64(), match voice { .Idle => 0.0, .Aggro => 1.0, .Attack => 2.0, .Hurt => 3.0, .Death => 4.0, .Scream => 5.0 }, 0.0, 0.0, pos)
+                }
+                .ZombieStep { id, pos, heavy, .. } => {
+                    row(mut v, 4.0, id.to_f64(), 0.0, bit(heavy), 0.0, pos)
+                }
+                .BodyFall { pos, speed, .. } => {
+                    row(mut v, 5.0, 0.0, 0.0, 0.0, speed.to_f64(), pos)
+                }
+                .HurtPlayer { damage, dir, from } => {
+                    row(mut v, 6.0, from.to_f64(), 0.0, 0.0, damage.to_f64(), dir)
+                }
+                _ => {}
+            }
+        }
+        if clear { l.cx.events.queue.clear() }
+    }
+    put(v, mut out)
+}
+/// 1 burst or 2 decal, sum of the letters of its name (without the `Fx.` that Show puts before it), size, x, y, z; empties the lists
+@export("pw_fx")
+pub fn pw_fx(h: u64, mut out: [f64]) -> u32 {
+    let v: Vec<f64> = []
+    let clear = out.len() > 0
+    with(h) { mut l =>
+        for b in l.cx.engine.bursts {
+            v.push(1.0)
+            v.push(sum("${b.kind}") - 236.0)
+            v.push(b.opts.scale.to_f64())
+            add3(mut v, b.pos)
+        }
+        for d in l.cx.engine.new_decals {
+            v.push(2.0)
+            v.push(sum(d.kind))
+            v.push(d.size.x.to_f64())
+            add3(mut v, d.pos)
+        }
+        if clear {
+            l.cx.engine.bursts.clear()
+            l.cx.engine.new_decals.clear()
+        }
+    }
+    put(v, mut out)
+}
+/// instances, emitters and lamps in use, pieces, gibs, wound spheres shown, living in cx.horde, bad numbers in poses
+@export("pw_count")
+pub fn pw_count(h: u64, mut out: [f64]) {
+    with(h) { mut l =>
+        for i in 0u64..8 { out[i] = 0.0 }
+        for i in l.cx.engine.instances {
+            if !i.used { continue }
+            out[0] += 1.0
+            for k in 0..i.wounds.len() / 4 {
+                if i.wounds[k * 4 + 3] > 0.0 { out[5] += 1.0 }
+            }
+            for x in i.pose {
+                if !x.is_finite() { out[7] += 1.0 }
+            }
+        }
+        for i in l.cx.engine.emitters {
+            if i.used { out[1] += 1.0 }
+        }
+        for i in l.cx.engine.lamps {
+            if i.used { out[2] += 1.0 }
+        }
+        out[3] = l.z.e.pieces.len().to_f64()
+        out[4] = l.z.e.gibs.list.len().to_f64()
+        out[6] = l.cx.horde.len().to_f64()
+    }
+}
+@export("pw_clear")
+pub fn pw_clear(h: u64) {
+    with(h) { mut l => l.z.clear(mut l.cx) }
+}
+@export("pw_remove")
+pub fn pw_remove(h: u64, id: u32) {
+    with(h) { mut l => l.z.remove(mut l.cx, id) }
+}
+@export("pw_gore")
+pub fn pw_gore(h: u64, on: u32) {
+    with(h) { mut l => l.cx.settings.gore = on != 0 }
+}
+/// a model the engine already has, for pw_load; without bytes: one that could not be loaded
+@export("pw_slot")
+pub fn pw_slot(h: u64, url: [u8], glb: [u8]) {
+    with(h) { mut l =>
+        let m = try { model.parse_glb(glb, "/x.glb")? } catch { _ => model.Model {} }
+        l.cx.engine.models.push(engine.ModelSlot { url: std.text.from_utf8_lossy(url), state: if glb.is_empty() { host.FAILED } else { host.READY }, data: move m })
+    }
+}
+/// the real thing, with its fetches: 0 working, 1 finished, 2 failed
+@export("pw_load")
+pub fn pw_load(h: u64) -> u32 needs { host.Js } {
+    let .Some(b) = std.hot.try_box_take<Lab>(h) else { return 9 }
+    let r: u32 = match b.z.load(mut b.cx) { .Working { .. } => 0, .Finished => 1, .Failed => 2 }
+    std.hot.box_put<Lab>(h, move b)
+    r
+}
+/// bodies, clips, caps' models in use, gib models, placeholder
+@export("pw_assets")
+pub fn pw_assets(h: u64, mut out: [f64]) {
+    with(h) { mut l =>
+        out[0] = l.z.e.a.bodies.len().to_f64()
+        out[1] = l.z.e.a.clips.all.len().to_f64()
+        out[2] = l.z.e.gibs.parts.len().to_f64()
+        out[3] = bit(l.z.e.a.placeholder)
+    }
+}

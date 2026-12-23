@@ -1,0 +1,193 @@
+/// A stage with only the overlay on it, driven by the same scripted commands as ts.ts. See run.mjs.
+namespace parity_ui
+
+struct Stage {
+    cx: sim.Ctx
+    g: game.Game
+    u: ui.Ui
+    /// what the leaderboard holds
+    rows: Vec<game.BoardEntry> = []
+    /// sounds and actions, one per line
+    log: str = ""
+    live: bool = false
+    last: f64 = 0.0
+}
+
+@export("app_new")
+pub fn app_new() -> u64 needs { host.Js } {
+    let s = Stage { cx: sim.Ctx.new(sim.load_settings(), 1), g: game.Game.new(), u: ui.Ui.new() }
+    s.cx.settings.quality = core.Quality.High
+    s.u.init(s.cx)
+    std.hot.box_new<Stage>(move s)
+}
+@export("app_frame")
+pub fn app_frame(h: u64, now: f64) needs { host.Js } {
+    let .Some(s) = std.hot.try_box_take<Stage>(h) else { return }
+    defer { std.hot.box_put<Stage>(h, move s) }
+    let d = core.clamp(((now - s.last) / 1000.0).to_f32(), 0.0, 0.1)
+    s.last = now
+    if s.live { s.step(d) }
+}
+@export("app_event")
+pub fn app_event(h: u64, tag: u32, x: f32, y: f32, px: f32, py: f32, mods: u32) needs { host.Js } {
+    let .Some(s) = std.hot.try_box_take<Stage>(h) else { return }
+    defer { std.hot.box_put<Stage>(h, move s) }
+    s.u.on_dom(mut s.cx, tag, x, y, px, py, mods)
+    s.dispatch()
+}
+
+fn Stage.step(mut s: Stage, dt: f32) needs { host.Js } {
+    s.cx.time.dt = dt
+    s.u.update(mut s.cx, s.g, dt)
+    s.dispatch()
+}
+fn Stage.dispatch(mut s: Stage) needs { host.Js } {
+    for round in 0u32..64 {
+        if s.cx.events.queue.is_empty() { return }
+        let batch = std.mem.take(mut s.cx.events.queue)
+        for e in batch {
+            if e is .Ui { sound, value } { s.log.push("$sound ${(value.to_f64() * 100.0 + 0.001).round().to_i64()}\n") }
+            if e is .Act(a) { s.act(a) }
+            s.u.on_event(mut s.cx, s.g, e)
+        }
+    }
+}
+fn Stage.phase(mut s: Stage, p: core.Phase) {
+    let prev = s.cx.phase
+    s.cx.phase = p
+    s.cx.push(core.Event.Phase { phase: p, prev })
+}
+fn Stage.answer(mut s: Stage) {
+    s.g.board.state = host.READY
+    s.g.board.entries = s.rows.clone()
+}
+fn Stage.act(mut s: Stage, a: core.Action) {
+    match a {
+        .Start => { s.log.push("act start\n")
+            s.phase(core.Phase.Playing) }
+        .Resume => { s.log.push("act resume\n")
+            s.phase(core.Phase.Playing) }
+        .Pause => s.phase(core.Phase.Paused)
+        .Restart => { s.log.push("act restart\n")
+            s.phase(core.Phase.Playing) }
+        .Menu => { s.log.push("act menu\n")
+            s.phase(core.Phase.Menu) }
+        .SubmitScore { name } => {
+            s.log.push("act submit $name\n")
+            s.rows.push(game.BoardEntry { name: name.clone(), date: "2020-01-01T00:00:00.000Z", stats: s.cx.stats })
+            s.g.submit = game.Submit { state: game.Sending.Done, name: name.clone(), score: s.cx.stats.score }
+            s.answer()
+        }
+        .Board { .. } => s.answer()
+        .Settings { settings } => {
+            s.cx.settings = settings
+            let q = settings
+            s.log.push("act settings ${q.quality.name()} ${q.hdr} ${q.bodycam} ${q.gore} ${q.show_fps} ${q.invert_y} ${n2(q.render_scale)} ${n2(q.fov)} ${n2(q.master_volume)} ${n2(q.music_volume)} ${n2(q.sfx_volume)} ${n2(q.sensitivity)} ${n2(q.motion)}\n")
+        }
+        _ => {}
+    }
+}
+fn n2(x: f32) -> i64 { (x.to_f64() * 100.0).round().to_i64() }
+
+fn weapon(v: std.json.Value) -> core.Weapon { core.Weapon.parse(core.jstr(v, "weapon", "smg")) ?? core.Weapon.Smg }
+fn power(v: std.json.Value) -> core.Powerup {
+    let n = core.jstr(v, "kind", "")
+    for p in core.POWERUPS { if p.name() == n { return p } }
+    core.Powerup.Nuke
+}
+fn zone(v: std.json.Value) -> core.HitZone { if core.jstr(v, "zone", "") == "head" { core.HitZone.Head } else { core.HitZone.Torso } }
+fn place(v: std.json.Value) -> Option<core.V3> { if v.get_view("pos").is_some() { .Some(core.jv3(v, "pos", core.V3 {})) } else { .None } }
+fn u(v: std.json.Value, k: str) -> u32 { core.jint(v, k, 0).to_u32() }
+fn stats(v: std.json.Value) -> core.RunStats {
+    core.RunStats { score: u(v, "score"), wave: u(v, "wave"), kills: u(v, "kills"), headshots: u(v, "headshots"), shots: u(v, "shots"), hits: u(v, "hits"), best_combo: core.jnum(v, "bestCombo", 0.0), best_multikill: u(v, "bestMultikill"), time_sec: core.jnum(v, "timeSec", 0.0) }
+}
+fn phase_of(n: str) -> core.Phase {
+    let all: [core.Phase; 6] = [core.Phase.Boot, core.Phase.Menu, core.Phase.Playing, core.Phase.Paused, core.Phase.Dying, core.Phase.Results]
+    for p in all { if p.name() == n { return p } }
+    core.Phase.Boot
+}
+
+/// a TypeScript event (name and payload) as the Blood one
+fn event(n: str, v: std.json.Value) -> Option<core.Event> {
+    let pos = core.jv3(v, "pos", core.V3 {})
+    let z = core.V3 {}
+    if n == "score" { return .Some(core.Event.Score { delta: core.jint(v, "delta", 0).to_i32(), total: u(v, "total"), label: core.jstr(v, "label", ""), pos: place(v), tier: u(v, "tier") }) }
+    if n == "combo" { return .Some(core.Event.Combo { mult: core.jnum(v, "mult", 1.0), chain: u(v, "chain"), window: core.jnum(v, "window", 4.0), left: core.jnum(v, "left", 4.0) }) }
+    if n == "comboEnd" { return .Some(core.Event.ComboEnd { mult: core.jnum(v, "mult", 1.0), chain: u(v, "chain") }) }
+    if n == "reward" { return .Some(core.Event.Reward { id: core.jstr(v, "id", ""), title: core.jstr(v, "title", ""), subtitle: core.jstr(v, "subtitle", ""), points: u(v, "points"), tier: u(v, "tier"), pos: .None }) }
+    if n == "waveStart" { return .Some(core.Event.WaveStart { wave: u(v, "wave"), count: u(v, "count"), title: core.jstr(v, "title", ""), special: core.jstr(v, "special", "") }) }
+    if n == "waveClear" { return .Some(core.Event.WaveClear { wave: u(v, "wave"), bonus: u(v, "bonus"), accuracy: core.jnum(v, "accuracy", 0.0) }) }
+    if n == "intermission" { return .Some(core.Event.Intermission { seconds: u(v, "seconds"), next_wave: u(v, "nextWave") }) }
+    if n == "zombieHit" { return .Some(core.Event.ZombieHit { id: 1, kind: core.ZombieKind.Walker, zone: zone(v), damage: 90.0, pos, dir: z, weapon: core.Source.Gun(core.Weapon.Smg), killed: core.jbool(v, "killed", false) }) }
+    if n == "zombieKill" { return .Some(core.Event.ZombieKill { id: 1, kind: core.ZombieKind.Walker, zone: zone(v), pos, weapon: core.Source.Gun(core.Weapon.Smg), distance: 5.0, dismember: .None, airborne: false }) }
+    if n == "playerHit" { return .Some(core.Event.PlayerHit { damage: core.jnum(v, "damage", 0.0), hp: core.jnum(v, "hp", 0.0), dir: core.jv3(v, "dir", z), from: core.jint(v, "from", -1).to_i32() }) }
+    if n == "playerDeath" { return .Some(core.Event.PlayerDeath { pos: z }) }
+    if n == "explosion" { return .Some(core.Event.Explosion { pos: z, radius: 4.0 }) }
+    if n == "dryfire" { return .Some(core.Event.Dryfire { weapon: weapon(v) }) }
+    if n == "reload" { return .Some(core.Event.Reload { weapon: weapon(v), stage: if core.jstr(v, "stage", "") == "end" { core.ReloadStage.End } else { core.ReloadStage.Start }, pos: z }) }
+    if n == "weaponSwitch" { return .Some(core.Event.WeaponSwitch { from: .None, to: weapon(v) }) }
+    if n == "powerupSpawn" { return .Some(core.Event.PowerupSpawn { id: 1, kind: power(v), pos }) }
+    if n == "powerupTake" { return .Some(core.Event.PowerupTake { kind: power(v), duration: core.jnum(v, "duration", 0.0), pos }) }
+    if n == "powerupEnd" { return .Some(core.Event.PowerupEnd { kind: power(v) }) }
+    if n == "announce" { return .Some(core.Event.Announce { text: core.jstr(v, "text", ""), sub: core.jstr(v, "sub", ""), tier: u(v, "tier") }) }
+    if n == "results" { return .Some(core.Event.Results { stats: if v.get_view("stats") is .Some(s) { stats(s) } else { core.RunStats {} }, rank: u(v, "rank") }) }
+    .None
+}
+
+/// partial state, TypeScript names
+fn Stage.set(mut s: Stage, v: std.json.Value) {
+    s.cx.player.hp = core.jnum(v, "hp", s.cx.player.hp)
+    s.cx.player.yaw = core.jnum(v, "yaw", s.cx.player.yaw)
+    s.cx.player.ads = core.jnum(v, "adsT", s.cx.player.ads)
+    s.cx.player.sprinting = core.jbool(v, "sprinting", s.cx.player.sprinting)
+    s.cx.player.pos = core.jv3(v, "pos", s.cx.player.pos)
+    s.cx.settings.bodycam = core.jbool(v, "bodycam", s.cx.settings.bodycam)
+    s.cx.settings.show_fps = core.jbool(v, "showFps", s.cx.settings.show_fps)
+    s.cx.stats.score = core.jint(v, "score", s.cx.stats.score.to_i64()).to_u32()
+    if v.get_view("stats") is .Some(x) { s.cx.stats = stats(x) }
+    s.cx.arms.mag = core.jint(v, "mag", s.cx.arms.mag.to_i64()).to_u32()
+    s.cx.arms.mag_size = core.jint(v, "magSize", s.cx.arms.mag_size.to_i64()).to_u32()
+    s.cx.arms.reserve = core.jint(v, "reserve", s.cx.arms.reserve.to_i64()).to_u32()
+    s.cx.arms.grenades = core.jint(v, "grenades", s.cx.arms.grenades.to_i64()).to_u32()
+    if v.get_view("current").is_some() { s.cx.arms.current = core.Weapon.parse(core.jstr(v, "current", "")) ?? core.Weapon.Pistol }
+    if v.get_view("owned") is .Some(o) {
+        s.cx.arms.owned = [false; 4]
+        for i in 0u64..o.len() { if o.at_view(i) is .Some(w) { s.cx.arms.owned[(core.Weapon.parse(w.as_str() ?? "") ?? core.Weapon.Pistol).index()] = true } }
+    }
+    if v.get_view("horde") is .Some(o) {
+        s.cx.horde.clear()
+        for i in 0u64..o.len() { if o.at_view(i) is .Some(w) { s.cx.horde.push(sim.Walker { id: u(w, "id"), kind: core.ZombieKind.Walker, pos: core.jv3(w, "pos", core.V3 {}), hp: 10.0 }) } }
+    }
+}
+
+@export("app_command")
+pub fn app_command(h: u64, json: [u8]) -> u32 needs { host.Js } {
+    let .Some(s) = std.hot.try_box_take<Stage>(h) else { return 0 }
+    defer { std.hot.box_put<Stage>(h, move s) }
+    let v = core.json_parse(json)
+    let n = if v.at_view(0) is .Some(x) { x.as_str() ?? "" } else { "" }
+    let none = std.json.Value.from_u64(0)
+    let a = if v.at_view(1) is .Some(x) { x.to_owned() } else { none }
+    if n == "log" {
+        let out = core.jquote(s.log)
+        s.log = ""
+        return host.Js.blob_new(out)
+    }
+    if n == "seed" { s.u.for_tests(core.jat(v, 1, 1.0).to_u32(), 110.0) }
+    if n == "live" { s.live = core.jat(v, 1, 1.0) > 0.0 }
+    if n == "step" { for i in 0u64..core.jat(v, 1, 1.0).to_u64() { s.step(core.jat(v, 2, 0.016666668)) } }
+    if n == "set" { s.set(a) }
+    if n == "phase" { s.phase(phase_of(a.as_str() ?? "")) }
+    if n == "boot" { s.u.boot_progress(core.jat(v, 1, 0.0), if v.at_view(2) is .Some(x) { x.as_str() ?? "" } else { "" }) }
+    if n == "gate" { s.u.boot_gate(core.jat(v, 1, 0.0).to_u32()) }
+    if n == "gateOpen" { return host.Js.blob_new(if s.u.gate_open { "true" } else { "false" }) }
+    if n == "error" { s.u.boot_error(a.as_str() ?? "") }
+    if n == "prompt" { if a.is_object() { s.u.prompt_on(core.jstr(a, "key", ""), core.jstr(a, "text", ""), core.jstr(a, "sub", "")) } else { s.u.prompt_off() } }
+    if n == "rows" {
+        s.rows.clear()
+        for i in 0u64..a.len() { if a.at_view(i) is .Some(r) { s.rows.push(game.BoardEntry { name: core.jstr(r, "name", ""), date: core.jstr(r, "date", ""), stats: stats(r) }) } }
+    }
+    if event(n, a) is .Some(e) { s.cx.push(e.clone()) }
+    s.dispatch()
+    0
+}

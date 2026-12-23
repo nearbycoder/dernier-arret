@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Dernier Arrêt — a zombie shooter in an abandoned métro station</title>
+<meta name="description" content="A free first-person zombie shooter set in an abandoned Paris métro station. It runs in your browser: nothing to install, no account.">
+<meta name="theme-color" content="#08090b">
+<link rel="canonical" href="https://nearbycoder.github.io/dernier-arret/">
+<meta property="og:title" content="Dernier Arrêt"><meta property="og:type" content="website">
+<meta property="og:description" content="Hold the platforms of an abandoned Paris métro station. Free, in your browser.">
+<meta property="og:url" content="https://nearbycoder.github.io/dernier-arret/"><meta property="og:image" content="https://nearbycoder.github.io/dernier-arret/og.jpg"><meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<script>/* links to the game from before it had this page */ if (/[?&](q|hz|seed)=/.test(location.search)) location.replace('play.html' + location.search);</script>
+<link rel="stylesheet" href="site.css">
+</head>
+<body>
+<header class="top">
+  <a class="line" href="#top" aria-label="Dernier Arrêt, top of page"><b>0</b></a>
+  <nav><a href="#line">The line</a><a href="#controls">Controls</a><a href="https://github.com/nearbycoder/dernier-arret">Source code</a></nav>
+</header>
+
+<main id="top">
+<section class="hero">
+  <video id="loop" muted loop playsinline preload="metadata" poster="media/hero.jpg" aria-label="Zombies walk along a platform out of a burning tunnel"><source src="media/hero.mp4" type="video/mp4"></video>
+  <div class="hero-in">
+    <h1 class="plate"><span>Dernier Arrêt</span></h1>
+    <p class="lead">The last train has gone. Something stayed on the platform.</p>
+    <p class="sub">A first-person zombie shooter in an abandoned Paris métro station. Free, in your browser.</p>
+    <p class="go"><a class="btn" href="play.html">Play now</a><span id="need">Needs a computer with Chrome or Edge. The first visit downloads about 510 MB.</span></p>
+  </div>
+  <button class="pause" id="pause" type="button" aria-pressed="false">Pause video</button>
+</section>
+
+<section class="wall" id="line">
+  <div class="wrap">
+    <h2>Every wave is a stop on the line</h2>
+    <p class="intro">Clear the platform and you travel on. Every fifth stop is an interchange, where something worse gets off.</p>
+    <ol class="map">
+      <li><i></i><b>1</b><strong>Croix-Noire</strong><em>Premier métro</em><span>Eight of them, walking. Learn the station while it is quiet.</span></li>
+      <li class="x"><i></i><b>5</b><strong>Quai-des-Absents</strong><em>Heure de pointe</em><span>Rush hour. Twenty at a time, and no pause between them.</span></li>
+      <li class="x"><i></i><b>10</b><strong>Place-de-la-Cendre</strong><em>Panne de courant</em><span>The power fails. You have your torch and the red lamps.</span></li>
+      <li class="x"><i></i><b>15</b><strong>Hôpital-des-Fous</strong><em>Convoi exceptionnel</em><span>Four brutes. Bring the gas canisters.</span></li>
+      <li class="x"><i></i><b>20</b><strong>Carrefour-des-Pendus</strong><em>Voie en feu</em><span>They come out of the tunnels on fire.</span></li>
+    </ol>
+  </div>
+</section>
+
+<section class="full">
+  <img src="media/corridor.jpg" width="1920" height="1080" loading="lazy" alt="Four zombies in work clothes in a tiled corridor under red emergency lamps, lit by the player's torch">
+  <div class="cap"><h2>You see what your torch sees</h2><p>The station is one connected place: platforms, tracks, a gutted train, a field hospital and the corridors behind them. They come in through all of it.</p></div>
+</section>
+
+<section class="dark">
+  <div class="wrap two">
+    <div>
+      <h2>Keep the chain going</h2>
+      <p>Each kill builds a multiplier, up to ×25. Headshots, melee and variety build it faster. Getting hurt costs you a step, and waiting too long ends it.</p>
+      <p>Special kills earn you a punched ticket. Your best runs go on a board kept in your own browser.</p>
+    </div>
+    <img src="media/score.jpg" width="1920" height="1080" loading="lazy" alt="A fight at station 8, Fontaine-Rouge: a headshot scores 250 points and a ticket reads Triple kill, plus 500">
+  </div>
+  <div class="wrap">
+    <figure class="film">
+      <video id="fight" controls playsinline preload="none" poster="media/fight.jpg" width="1600" height="900"><source src="media/fight.mp4" type="video/mp4"></video>
+      <figcaption>13 seconds of fighting, filmed in the game on Ultra. Silent. Contains blood and rapid flashes from gunfire.</figcaption>
+    </figure>
+  </div>
+</section>
+
+<section class="wall" id="controls">
+  <div class="wrap two even">
+    <div>
+      <h2>Controls</h2>
+      <dl class="keys">
+        <div><dt>Move, sprint</dt><dd><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> <kbd>Shift</kbd></dd></div>
+        <div><dt>Fire, aim</dt><dd>Left, right mouse button</dd></div>
+        <div><dt>Reload</dt><dd><kbd>R</kbd></dd></div>
+        <div><dt>Melee, grenade</dt><dd><kbd>V</kbd> <kbd>G</kbd></dd></div>
+        <div><dt>Torch</dt><dd><kbd>F</kbd></dd></div>
+        <div><dt>Jump, crouch</dt><dd><kbd>Space</kbd> <kbd>C</kbd></dd></div>
+        <div><dt>Weapons</dt><dd><kbd>1</kbd> to <kbd>4</kbd>, or the wheel</dd></div>
+      </dl>
+      <p class="small">On a French keyboard, move with ZQSD. Gamepads work too.</p>
+    </div>
+    <div>
+      <h2>Before you board</h2>
+      <ul class="plain">
+        <li>A desktop or laptop with a mouse, and a current Chrome or Edge. Phones and tablets are not supported.</li>
+        <li>A fairly recent graphics card with about 2 GB of free video memory. On slower machines the game lowers its quality by itself.</li>
+        <li>About 510 MB on the first visit. Your browser keeps the files for next time.</li>
+        <li>Headphones, if you have them. You can hear where they come from.</li>
+        <li>Blood, dismemberment, jump scares and flashing light.</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section class="full end">
+  <img src="media/collapse.jpg" width="1920" height="1080" loading="lazy" alt="Daylight falls through a hole in the station's roof onto rubble and approaching zombies">
+  <div class="cap">
+    <h2>No engine off the shelf</h2>
+    <p>The renderer, physics, animation and sound were written for this game, mostly in <a href="https://blood-lang.org">Blood</a>, and compiled to WebAssembly. Pictures are drawn with WebGPU. The code is free to read, change and share under the MIT licence.</p>
+    <p class="go"><a class="btn" href="play.html">Play now</a><a class="alt" href="https://github.com/nearbycoder/dernier-arret">Source code on GitHub</a></p>
+  </div>
+</section>
+</main>
+
+<footer><div class="wrap"><p>The station, the line and every brand in it are invented. Not connected to any transport company.</p><p>Models, textures, sounds and fonts come from <a href="https://github.com/nearbycoder/dernier-arret/blob/main/ASSETS-LICENSE.md">open-licensed authors</a>. Made with <a href="https://claude.com/claude-code">Claude Code</a>.</p></div></footer>
+<script>
+const loop = document.getElementById('loop'), pause = document.getElementById('pause'), need = document.getElementById('need');
+const show = () => { pause.textContent = loop.paused ? 'Play video' : 'Pause video'; pause.setAttribute('aria-pressed', loop.paused); };
+loop.addEventListener('play', show); loop.addEventListener('pause', show); pause.addEventListener('click', () => (loop.paused ? loop.play() : loop.pause())); show();
+if (!matchMedia('(prefers-reduced-motion: reduce)').matches) loop.play().catch(() => {});
+if (matchMedia('(pointer: coarse) and (hover: none)').matches) need.textContent = 'The game needs a computer with a mouse. Open this page there to play.';
+else if (!navigator.gpu) need.textContent = 'This browser cannot run the game: it has no WebGPU. Use a current Chrome or Edge.';
+</script>
+</body>
+</html>

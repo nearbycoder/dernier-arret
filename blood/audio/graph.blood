@@ -1,0 +1,221 @@
+/// Buses, convolution reverb, bodycam microphone, ducking, limiter. Port of src/audio/graph.ts. Signal flow: docs/AUDIO.md.
+namespace audio
+
+struct Graph {
+    world: u32 = 0
+    guns: u32 = 0
+    amb: u32 = 0
+    amb_duck: u32 = 0
+    body: u32 = 0
+    ui: u32 = 0
+    music: u32 = 0
+    music_duck: u32 = 0
+    music_lp: u32 = 0
+    muffle: u32 = 0
+    deaf: u32 = 0
+    sfx: u32 = 0
+    ui_vol: u32 = 0
+    master: u32 = 0
+    /// 0 when the browser has no worklets
+    mic: u32 = 0
+    zone_in: [u32; 5] = [0; 5]
+    zone_gain: [u32; 5] = [0; 5]
+    zone_lp: [u32; 5] = [0; 5]
+    zone_conv: [u32; 5] = [0; 5]
+    slap_delay: [u32; 5] = [0; 5]
+    slap_gain: [u32; 5] = [0; 5]
+    slap_pan: [u32; 5] = [0; 5]
+    slap_lp: [u32; 5] = [0; 5]
+    weights: [f32; 5] = [0.0; 5]
+    zone: u32 = 0
+    last_slap: f64 = -9.0
+    slap_pos: core.V3 = core.V3 { x: 1.0e9, y: 0.0, z: 0.0 }
+    deaf_until: f64 = 0.0
+    last_cut: f64 = 20000.0
+}
+
+fn gain_node(v: f64) -> u32 needs { host.Js } { host.Js.au_node("GainNode", "{\"gain\":$v}") }
+fn filter_node(kind: str, f: f64) -> u32 needs { host.Js } { host.Js.au_node("BiquadFilterNode", "{\"type\":\"$kind\",\"frequency\":$f,\"Q\":0.5}") }
+/// a -> b -> c …
+fn chain(nodes: [u32]) needs { host.Js } {
+    for i in 1..nodes.len() { host.Js.au_connect(nodes[i - 1], nodes[i]) }
+}
+/// into the reverb of hall, tunnel, corridor, train, collapse
+priv const ZONE_GAIN: [f64; 5] = [2.0, 2.0, 1.2, 1.5, 2.1]
+
+fn Graph.build() -> Graph needs { host.Js } {
+    let g = Graph {}
+    g.world = host.Js.au_node("GainNode", "{\"channelCount\":2,\"channelCountMode\":\"explicit\"}")
+    g.guns = gain_node(1.0)
+    g.amb = gain_node(1.0)
+    g.amb_duck = gain_node(1.0)
+    g.body = gain_node(1.0)
+    g.ui = gain_node(1.0)
+    g.music = gain_node(1.0)
+    g.music_duck = gain_node(1.0)
+    g.music_lp = filter_node("lowpass", 20000.0)
+    g.muffle = filter_node("lowpass", 20000.0)
+    g.deaf = gain_node(1.0)
+    g.sfx = gain_node(1.0)
+    g.ui_vol = gain_node(1.0)
+    g.master = gain_node(1.0)
+    chain([g.amb, g.amb_duck, g.world])
+    chain([g.guns, g.world])
+    for z in 0u64..5 {
+        g.zone_in[z] = host.Js.au_node("GainNode", "{\"gain\":${ZONE_GAIN[z]},\"channelCount\":1,\"channelCountMode\":\"explicit\"}")
+        g.zone_gain[z] = gain_node(0.0)
+        g.zone_lp[z] = filter_node("lowpass", 20000.0)
+        g.zone_conv[z] = host.Js.au_node("ConvolverNode", "{\"disableNormalization\":true}")
+        chain([g.zone_in[z], g.zone_conv[z], g.zone_lp[z], g.zone_gain[z], g.world])
+    }
+    for k in 0u64..5 {
+        g.slap_delay[k] = host.Js.au_node("DelayNode", "{\"maxDelayTime\":0.4}")
+        g.slap_gain[k] = gain_node(0.0)
+        g.slap_pan[k] = host.Js.au_node("StereoPannerNode", "")
+        g.slap_lp[k] = filter_node("lowpass", 5200.0)
+        chain([g.guns, g.slap_delay[k], g.slap_lp[k], g.slap_gain[k], g.slap_pan[k], g.world])
+    }
+    chain([g.ui, g.ui_vol, g.master])
+    chain([g.body, g.sfx])
+    let hp = host.Js.au_node("BiquadFilterNode", "{\"type\":\"highpass\",\"frequency\":34,\"Q\":0.7}")
+    let sh = host.Js.au_node("BiquadFilterNode", "{\"type\":\"lowshelf\",\"frequency\":75,\"Q\":0.5,\"gain\":-4}")
+    chain([g.music, hp, sh, g.music_lp, g.music_duck, g.master])
+    chain([g.sfx, g.master])
+    host.Js.drop(hp)
+    host.Js.drop(sh)
+    g
+}
+/// inserts the worklets (or a plain compressor when there are none) and connects the output
+fn Graph.finish(mut g: Graph, worklet: bool) needs { host.Js } {
+    chain([g.world, g.muffle, g.deaf])
+    if worklet {
+        g.mic = worklet_node("da-mic")
+        let lim = worklet_node("da-limit")
+        // the limiter posts its meter ten times a second; an opened port throws it away, a closed one would hoard it
+        let port = host.Js.get(lim, "port")
+        let _ = host.Js.call(port, "start", "")
+        host.Js.drop(port)
+        chain([g.deaf, g.mic, g.sfx])
+        chain([g.master, lim, host.AUDIO])
+        host.Js.drop(lim)
+    } else {
+        let d = host.Js.au_node("DynamicsCompressorNode", "{\"threshold\":-8,\"ratio\":20,\"attack\":0.001,\"release\":0.12}")
+        let o = gain_node(0.7)
+        chain([g.deaf, g.sfx])
+        chain([g.master, d, o, host.AUDIO])
+        host.Js.drop(d)
+        host.Js.drop(o)
+    }
+}
+fn worklet_node(name: str) -> u32 needs { host.Js } {
+    host.Js.au_node("AudioWorkletNode", "{\"name\":\"$name\",\"numberOfInputs\":1,\"numberOfOutputs\":1,\"outputChannelCount\":[2],\"channelCount\":2,\"channelCountMode\":\"explicit\"}")
+}
+fn Graph.volumes(g: Graph, s: core.Settings) needs { host.Js } {
+    let t = host.Js.au_time()
+    let sfx = loudness(s.sfx_volume)
+    toward(g.master, "gain", loudness(s.master_volume), t, 0.03)
+    toward(g.sfx, "gain", sfx, t, 0.03)
+    toward(g.ui_vol, "gain", sfx, t, 0.03)
+    toward(g.music, "gain", loudness(s.music_volume), t, 0.03)
+    if g.mic != 0 { toward(g.mic, "amount", if s.bodycam { 1.0 } else { 0.45 }, t, 0.05) }
+}
+fn loudness(v: f32) -> f64 { v.to_f64().max(0.0).pow(1.6) }
+
+/// Blends the five measured spaces by where the listener stands. Answers the new room when it changed.
+fn Graph.listen(mut g: Graph, p: core.V3, dt: f64) -> Option<u32> needs { host.Js } {
+    let want = zone_weights(p)
+    let k = 1.0 - (0.0 - dt / 0.22).exp()
+    let t = host.Js.au_time()
+    let moved = false
+    for i in 0u64..5 {
+        let d = want[i].to_f64() - g.weights[i].to_f64()
+        if d.abs() > 0.002 {
+            g.weights[i] = (g.weights[i].to_f64() + d * k).to_f32()
+            moved = true
+        }
+    }
+    if moved || t < 0.5 {
+        for z in 0u64..5 {
+            let a: f64 = 0.0
+            let f: f64 = 0.0
+            let s: f64 = 0.0
+            for l in 0u64..5 {
+                let w = g.weights[l].to_f64()
+                a = a + w * COUPLING[l * 5 + z]
+                f = f + w * LEAK[l * 5 + z].ln()
+                s = s + w
+            }
+            toward(g.zone_gain[z], "gain", if s != 0.0 { a / s } else { 0.0 }, t, 0.05)
+            toward(g.zone_lp[z], "frequency", if s != 0.0 { (f / s).exp() } else { 20000.0 }, t, 0.05)
+        }
+    }
+    let d = dominant(want)
+    if d == g.zone { return .None }
+    g.zone = d
+    .Some(d)
+}
+/// pushes a gain down for `hold` seconds, then lets it come back
+fn duck(node: u32, to: f64, hold: f64, rel: f64) needs { host.Js } {
+    let t = host.Js.au_time()
+    cancel(node, "gain", t)
+    toward(node, "gain", to, t, 0.004)
+    toward(node, "gain", 1.0, t + hold, rel)
+}
+/// discrete first reflections for the player's own shots: real wall distances around the shooter
+fn Graph.slaps(mut g: Graph, eye: core.V3, yaw: f32, phys: physics.World) needs { host.Js } {
+    let t = host.Js.au_time()
+    let idle = t - g.last_slap > 0.3
+    g.last_slap = t
+    if !idle || eye.dist_xz(g.slap_pos) < 0.8 { return }
+    g.slap_pos = eye
+    // distance and pan of the walls met, nearest first
+    let hits: [(f64, f64); 7] = [(0.0, 0.0); 7]
+    let n: u64 = 0
+    for k in 0u64..7 {
+        let a = k.to_f32() * core.TAU / 6.0
+        let d: core.V3 = if k == 6 { core.UP } else { core.v3(0.0 - a.sin(), 0.08, 0.0 - a.cos()) }
+        if phys.raycast(eye, d, 45.0) is .Some(h) && h.dist > 0.9 {
+            let x = (h.dist.to_f64(), if k == 6 { 0.0 } else { (yaw - a).sin().to_f64() })
+            let i = n
+            while i > 0 && hits[i - 1].0 > x.0 {
+                hits[i] = hits[i - 1]
+                i -= 1
+            }
+            hits[i] = x
+            n += 1
+        }
+    }
+    for i in 0u64..5 {
+        if i >= n { host.Js.au_param(g.slap_gain[i], "gain", host.P_SET_AT, 0.0, t, 0.0) } else {
+            let d = hits[i].0
+            host.Js.au_param(g.slap_delay[i], "delayTime", host.P_SET_AT, (2.0 * d / 343.0).min(0.39), t, 0.0)
+            host.Js.au_param(g.slap_gain[i], "gain", host.P_SET_AT, 0.8 / (2.0 * d), t, 0.0)
+            host.Js.au_param(g.slap_pan[i], "pan", host.P_SET_AT, hits[i].1 * 0.85, t, 0.0)
+            host.Js.au_param(g.slap_lp[i], "frequency", host.P_SET_AT, (9000.0 - d * 260.0).max(1800.0), t, 0.0)
+        }
+    }
+}
+/// hearing loss that crawls back
+fn Graph.blast(mut g: Graph, k: f64) needs { host.Js } {
+    let t = host.Js.au_time()
+    cancel(g.muffle, "frequency", t)
+    toward(g.muffle, "frequency", 320.0 + 2500.0 * (1.0 - k), t + 0.06, 0.03)
+    cancel(g.deaf, "gain", t)
+    toward(g.deaf, "gain", 1.0 - 0.8 * k, t + 0.06, 0.05)
+    toward(g.deaf, "gain", 1.0, t + 0.5 + 1.2 * k, 0.7 + k)
+    g.deaf_until = t + 0.6 + 2.6 * k
+    duck(g.music_duck, 1.0 - 0.85 * k, 0.6 + 1.5 * k, 1.0)
+}
+/// continuous world low-pass from health, slow motion and pause (ignored while deafened)
+fn Graph.tone(mut g: Graph, cut: f64) needs { host.Js } {
+    let t = host.Js.au_time()
+    if t < g.deaf_until {
+        g.last_cut = -1.0
+        return
+    }
+    if (cut - g.last_cut).abs() < 40.0 { return }
+    let slow = g.last_cut < 0.0
+    g.last_cut = cut
+    cancel(g.muffle, "frequency", t)
+    toward(g.muffle, "frequency", cut, t, if slow { 1.1 } else { 0.12 })
+}

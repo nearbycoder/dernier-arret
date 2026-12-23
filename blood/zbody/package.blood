@@ -1,0 +1,5 @@
+Package {
+    name: "zbody"
+    src: "."
+    deps: [Dep { name: "core" }, Dep { name: "model" }, Dep { name: "physics" }]
+}

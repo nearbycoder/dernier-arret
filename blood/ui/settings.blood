@@ -1,0 +1,180 @@
+/// Settings panel. Port of src/ui/screens/settings.ts.
+namespace ui
+
+@derive(Copy, Eq)
+enum Pick { Quality, Hdr, Bodycam, Gore, Fps, InvertY, Dot, Calm }
+@derive(Copy, Eq)
+enum Dial { Scale, Fov, FovDegrees, Master, Music, Effects, Sensitivity, Motion }
+
+struct Choice { what: Pick, btns: Vec<El>, on: i64 = -1 }
+struct Slider { what: Dial, input: El, out: El, min: f64, max: f64 }
+
+struct Settings {
+    p: Panel = Panel {}
+    /// what the controls show; `game` applies and saves it when the Settings action arrives
+    s: core.Settings = core.Settings {}
+    choices: Vec<Choice> = []
+    sliders: Vec<Slider> = []
+}
+
+fn dial(s: core.Settings, d: Dial) -> f32 {
+    match d { .Scale => s.render_scale, .Fov => s.fov, .FovDegrees => s.fov, .Master => s.master_volume, .Music => s.music_volume, .Effects => s.sfx_volume, .Sensitivity => s.sensitivity, .Motion => s.motion }
+}
+fn turn(mut s: core.Settings, d: Dial, v: f32) {
+    match d {
+        .Scale => { s.render_scale = v }
+        .Fov => { s.fov = v }
+        .FovDegrees => { s.fov = v }
+        .Master => { s.master_volume = v }
+        .Music => { s.music_volume = v }
+        .Effects => { s.sfx_volume = v }
+        .Sensitivity => { s.sensitivity = v }
+        .Motion => { s.motion = v }
+    }
+}
+fn dial_text(d: Dial, v: f64) -> str {
+    match d {
+        .FovDegrees => "${js(v)}°"
+        .Sensitivity => fixed(v, 2)
+        _ => "${round(v * 100.0).to_i64()} %"
+    }
+}
+
+fn row(g: u32, label: str, help: str) -> u32 needs { host.Js } { build(g, "<div class='row'><div class='rl'><span>$label</span>${if help.is_empty() { "" } else { "<small>$help</small>" }}</div></div>") }
+
+fn Settings.slider(mut p: Settings, g: u32, what: Dial, label: str, help: str, min: f64, max: f64, step: str) needs { host.Js } {
+    let r = row(g, label, help)
+    let w = build(r, "<div class='sl'><input class='rng' type='range' min='${js(min)}' max='${js(max)}' step='$step' aria-label='$label'><output></output></div>")
+    let i = at(w, "input")
+    host.Js.listen(i.h, "input", TAG_SLIDER + p.sliders.len().to_u32(), 0)
+    p.sliders.push(Slider { what, input: move i, out: at(w, "output"), min, max })
+    host.Js.drop(w)
+    host.Js.drop(r)
+}
+fn Settings.choice(mut p: Settings, g: u32, what: Pick, label: str, help: str, opts: [str]) needs { host.Js } {
+    let r = row(g, label, help)
+    let w = build(r, "<div class='seg' role='radiogroup' aria-label='$label'></div>")
+    let c = Choice { what, btns: [] }
+    for i in 0..opts.len() {
+        let b = build(w, "<button type='button' role='radio'>${opts[i]}</button>")
+        let n = p.choices.len().to_u32() * 8 + i.to_u32()
+        host.Js.listen(b, "click", TAG_CHOICE + n, 0)
+        host.Js.listen(b, "keydown", TAG_CHOICE_KEY + n, 0)
+        c.btns.push(el(b))
+    }
+    p.choices.push(move c)
+    host.Js.drop(w)
+    host.Js.drop(r)
+}
+fn Settings.yes_no(mut p: Settings, g: u32, what: Pick, label: str, help: str) needs { host.Js } { p.choice(g, what, label, help, ["On", "Off"]) }
+
+fn Settings.init(mut p: Settings, s: core.Settings) needs { host.Js } {
+    p.s = s
+    p.p.init(0, "Réglages", "Settings", "settings")
+    let l = put(p.p.body, "div", "col", "")
+    let r = put(p.p.body, "div", "col", "")
+    let g = build(l, "<fieldset class='grp'><legend>Image</legend></fieldset>")
+    p.choice(g, Pick.Quality, "Quality", "", ["Low", "Medium", "High", "Ultra"])
+    p.slider(g, Dial.Scale, "Render scale", "Lower is faster", 0.5, 1.5, "0.05")
+    if s.fov > 5.0 { p.slider(g, Dial.FovDegrees, "Field of view", "", 60.0, 110.0, "1") } else { p.slider(g, Dial.Fov, "Field of view", "", 0.8, 1.25, "0.01") }
+    p.yes_no(g, Pick.Hdr, "HDR output", "Needs an HDR display")
+    p.yes_no(g, Pick.Bodycam, "Bodycam overlay", "Recording text and lens")
+    p.yes_no(g, Pick.Gore, "Gore", "")
+    p.yes_no(g, Pick.Fps, "Frame rate", "")
+    host.Js.drop(g)
+    g = build(r, "<fieldset class='grp'><legend>Son · Sound</legend></fieldset>")
+    p.slider(g, Dial.Master, "Master", "", 0.0, 1.0, "0.01")
+    p.slider(g, Dial.Music, "Music", "", 0.0, 1.0, "0.01")
+    p.slider(g, Dial.Effects, "Effects", "", 0.0, 1.0, "0.01")
+    host.Js.drop(g)
+    g = build(r, "<fieldset class='grp'><legend>Visée · Aim</legend></fieldset>")
+    p.slider(g, Dial.Sensitivity, "Mouse sensitivity", "", 0.1, 3.0, "0.05")
+    p.yes_no(g, Pick.InvertY, "Invert vertical", "")
+    p.yes_no(g, Pick.Dot, "Centre dot", "Hides while aiming")
+    host.Js.drop(g)
+    g = build(r, "<fieldset class='grp'><legend>Confort · Comfort</legend></fieldset>")
+    p.slider(g, Dial.Motion, "Camera movement", "Head-bob and shake", 0.0, 1.0, "0.05")
+    p.choice(g, Pick.Calm, "Interface motion", "", ["Full", "Reduced"])
+    host.Js.drop(g)
+    host.Js.drop(l)
+    host.Js.drop(r)
+}
+
+fn no(b: bool) -> i64 { if b { 0 } else { 1 } }
+fn Settings.sync(mut p: Settings, k: Kit) needs { host.Js } {
+    let s = p.s
+    for i in 0..p.sliders.len() {
+        let v = exact(dial(s, p.sliders[i].what))
+        let h = p.sliders[i].input.h
+        if host.Js.num(h, "value") != v { host.Js.set_str(h, "value", js(v)) }
+        let lo = p.sliders[i].min
+        host.Js.dom_style(h, "--p", "${js((v - lo) / (p.sliders[i].max - lo) * 100.0)}%")
+        p.sliders[i].out.text(dial_text(p.sliders[i].what, v))
+    }
+    for i in 0..p.choices.len() {
+        let on: i64 = match p.choices[i].what {
+            .Quality => match s.quality { .Low => 0i64, .Medium => 1i64, .High => 2i64, .Ultra => 3i64 }
+            .Hdr => no(s.hdr)
+            .Bodycam => no(s.bodycam)
+            .Gore => no(s.gore)
+            .Fps => no(s.show_fps)
+            .InvertY => no(s.invert_y)
+            .Dot => no(k.dot)
+            .Calm => 1 - no(k.reduced)
+        }
+        if on == p.choices[i].on { continue }
+        p.choices[i].on = on
+        for j in 0..p.choices[i].btns.len() {
+            let me = j.to_i64() == on
+            host.Js.dom_attr(p.choices[i].btns[j].h, "aria-checked", if me { "true" } else { "false" })
+            host.Js.dom_attr(p.choices[i].btns[j].h, "tabindex", if me { "0" } else { "-1" })
+        }
+    }
+}
+fn Settings.enter(mut p: Settings, k: Kit, s: core.Settings) needs { host.Js } {
+    p.s = s
+    p.sync(k)
+    p.p.enter(k)
+}
+fn Settings.slid(mut p: Settings, mut k: Kit, i: u64) -> Go needs { host.Js } {
+    let v = try { std.num.parse_f64(event_word("value"))? } catch { _ => return Go.Stay }
+    turn(mut p.s, p.sliders[i].what, v.to_f32())
+    p.sync(k)
+    k.sfx("tick", 0.0)
+    Go.Apply
+}
+fn Settings.pick(mut p: Settings, mut k: Kit, i: u64, j: u64) -> Go needs { host.Js } {
+    let yes = j == 0
+    let go = Go.Apply
+    match p.choices[i].what {
+        .Quality => { p.s.quality = match j { 0 => core.Quality.Low, 1 => core.Quality.Medium, 2 => core.Quality.High, _ => core.Quality.Ultra } }
+        .Hdr => { p.s.hdr = yes }
+        .Bodycam => { p.s.bodycam = yes }
+        .Gore => { p.s.gore = yes }
+        .Fps => { p.s.show_fps = yes }
+        .InvertY => { p.s.invert_y = yes }
+        .Dot => {
+            k.dot = yes
+            k.save()
+            go = Go.Stay
+        }
+        .Calm => {
+            k.reduced = !yes
+            k.save()
+            go = Go.Stay
+        }
+    }
+    k.sfx("punch", 0.0)
+    p.sync(k)
+    go
+}
+/// left and right move through a row of choices
+fn Settings.key(mut p: Settings, mut k: Kit, i: u64, j: u64) -> Go needs { host.Js } {
+    let code = event_word("code")
+    let d: u64 = if code == "ArrowRight" { 1 } else { if code == "ArrowLeft" { p.choices[i].btns.len() - 1 } else { 0 } }
+    if d == 0 { return Go.Stay }
+    host.Js.event_prevent()
+    let n = (j + d) % p.choices[i].btns.len()
+    host.Js.drop(host.Js.call(p.choices[i].btns[n].h, "focus", ""))
+    p.pick(mut k, i, n)
+}

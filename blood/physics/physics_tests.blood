@@ -1,0 +1,206 @@
+/// src/game/__tests__/{physics,nav}.test.ts on the blueprint. The real level is walked in parity/physics/level.mjs.
+namespace physics
+
+fn test_world() -> World { build(blueprint_soup()) }
+
+@derive(Copy)
+struct Walked { p: core.V3, g: bool, hit: bool }
+fn walk(w: World, from: core.V3, vx: f32, vz: f32, sec: f32) -> Walked {
+    let r = Walked { p: from, g: false, hit: false }
+    let vy: f32 = 0.0
+    for i in 0..(sec * 60.0).ceil().to_u64() {
+        vy = vy - 16.0 / 60.0
+        let m = w.move_capsule(r.p, 0.3, 1.75, core.v3(vx / 60.0, vy / 60.0, vz / 60.0), 0.38)
+        r.p = m.pos
+        r.g = m.grounded
+        if r.g { vy = 0.0 }
+        r.hit = r.hit || m.hit_wall
+    }
+    r
+}
+
+test "ray and line of sight" {
+    let w = test_world()
+    let .Some(h) = w.raycast(core.v3(-5.4, 1.6, 6.0), core.v3(-1.0, 0.0, 0.0), 50.0) else { assert false }
+    assert (h.dist - 2.1).abs() < 0.001 && h.surface == core.Surface.Tile && h.normal.x > 0.99
+    assert !w.line_of_sight(core.v3(-5.4, 1.6, 6.0), core.v3(-10.0, 1.6, 6.0))
+    assert w.line_of_sight(core.v3(-5.4, 1.6, 6.0), core.v3(-5.4, 1.6, 30.0))
+}
+
+/// nearest hit over every triangle, without the tree
+fn brute(v: [f32], o: core.V3, d: core.V3, max: f64) -> f64 {
+    let best = max
+    let i: u64 = 0
+    while i < v.len() {
+        let ax = v[i].to_f64()
+        let ay = v[i + 1].to_f64()
+        let az = v[i + 2].to_f64()
+        let e1: [f64; 3] = [v[i + 3].to_f64() - ax, v[i + 4].to_f64() - ay, v[i + 5].to_f64() - az]
+        let e2: [f64; 3] = [v[i + 6].to_f64() - ax, v[i + 7].to_f64() - ay, v[i + 8].to_f64() - az]
+        let dx = d.x.to_f64()
+        let dy = d.y.to_f64()
+        let dz = d.z.to_f64()
+        i = i + 9
+        let p: [f64; 3] = [dy * e2[2] - dz * e2[1], dz * e2[0] - dx * e2[2], dx * e2[1] - dy * e2[0]]
+        let det = e1[0] * p[0] + e1[1] * p[1] + e1[2] * p[2]
+        if det.abs() < 0.000000000001 { continue }
+        let t: [f64; 3] = [o.x.to_f64() - ax, o.y.to_f64() - ay, o.z.to_f64() - az]
+        let u = (t[0] * p[0] + t[1] * p[1] + t[2] * p[2]) / det
+        if u < 0.0 || u > 1.0 { continue }
+        let c: [f64; 3] = [t[1] * e1[2] - t[2] * e1[1], t[2] * e1[0] - t[0] * e1[2], t[0] * e1[1] - t[1] * e1[0]]
+        let s = (dx * c[0] + dy * c[1] + dz * c[2]) / det
+        if s < 0.0 || u + s > 1.0 { continue }
+        let q = (e2[0] * c[0] + e2[1] * c[1] + e2[2] * c[2]) / det
+        if q >= 0.0 && q < best { best = q }
+    }
+    best
+}
+test "rays match brute force" {
+    let s = blueprint_soup()
+    let w = build(s)
+    let rng = core.Rng.new(7)
+    for k in 0u64..400 {
+        let o = core.v3(rng.range(-7.0, 7.0), rng.range(-1.0, 4.0), rng.range(-35.0, 35.0))
+        let a = rng.range(0.0, 6.283)
+        let y = rng.range(-1.0, 1.0)
+        let q = (1.0 - y * y).sqrt()
+        let d = core.v3(a.cos() * q, y, a.sin() * q)
+        let got = if w.raycast(o, d, 80.0) is .Some(h) { h.dist.to_f64() } else { 80.0 }
+        assert (got - brute(s.tris, o, d, 80.0)).abs() < 0.001
+    }
+}
+test "walking slides along walls and climbs the trench stairs, not its edge" {
+    let w = test_world()
+    let a = walk(w, core.v3(-5.4, 0.0, 0.0), -4.0, 4.0, 2.0)
+    assert a.hit && (a.p.x + 7.2).abs() < 0.02 && a.p.z > 7.5 && a.g && a.p.y.abs() < 0.01
+    let b = walk(w, core.v3(-1.5, -1.15, 30.0), -3.0, 0.0, 2.2)
+    assert b.p.y > -0.01 && b.p.x < -3.4
+    let c = walk(w, core.v3(-1.5, -1.15, 20.0), -3.0, 0.0, 2.0)
+    assert c.p.y < -1.0 && (c.p.x + 3.1).abs() < 0.03
+    let d = walk(w, core.v3(-5.0, 0.0, -28.0), 3.0, 0.0, 4.0)
+    assert d.p.x > 5.0 && d.p.y.abs() < 0.02
+}
+test "a step of 0.36 m is climbed, one of 0.42 m is not" {
+    for high in [true, false] {
+        let s = Soup {}
+        s.block(-9.0, -1.0, -9.0, 9.0, 0.0, 9.0, core.Surface.Concrete)
+        s.block(2.0, 0.0, -9.0, 5.0, if high { 0.42 } else { 0.36 }, 9.0, core.Surface.Concrete)
+        let w = build(s)
+        let p = core.ZERO
+        for i in 0u64..90 { p = w.move_capsule(p, 0.3, 1.75, core.v3(0.04, -0.05, 0.0), 0.38).pos }
+        assert (p.y > 0.3) != high
+    }
+}
+test "fast random walks neither tunnel nor end inside a wall" {
+    let w = test_world()
+    let rng = core.Rng.new(7)
+    for k in 0u64..120 {
+        let p = core.v3(-5.4 + rng.next() * 1.5, 0.0, rng.range(-30.0, 30.0))
+        for j in 0u64..6 {
+            let a = rng.range(0.0, 6.283)
+            let v = rng.range(4.0, 20.0)
+            p = walk(w, p, a.cos() * v, a.sin() * v, 0.6).p
+            assert p.y > -1.3 && p.z.abs() < 64.0 && p.x > -21.2 && p.x < 11.6
+        }
+    }
+    for k in 0u64..60 {
+        let p = core.v3(-5.4, 0.0, rng.range(-30.0, 30.0))
+        for j in 0u64..8 {
+            let a = rng.range(0.0, 6.283)
+            p = walk(w, p, a.cos() * 5.6, a.sin() * 5.6, 0.5).p
+            assert w.fits(p, 0.29, 1.7, 0.39)
+        }
+    }
+}
+test "spheres" {
+    let w = test_world()
+    let .Some(c) = w.collide_sphere(core.v3(-5.0, 0.05, 3.0), 0.1) else { assert false }
+    assert (c.pos.y - 0.1).abs() < 0.0001 && c.normal.y > 0.99
+    assert w.collide_sphere(core.v3(-5.0, 1.0, 3.0), 0.1).is_none()
+    // a limb that sank through the floor comes back up
+    let .Some(d) = w.collide_sphere(core.v3(-5.0, -0.1, 3.0), 0.08) else { assert false }
+    assert d.pos.y > 0.07
+}
+test "an empty world, lost positions and bad files are harmless" {
+    let nan = std.f32.NAN
+    for w in [World {}, test_world()] {
+        for p in [core.v3(nan, nan, nan), core.v3(nan, 0.0, 0.0), core.v3(1.0e30, 0.0, -1.0e30), core.v3(std.f32.INFINITY, 0.0, 0.0)] {
+            assert w.raycast(p, core.v3(0.0, 1.0, 0.0), 10.0).is_none()
+            assert w.collide_sphere(p, 0.1).is_none() && w.collide_sphere(p, 0.6).is_none()
+            assert w.ground_height(p.x, p.z, p.y).is_none()
+            // only must return
+            w.line_of_sight(p, core.ZERO)
+            w.move_capsule(p, 0.3, 1.7, core.v3(0.1, -0.1, 0.1), 0.38)
+            w.move_capsule(core.v3(-5.0, 0.0, 0.0), 0.3, 1.7, p, 0.38)
+            w.fits(p, 0.3, 1.7, 0.38)
+            w.headroom(p, 0.3, 1.0)
+        }
+    }
+    assert soup_from_glb(b"nonsense", "/x.glb").surf.len() == blueprint_soup().surf.len()
+    let n = nav_from_files(b"{}", b"")
+    n.set_target(core.ZERO)
+    n.work(100)
+    assert n.node_count == 0 && !n.ready && n.sample(core.ZERO).is_none() && !n.walkable(0.0, 0.0) && n.path_dist(core.ZERO) == NO_PATH
+    let r = blueprint_nav(test_world())
+    r.set_target(core.v3(nan, nan, nan))
+    assert !r.ready
+    r.set_target(core.v3(-5.4, 0.0, 6.0))
+    assert r.ready && r.sample(core.v3(nan, 0.0, 0.0)).is_none() && r.sample(core.v3(0.0, nan, 0.0)).is_none()
+}
+
+const SPAWNS: [core.V3; 18] = [
+    core.V3 { x: 0.0, y: -1.15, z: -40.5 }, core.V3 { x: 0.0, y: -1.15, z: 40.5 }, core.V3 { x: -14.0, y: 0.0, z: -14.6 }, core.V3 { x: -14.0, y: 0.0, z: 12.6 }, core.V3 { x: -14.9, y: 0.0, z: 0.0 }
+    core.V3 { x: 7.0, y: 0.0, z: -18.0 }, core.V3 { x: 9.0, y: 0.0, z: -3.5 }, core.V3 { x: 9.5, y: 0.0, z: 24.0 }, core.V3 { x: -1.0, y: -1.15, z: -14.0 }, core.V3 { x: -3.0, y: -1.15, z: 20.0 }
+    core.V3 { x: 3.0, y: -1.15, z: 30.0 }, core.V3 { x: -3.0, y: -1.15, z: -6.0 }, core.V3 { x: 3.0, y: -1.15, z: -14.0 }, core.V3 { x: 0.0, y: 0.45, z: -28.0 }, core.V3 { x: -6.5, y: 0.0, z: -36.0 }
+    core.V3 { x: -6.5, y: 0.0, z: 36.0 }, core.V3 { x: 6.5, y: 0.0, z: -36.0 }, core.V3 { x: 6.5, y: 0.0, z: 36.0 }
+]
+test "every blueprint spawn reaches the player by walking and links" {
+    let w = test_world()
+    let nav = blueprint_nav(w)
+    nav.set_target(core.v3(-5.4, 0.0, 6.0))
+    for s in SPAWNS {
+        let p = s
+        let there = false
+        for i in 0u64..4200 {
+            let .Some(r) = nav.sample(p) else { assert false }
+            if core.hypot2(p.x + 5.4, p.z - 6.0) < 0.6 && p.y.abs() < 0.3 {
+                there = true
+                break
+            }
+            if r.link is .Some(l) {
+                if l.from.dist_xz(p) < 0.35 {
+                    p = l.to
+                    continue
+                }
+            }
+            p = w.move_capsule(p, 0.28, 1.7, core.v3(r.dir_x * 2.4 / 60.0, -0.05, r.dir_z * 2.4 / 60.0), 0.38).pos
+        }
+        assert there
+    }
+}
+test "queries never allocate, and the field only until it is warm" {
+    let w = test_world()
+    let nav = blueprint_nav(w)
+    nav.min_age = 0
+    let p = core.v3(-5.4, 0.0, 6.0)
+    for i in 0u64..400 { nav.set_target(core.v3(-5.4, 0.0, 6.0 + (i.to_f32() * 0.05).sin() * 12.0)) }
+    let before = std.perf.heap_allocs()
+    for i in 0u64..400 {
+        let f = i.to_f32()
+        let m = w.move_capsule(p, 0.3, 1.75, core.v3((f * 0.013).sin() * 0.1, -0.02, (f * 0.007).cos() * 0.1), 0.38)
+        p = m.pos
+        w.raycast(p.add(core.v3(0.0, 1.6, 0.0)), core.v3(0.8, -0.1, 0.59), 60.0)
+        w.collide_sphere(p, 0.1)
+        w.collide_sphere(p, 0.5)
+        w.ground_height(p.x, p.z, p.y + 0.4)
+        w.fits(p, 0.3, 1.7, 0.38)
+        w.headroom(p, 0.3, 1.0)
+        nav.set_target(core.v3(-5.4, 0.0, 6.0 + (f * 0.05).sin() * 12.0))
+        nav.sample(p)
+    }
+    assert std.perf.heap_allocs() == before
+}
+test "surface names" {
+    assert surface_from_name("tile") == 1 && surface_from_name("Tile_02") == 1 && surface_from_name("METAL.001") == 2 && surface_from_name("old wood") == 4
+    assert surface_from_name("") == 0 && surface_from_name("12") == 0 && surface_from_name("wet_glass_3") == 3
+}

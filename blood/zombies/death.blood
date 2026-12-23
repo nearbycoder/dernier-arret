@@ -1,0 +1,375 @@
+/// Dying, corpses, explosions. Port of the last part of src/zombies/system.ts.
+namespace zombies
+
+/// pulls the wanted pose of body `k` towards a bend of `a` forwards and `tw` about the vertical, with weight `w`
+fn Zed.flex(mut z: Zed, l: core.V3, k: u64, a: f32, w: f32, tw: f32) { z.want[k] = z.want[k].nlerp(zbody.q_exp(l.x * a, tw, l.z * a), w) }
+fn Zed.hinge(mut z: Zed, rig: zbody.Rig, k: u64, a: f32, w: f32) {
+    let x = rig.joints[k].ax
+    z.want[k] = z.want[k].nlerp(zbody.q_exp(x.x * a, x.y * a, x.z * a), w)
+}
+
+/// `p` = where the shot went in, None when nothing pushes
+fn Zed.kill(mut z: Zed, mut e: Env, mut cx: sim.Ctx, zone: core.HitZone, weapon: core.Source, d: core.V3, distance: f32, j: f32, bi: u64, p: Option<core.V3>, pop: bool, dis: Option<core.HitZone>) {
+    let air = z.airborne || z.st == St.Fall
+    let was_down = z.st == St.Down || z.st == St.Fall
+    z.dead = true
+    z.hp = 0.0
+    z.body.act = NONE
+    z.body.reach_w = 0.0
+    if !(was_down && z.body.ragged) { z.body.to_ragdoll(e.a.bodies[z.bd].rig, 1.0, zbody.ALL_BODIES) }
+    z.body.rag.wake()
+    z.body.rag.age = 0.0
+    z.link = .None
+    z.airborne = false
+    if pop { z.pop_head(mut e, mut cx, d) }
+    z.set(St.Dead)
+    z.pool_t = -1.0
+    z.tw_t = if cx.rng.next() < 0.4 { cx.rng.range(0.7, 1.6) } else { 99.0 }
+    let shotgun = is_shotgun(weapon)
+    let big = shotgun && distance < 7.0 || weapon == core.Source.Grenade
+    z.mode = if was_down || z.crawl { 5 } else {
+        if zone == core.HitZone.Head || zone == core.HitZone.Neck { if cx.rng.next() < 0.15 { 1 } else { 0 } } else {
+            if big { 3 } else { if zone == core.HitZone.Gut { 4 } else { if is_leg(zone) { 5 } else { 2 } } }
+        }
+    }
+    z.tone0 = cx.rng.range(0.8, 1.2)
+    // authored relative targets the muscles pull toward while they fade
+    for k in 1..zbody.NB {
+        z.body.rag.relax(k)
+        z.want[k] = z.body.rag.target[k]
+    }
+    let left = cx.rng.next() < 0.5
+    let s: f32 = if left { 1.0 } else { -1.0 }
+    let l = e.a.bodies[z.bd].rig.l
+    let rig = e.a.bodies[z.bd].rig
+    if z.mode == 0 {
+        z.flex(l, zbody.BELLY, 0.12, 0.7, s * 0.1)
+        z.flex(l, zbody.CHEST, 0.22, 0.7, 0.0)
+        z.flex(l, zbody.HEAD, 0.5, 0.6, s * 0.4)
+        z.hinge(rig, zbody.SHIN_L, 1.5, 0.9)
+        z.hinge(rig, zbody.SHIN_R, 1.3, 0.9)
+        z.flex(l, zbody.THIGH_L, -0.7, 0.6, 0.0)
+        z.flex(l, zbody.THIGH_R, -0.55, 0.6, 0.0)
+    }
+    if z.mode == 1 {
+        z.flex(l, zbody.CHEST, -0.25, 0.8, 0.0)
+        z.flex(l, zbody.HEAD, -0.5, 0.8, 0.0)
+        z.hinge(rig, zbody.FARM_L, 1.1, 0.8)
+        z.hinge(rig, zbody.FARM_R, 1.1, 0.8)
+    }
+    if z.mode == 2 {
+        z.flex(l, zbody.BELLY, 0.3, 0.8, s * 0.2)
+        z.flex(l, zbody.CHEST, 0.35, 0.8, s * 0.25)
+        z.flex(l, zbody.HEAD, 0.35, 0.6, 0.0)
+        z.hinge(rig, if left { zbody.FARM_L } else { zbody.FARM_R }, 1.2, 0.9)
+        z.hinge(rig, zbody.SHIN_L, 1.1, 0.8)
+        z.hinge(rig, zbody.SHIN_R, 0.8, 0.8)
+        z.flex(l, zbody.THIGH_L, -0.5, 0.6, 0.0)
+    }
+    if z.mode == 3 {
+        z.flex(l, zbody.BELLY, 0.25, 0.8, 0.0)
+        z.flex(l, zbody.CHEST, 0.3, 0.7, 0.0)
+        z.flex(l, zbody.HEAD, 0.4, 0.7, 0.0)
+        z.flex(l, zbody.THIGH_L, -0.5, 0.5, 0.0)
+        z.flex(l, zbody.THIGH_R, -0.35, 0.5, 0.0)
+        z.hinge(rig, zbody.SHIN_L, 0.6, 0.6)
+        z.hinge(rig, zbody.SHIN_R, 0.8, 0.6)
+    }
+    if z.mode == 4 {
+        z.flex(l, zbody.BELLY, 0.5, 1.0, 0.0)
+        z.flex(l, zbody.CHEST, 0.5, 1.0, 0.0)
+        z.flex(l, zbody.HEAD, 0.6, 0.8, 0.0)
+        z.flex(l, zbody.THIGH_L, -1.1, 0.8, 0.0)
+        z.flex(l, zbody.THIGH_R, -0.95, 0.8, 0.0)
+        z.hinge(rig, zbody.SHIN_L, 1.4, 0.8)
+        z.hinge(rig, zbody.SHIN_R, 1.5, 0.8)
+        z.hinge(rig, zbody.FARM_L, 1.3, 0.9)
+        z.hinge(rig, zbody.FARM_R, 1.3, 0.9)
+    }
+    if p is .Some(at) && j > 0.0 {
+        let lift: f32 = if shotgun { 0.12 } else { 0.05 }
+        let f = j * (if big { 1.25 } else { 1.0 })
+        let side = f * (if pop { 0.6 } else { 1.0 })
+        z.push(if bi == zbody.HEAD && pop { zbody.CHEST } else { bi }, core.v3(d.x * side, (d.y + lift) * f, d.z * side), at)
+        let q = z.pend
+        let ch = z.body.rag.pos(zbody.CHEST)
+        z.body.rag.impulse(zbody.CHEST, core.v3(q.x, q.y + core.hypot2(q.x, q.z) * 0.16, q.z), core.v3(ch.x, ch.y + 0.06, ch.z))
+    }
+    let fx = z.fx()
+    let fz = z.fz()
+    if z.mode == 0 && !was_down {
+        // the knees give way at once
+        for k in 0..zbody.THIGH_L { z.body.rag.add_vel(k, core.v3(0.0, -0.7, 0.0)) }
+        let kl = cx.rng.range(0.8, 1.5) * 0.75
+        let kr = cx.rng.range(0.8, 1.5) * 0.75
+        for q in 0u64..2 {
+            let a = if q == 0 { zbody.THIGH_L } else { zbody.THIGH_R }
+            let k = if q == 0 { kl } else { kr }
+            if !z.body.rag.has(a) || !z.body.rag.has(a + 1) { continue }
+            z.body.rag.add_vel(a, core.v3(fx * k, -0.3, fz * k))
+            z.body.rag.add_vel(a + 1, core.v3(fx * k, -0.3, fz * k))
+        }
+    }
+    if z.mode == 4 || z.mode == 2 {
+        // never balance: tip over a random shoulder
+        let a = (cx.rng.next() - 0.5) * 1.6
+        let k: f32 = (if z.mode == 4 { 1.0 } else { 0.45 }) * 0.7
+        for q in [zbody.CHEST, zbody.HEAD, zbody.UARM_L, zbody.UARM_R] {
+            if z.body.rag.has(q) { z.body.rag.add_vel(q, core.v3((fx + fz * a) * k, 0.0, (fz - fx * a) * k)) }
+        }
+    }
+    if !pop { z.voice(mut e, mut cx, core.Voice.Death, true) }
+    z.jaw_t = 0.0
+    cx.push(core.Event.ZombieKill { id: z.id, kind: z.kind, zone, pos: z.body.rag.pos(zbody.CHEST), weapon, distance, dismember: dis, airborne: air })
+    if z.light != NONE { cx.engine.lamps[z.light.to_u64()].gain *= 0.8 }
+    z.body.from_ragdoll(e.a.bodies[z.bd].rig, 0.0)
+    z.touched = true
+}
+
+fn Zed.corpse_hit(mut z: Zed, mut e: Env, mut cx: sim.Ctx, bi: u64, w: Wpn, info: core.Damage) {
+    if !z.body.ragged { return }
+    let d = info.dir
+    z.push(bi, core.v3(d.x * w.j, d.y * w.j + w.j * 0.1, d.z * w.j), info.hit.pos)
+    let head = info.hit.zone == core.HitZone.Head
+    z.hp -= info.damage * (if head { 1.2 } else { 1.0 })
+    if !gore(cx) { return }
+    if head && !z.headless && cx.rng.next() < w.pop * 0.8 {
+        z.pop_head(mut e, mut cx, d)
+        return
+    }
+    if bi >= zbody.UARM_L && bi < zbody.NB && (z.body.cut >> bi.to_u32()) & 1 == 0 && z.hp < z.max_hp * -0.5 && cx.rng.next() < w.sev * 0.3 {
+        z.sever(mut e, mut cx, if bi == zbody.FOOT_L { zbody.SHIN_L } else { if bi == zbody.FOOT_R { zbody.SHIN_R } else { bi } }, d, w.j)
+    }
+}
+
+/// muscles of the dying, by the way they die
+fn Zed.corpse(mut z: Zed, mut e: Env, mut cx: sim.Ctx, dt: f32) {
+    let t = z.t
+    z.dist = z.body.pos.dist_xz(cx.player.pos)
+    if z.body.rag.asleep && t > 1.0 {
+        z.pool(mut e, mut cx)
+        return
+    }
+    let all: f32 = 0.0
+    let sup: f32 = 0.0
+    let up: f32 = 0.0
+    let knee: f32 = 1.0
+    let neck: f32 = 1.0
+    let arm: f32 = 1.0
+    match z.mode {
+        0 => {
+            // lights out: straight down, knees first
+            all = 0.5 * (t / -0.16).exp()
+            knee = if t < 0.3 { 2.2 } else { 0.25 }
+            neck = 0.3
+            arm = 0.3
+            sup = core.maxf(0.0, 0.55 - t * 3.6)
+        }
+        1 => {
+            // rigid, topples like a plank
+            all = 1.5 * (core.maxf(0.0, t - 0.35) / -0.22).exp()
+            knee = 0.9
+            arm = 1.6
+            sup = core.maxf(0.0, 0.8 - t * 1.7)
+        }
+        2 => {
+            // staggers, then folds
+            all = 1.1 * (t / -0.5).exp()
+            knee = if t < 0.16 { 0.8 } else { 0.3 }
+            sup = core.maxf(0.0, 0.92 - core.maxf(0.0, t - 0.14 * z.tone0) * 2.1)
+            up = 9.0 * core.maxf(0.0, 1.0 - t / 0.45)
+        }
+        3 => {
+            // blown off the feet
+            all = 0.75 * (t / -0.4).exp()
+            knee = 0.7
+            sup = core.maxf(0.0, 0.5 - t * 2.4)
+        }
+        4 => {
+            // doubles over
+            all = 1.5 * (core.maxf(0.0, t - 0.12) / -0.3).exp()
+            knee = if t < 0.3 { 0.4 } else { 0.08 }
+            sup = core.maxf(0.0, 0.78 - t * 1.6)
+        }
+        _ => {
+            all = 0.45 * (t / -0.35).exp()
+            knee = 0.1
+        }
+    }
+    all *= z.tone0
+    for k in 1..zbody.NB { z.body.rag.tone[k] = all }
+    z.body.rag.tone[zbody.SHIN_L] = all * knee
+    z.body.rag.tone[zbody.SHIN_R] = all * knee
+    z.body.rag.tone[zbody.HEAD] = all * neck
+    for k in zbody.UARM_L..zbody.THIGH_L { z.body.rag.tone[k] = all * arm }
+    z.body.rag.support = sup
+    z.body.rag.upright = up
+    if t < 0.3 {
+        let w = core.minf(1.0, dt * 11.0 * (0.4 + core.minf(1.0, t / 0.22)))
+        for k in 1..zbody.NB { z.body.rag.target[k] = z.body.rag.target[k].nlerp(z.want[k], w) }
+    }
+    if t > z.tw_t && t < z.tw_t + 1.1 {
+        let j = zbody.noise1(t.to_f64() * 6.0, z.seed)
+        if j > 0.15 {
+            z.body.rag.tone[zbody.HEAD] = 0.35 * j
+            for a in [zbody.FARM_L, zbody.FARM_R, zbody.SHIN_L] {
+                z.body.rag.tone[a] = 0.35 * j
+                let x = e.a.bodies[z.bd].rig.joints[a].ax
+                z.body.rag.target[a] = z.body.rag.target[a].nlerp(zbody.q_exp(x.x * (0.6 + j), x.y * (0.6 + j), x.z * (0.6 + j)), 0.3)
+            }
+            z.body.rag.asleep = false
+        }
+    }
+    z.fall_fx(mut e, mut cx)
+    z.pool(mut e, mut cx)
+}
+/// the pool of blood under a corpse that has come to rest
+fn Zed.pool(mut z: Zed, mut e: Env, mut cx: sim.Ctx) {
+    if !gore(cx) || z.pool_t >= 2.0 || z.t < 0.9 { return }
+    if z.pool_t >= 0.0 || !(z.body.rag.asleep || z.body.rag.vel(0).length() < 0.35) { return }
+    z.pool_t = 3.0
+    let o = z.body.rag.pos(if z.headless && z.body.rag.has(2) { 2 } else { 1 })
+    if cx.phys.raycast(core.v3(o.x, o.y + 0.1, o.z), core.v3(0.0, -1.0, 0.0), 1.4) is .Some(g) {
+        if g.normal.y <= 0.6 || e.in_water(cx, g.pos.x, g.pos.z, g.pos.y) { return }
+        let size = cx.rng.range(0.85, 1.35) * (if z.kind == core.ZombieKind.Brute { 1.3 } else { 1.0 })
+        let rot = cx.rng.next() * 6.28
+        let grow = cx.rng.range(9.0, 16.0)
+        cx.engine.spawn_decal(core.Decal { kind: "blood_pool", pos: g.pos, normal: g.normal, size: decal_size(size), rot: .Some(rot), grow_time: grow })
+    }
+}
+
+@inline fn Zed.limp_body(z: Zed) -> bool { z.dead || z.st == St.Down || z.st == St.Fall }
+
+fn Zombies.ragdolls(mut s: Zombies, mut cx: sim.Ctx, dt: f32) {
+    s.e.colliders.clear()
+    let act: u32 = 0
+    for i in 0..s.zs.len() {
+        if !s.zs[i].body.ragged || !s.zs[i].limp_body() { continue }
+        if s.zs[i].body.rag.asleep { s.e.colliders.push(s.zs[i].body.rag.collider(s.e.a.bodies[s.zs[i].bd].rig)) } else { act += 1 }
+    }
+    let q: f32 = if act > 9 { 0.5 } else { if act > 5 { 0.7 } else { 1.0 } }
+    for i in 0..s.zs.len() {
+        if !s.zs[i].body.ragged || !s.zs[i].limp_body() || s.zs[i].body.rag.asleep && s.zs[i].st != St.Down { continue }
+        let bd = s.zs[i].bd
+        let p = s.zs[i].body.rag.pos(0)
+        s.zs[i].body.rag.water = if s.e.in_water(cx, p.x, p.z, p.y) { s.e.wet_y } else { -1.0e9 }
+        s.zs[i].body.rag.step(s.e.a.bodies[bd].rig, cx.phys, dt, s.e.colliders, if s.zs[i].dist > 14.0 { q * 0.6 } else { q })
+        s.zs[i].body.from_ragdoll(s.e.a.bodies[bd].rig, dt)
+        s.zs[i].touched = true
+        if s.zs[i].body.rag.c.y < -30.0 {
+            s.zs[i].body.rag.asleep = true
+            if !s.zs[i].dead { s.zs[i].hp = 0.0 }
+        }
+    }
+}
+
+/// oldest corpses melt away, out of sight first
+fn Zombies.cull(mut s: Zombies, mut cx: sim.Ctx, dt: f32) {
+    let n: u64 = 0
+    let sinking: u64 = 0
+    for z in s.zs {
+        if z.dead { n += 1 }
+        if z.sink >= 0.0 { sinking += 1 }
+    }
+    if n > MAX_CORPSES && n - sinking > MAX_CORPSES {
+        let cam = cx.engine.camera.pos
+        let f = cx.engine.camera.quat.rot(core.v3(0.0, 0.0, -1.0))
+        let best: Option<u64> = .None
+        let bs: f32 = -1.0
+        for i in 0..s.zs.len() {
+            if !s.zs[i].dead || s.zs[i].sink >= 0.0 { continue }
+            let dx = s.zs[i].body.pos.x - cam.x
+            let dz = s.zs[i].body.pos.z - cam.z
+            let h = core.hypot2(dx, dz)
+            let l: f32 = if h > 0.0 { h } else { 1.0 }
+            let vis = (dx * f.x + dz * f.z) / l > 0.3 && l < 30.0
+            let score = s.zs[i].t + (if vis { 0.0 } else { 10000.0 }) + l
+            if score > bs {
+                bs = score
+                best = .Some(i)
+            }
+        }
+        if best is .Some(i) { s.zs[i].sink = if bs > 10000.0 { 1.7 } else { 0.0 } }
+    }
+    let i = s.zs.len()
+    while i > 0 {
+        i -= 1
+        if s.zs[i].sink < 0.0 { continue }
+        s.zs[i].sink += dt * 0.55
+        let k = core.minf(1.0, s.zs[i].sink)
+        for id in s.zs[i].inst {
+            if id != NONE { cx.engine.instances[id.to_u64()].dissolve = k }
+        }
+        if s.zs[i].sink >= 1.0 { s.free(mut cx, i) }
+    }
+}
+fn Zombies.free(mut s: Zombies, mut cx: sim.Ctx, i: u64) {
+    for id in s.zs[i].inst {
+        if id != NONE { cx.engine.remove_instance(id) }
+    }
+    for c in s.zs[i].caps_on { cx.engine.remove_instance(c.i) }
+    for m in s.zs[i].emit { cx.engine.remove_emitter(m.h) }
+    if s.zs[i].light != NONE { cx.engine.remove_light(s.zs[i].light) }
+    let _ = try s.zs.remove(i)
+}
+
+/// answers how many it killed
+pub fn Zombies.explode(mut s: Zombies, mut cx: sim.Ctx, pos: core.V3, radius: f32, damage: f32) -> u32 {
+    let kills: u32 = 0
+    for i in 0..s.zs.len() {
+        if s.zs[i].blast(mut s.e, mut cx, pos, radius, damage) { kills += 1 }
+        s.zs[i].sync(mut cx)
+    }
+    for i in 0..s.e.pieces.len() {
+        let b = s.e.pieces[i].root
+        let p = s.e.pieces[i].body.rag.pos(b)
+        let v = core.v3(p.x - pos.x, p.y - pos.y + 0.3, p.z - pos.z)
+        let h = v.length()
+        let l: f32 = if h > 0.0 { h } else { 1.0 }
+        if l < radius { s.e.pieces[i].body.rag.impulse(b, core.v3(v.x / l * 9.0, v.y / l * 9.0 + 4.0, v.z / l * 9.0), core.v3(p.x, p.y - 0.05, p.z)) }
+    }
+    if kills > 0 { s.write_horde(mut cx) }
+    kills
+}
+/// what an explosion does to one of them; true when it dies of it
+fn Zed.blast(mut z: Zed, mut e: Env, mut cx: sim.Ctx, pos: core.V3, radius: f32, dmg: f32) -> bool {
+    let node = e.a.bodies[z.bd].rig.role.chest
+    let c = z.body.node(node)
+    let v = c.sub(pos)
+    let l = core.maxf(0.2, v.length())
+    if l > radius + 0.4 { return false }
+    // knee-high clutter is no cover
+    if l > 1.5 && !cx.phys.line_of_sight(core.v3(pos.x, pos.y + 0.15, pos.z), c) && !cx.phys.line_of_sight(core.v3(pos.x, pos.y + 0.9, pos.z), c) { return false }
+    let f = core.maxf(0.0, 1.0 - l / (radius + 0.4))
+    let d = v.mul(1.0 / l)
+    let power = f * core.minf(2.0, dmg / 200.0)
+    let killed = false
+    if !z.dead {
+        let brute = z.kind == core.ZombieKind.Brute
+        let full = dmg * core.minf(1.0, f * 1.5) * (if brute { 0.55 } else { 1.0 })
+        if full >= z.hp && gore(cx) && f > 0.45 {
+            for b in [zbody.THIGH_L, zbody.SHIN_R, zbody.FARM_L, zbody.UARM_R] {
+                if cx.rng.next() < (f - 0.3) * 0.8 { z.sever(mut e, mut cx, b, d, 60.0) }
+            }
+        }
+        let hit = core.ZombieHit { zombie: z.id, zone: core.HitZone.Torso, pos: c.mad(d, -0.1), normal: d.neg(), dist: l, node: node.to_u32() }
+        killed = z.damage(mut e, mut cx, core.Damage { hit, damage: full, dir: d, impulse: 1.0, weapon: core.Source.Grenade, distance: l }).killed
+        if !killed && f > 0.3 && !brute { z.knock(mut e, mut cx, d.x * 5.0 * f, d.z * 5.0 * f, 2.0 * f, 0.3) }
+    }
+    if z.body.ragged && (z.dead || z.st == St.Down) {
+        z.body.rag.wake()
+        for k in 0..zbody.NB {
+            if !z.body.rag.has(k) { continue }
+            let q = z.body.rag.pos(k)
+            let w = core.v3(q.x - pos.x, q.y - pos.y + 0.35, q.z - pos.z)
+            let r = core.maxf(0.35, w.length())
+            let s = 5.4 * power * core.minf(1.4, 1.1 / r) * cx.rng.range(0.8, 1.2) / r
+            z.body.rag.add_vel(k, core.v3(w.x * s, w.y * s * 0.55 + 0.8 * power, w.z * s))
+            let sx = (cx.rng.next() - 0.5) * 9.0 * power
+            let sy = (cx.rng.next() - 0.5) * 7.0 * power
+            let sz = (cx.rng.next() - 0.5) * 9.0 * power
+            z.body.rag.add_spin(k, core.v3(sx, sy, sz))
+        }
+    }
+    killed
+}

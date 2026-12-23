@@ -1,0 +1,314 @@
+/// Local-server leaderboard with a localStorage fallback (hosted build, server down). "MAISON" rows are house rivals, never
+/// presented as people. Port of src/game/leaderboard.ts; nothing waits, requests are looked after once a frame.
+namespace game
+
+const KEY: str = "da.leaderboard"
+const MAX_ROWS: u64 = 50
+/// ms before a silent server is given up
+const PATIENCE: f64 = 2500.0
+const DAY_MS: i64 = 86400000
+
+struct House { name: str, score: u32, wave: u32, kills: u32, heads: u32, mult: f32 }
+/// scores to chase on an empty board; docs/GAMEPLAY.md says which skill reaches which
+const HOUSE: [House; 5] = [
+    House { name: "MAISON · LE CHEF DE GARE", score: 2500000, wave: 18, kills: 390, heads: 230, mult: 17.0 }
+    House { name: "MAISON · LA CONTRÔLEUSE", score: 1000000, wave: 12, kills: 240, heads: 95, mult: 11.0 }
+    House { name: "MAISON · L'AIGUILLEUR", score: 350000, wave: 8, kills: 145, heads: 40, mult: 9.0 }
+    House { name: "MAISON · LE BALAYEUR", score: 100000, wave: 5, kills: 66, heads: 13, mult: 6.0 }
+    House { name: "MAISON · LE FRAUDEUR", score: 25000, wave: 3, kills: 30, heads: 5, mult: 4.0 }
+]
+
+/// what a fetched board is for
+@derive(Copy, Eq)
+enum Use { Cache, Show, Rank }
+struct Fetch { h: u32, day: bool, use: Use, since: f64 }
+
+struct Boards {
+    /// the last full board, for ranks
+    cache: Vec<BoardEntry> = []
+    /// fetch the full board again
+    refetch: bool = false
+    open: Vec<Fetch> = []
+    /// the run being sent, and its request
+    sent: Option<BoardEntry> = .None
+    send_h: u32 = 0
+    send_at: f64 = 0.0
+}
+fn Boards.rank_of(b: Boards, score: u32) -> u32 {
+    let n: u32 = 1
+    if b.cache.is_empty() {
+        for h in HOUSE { if h.score > score { n += 1 } }
+    } else {
+        for e in b.cache { if e.stats.score > score { n += 1 } }
+    }
+    n
+}
+
+// ── dates ──
+fn floor_div(a: i64, b: i64) -> i64 { if a >= 0 { a / b } else { 0 - ((b - 1 - a) / b) } }
+/// days since 1970-01-01 of a date
+fn days_of(y: i64, m: i64, d: i64) -> i64 {
+    let yy = if m <= 2 { y - 1 } else { y }
+    let era = floor_div(yy, 400)
+    let yoe = yy - era * 400
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1
+    era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468
+}
+fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+/// like Date.toISOString
+pub fn iso_time(ms: i64) -> str {
+    let days = floor_div(ms, DAY_MS)
+    let r = ms - days * DAY_MS
+    let z = days + 719468
+    let era = floor_div(z, 146097)
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let d = doy - (153 * mp + 2) / 5 + 1
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }
+    let y = yoe + era * 400 + (if m <= 2 { 1 } else { 0 })
+    let f = r % 1000
+    let frac = if f < 10 { "00$f" } else { if f < 100 { "0$f" } else { "$f" } }
+    "$y-${two(m)}-${two(d)}T${two(r / 3600000)}:${two(r / 60000 % 60)}:${two(r / 1000 % 60)}.${frac}Z"
+}
+fn digits(b: [u8], from: u64, n: u64) -> Option<i64> {
+    if from + n > b.len() { return .None }
+    let v: i64 = 0
+    for i in from..from + n {
+        if b[i] < 48 || b[i] > 57 { return .None }
+        v = v * 10 + (b[i] - 48).to_i64()
+    }
+    .Some(v)
+}
+/// "2026-12-22T21:04:05.678Z" → ms since 1970
+pub fn iso_parse(s: str) -> Option<i64> {
+    let b = std.bytes.of_str(s)
+    let .Some(y) = digits(b, 0, 4) else { return .None }
+    let .Some(m) = digits(b, 5, 2) else { return .None }
+    let .Some(d) = digits(b, 8, 2) else { return .None }
+    let hh = digits(b, 11, 2) ?? 0
+    let mm = digits(b, 14, 2) ?? 0
+    let ss = digits(b, 17, 2) ?? 0
+    .Some(((days_of(y, m, d) * 24 + hh) * 60 + mm) * 60000 + ss * 1000 + (digits(b, 20, 3) ?? 0))
+}
+/// minutes east of Greenwich in "Tue Dec 22 2026 22:04:05 GMT+0100 (CET)"
+pub fn zone_minutes(s: str) -> i64 {
+    let b = std.bytes.of_str(s)
+    for i in 0..b.len() {
+        if i + 8 <= b.len() && b[i] == 71 && b[i + 1] == 77 && b[i + 2] == 84 {
+            let v = (digits(b, i + 4, 2) ?? 0) * 60 + (digits(b, i + 6, 2) ?? 0)
+            return if b[i + 3] == 45 { 0 - v } else { v }
+        }
+    }
+    0
+}
+fn now_ms() -> i64 needs { host.Js } {
+    let date = host.Js.get(host.WINDOW, "Date")
+    let n = host.Js.call(date, "now", "[]")
+    let ms = host.Js.num(n, "")
+    host.Js.drop(n)
+    host.Js.drop(date)
+    ms.to_i64()
+}
+/// a browser string behind a handle, as text; frees the handle
+fn string_of(h: u32) -> str needs { host.Js } {
+    let o = host.Js.desc("{}")
+    host.Js.set(o, "s", "\"@$h\"")
+    let s = host.text(host.Js.str(o, "s"))
+    host.Js.drop(o)
+    host.Js.drop(h)
+    s
+}
+/// the player's local day number of a moment
+fn local_day(ms: i64, zone: i64) -> i64 { floor_div(ms + zone * 60000, DAY_MS) }
+
+// ── names ──
+fn swap(h: u32, pattern: str, flags: str, with: str) -> u32 needs { host.Js } {
+    let re = host.Js.call(host.WINDOW, "RegExp", "[${core.jquote(pattern)},${core.jquote(flags)}]")
+    let out = host.Js.call(h, "replace", "[\"@$re\",${core.jquote(with)}]")
+    host.Js.drop(re)
+    host.Js.drop(h)
+    out
+}
+fn chain(h: u32, method: str, args: str) -> u32 needs { host.Js } {
+    let out = host.Js.call(h, method, args)
+    host.Js.drop(h)
+    out
+}
+/// letters, digits and a few marks, 16 characters: the same rule as the server's
+pub fn clean_name(s: str) -> str needs { host.Js } {
+    // "@12" would mean an object
+    let h = host.Js.desc(core.jquote(s.replace("@", "")))
+    // the empty string has a handle like any other value
+    h = chain(h, "normalize", "[\"NFC\"]")
+    h = swap(h, "[^\\p{L}\\p{N} ._'’-]", "gu", "")
+    h = swap(h, "\\s+", "g", " ")
+    h = chain(h, "trim", "[]")
+    h = chain(h, "slice", "[0,16]")
+    let out = string_of(h)
+    if out.is_empty() { "ANONYME" } else { out }
+}
+
+// ── rows ──
+fn whole(v: std.json.Value, key: str) -> u32 {
+    let n = core.jint(v, key, 0)
+    if n < 0 { 0 } else { if n > 4294967295 { 0xffffffff } else { n.to_u32() } }
+}
+fn row_of(v: std.json.Value) -> Option<BoardEntry> {
+    let .Some(n) = v.get_view("name") else { return .None }
+    if n.as_str() is .None { return .None }
+    let .Some(s) = v.get_view("score") else { return .None }
+    if s.as_f64() is .None { return .None }
+    .Some(BoardEntry {
+        name: core.jstr(v, "name", ""), date: core.jstr(v, "date", "")
+        stats: core.RunStats {
+            score: whole(v, "score"), wave: whole(v, "wave"), kills: whole(v, "kills"), headshots: whole(v, "headshots"), shots: whole(v, "shots"), hits: whole(v, "hits")
+            best_combo: core.jnum(v, "bestCombo", 0.0), best_multikill: whole(v, "bestMultikill"), time_sec: core.jnum(v, "timeSec", 0.0)
+        }
+    })
+}
+fn rows_of(list: std.json.Value) -> Vec<BoardEntry> {
+    let out: Vec<BoardEntry> = []
+    if !list.is_array() { return out }
+    for i in 0..list.len() {
+        if list.at_view(i) is .Some(v) { if row_of(v) is .Some(r) { out.push(move r) } }
+    }
+    out
+}
+fn local_rows() -> Vec<BoardEntry> needs { host.Js } {
+    if host.store_get(KEY) is .Some(s) { rows_of(core.json_parse(s)) } else { [] }
+}
+fn row_json(e: BoardEntry) -> str {
+    let s = e.stats
+    "{${stats_json(s)},\"name\":${core.jquote(e.name)},\"date\":${core.jquote(e.date)}}"
+}
+/// the members of RunStats under their TypeScript names, without braces
+fn stats_json(s: core.RunStats) -> str {
+    "\"score\":${s.score},\"wave\":${s.wave},\"kills\":${s.kills},\"headshots\":${s.headshots},\"shots\":${s.shots},\"hits\":${s.hits},\"bestCombo\":${core.jf(s.best_combo)},\"bestMultikill\":${s.best_multikill},\"timeSec\":${core.jf(s.time_sec)}"
+}
+/// best first, at most 50; equal scores keep their order
+fn sort_trim(mut l: Vec<BoardEntry>) {
+    std.slice.sort_by(mut l, { a, b => b.stats.score.cmp(a.stats.score) })
+    while l.len() > MAX_ROWS { let _ = l.try_pop() }
+}
+fn save_local(e: BoardEntry) needs { host.Js } {
+    let l = local_rows()
+    l.push(e.clone())
+    sort_trim(mut l)
+    let out = "["
+    for i in 0..l.len() {
+        if i > 0 { out.push(",") }
+        out.push(row_json(l[i]))
+    }
+    out.push("]")
+    host.Js.store_set(KEY, out)
+}
+
+// ── requests ──
+fn Boards.fetch(mut b: Boards, day: bool, use: Use) needs { host.Js } {
+    // no server, no request: handle 0 is answered from this browser
+    let h = if host.Js.is_local() == 1 { host.Js.request("GET", if day { "/api/leaderboard?board=day" } else { "/api/leaderboard?board=all" }, "") } else { 0 }
+    b.open.push(Fetch { h, day, use, since: host.Js.now() })
+}
+/// the rows of an answered (or given up) request; frees it
+fn Boards.answer(mut b: Boards, f: Fetch, ok: bool) -> Vec<BoardEntry> needs { host.Js } {
+    let rows: Vec<BoardEntry> = []
+    let served = false
+    if ok {
+        let v = core.json_parse(host.bytes(f.h))
+        if v.get_view("entries") is .Some(l) {
+            if l.is_array() {
+                served = true
+                rows = rows_of(l)
+            }
+        }
+    } else { if f.h != 0 { host.Js.drop(f.h) } }
+    if !served { rows = local_rows() }
+    let zone = zone_minutes(string_of(host.Js.call(host.WINDOW, "Date", "[]")))
+    let today = local_day(now_ms(), zone)
+    for i in 0..rows.len() {
+        if iso_parse(rows[i].date) is .Some(t) { rows[i].today = local_day(t, zone) == today }
+    }
+    if f.day { rows.retain { r => r.today } } else {
+        for h in HOUSE {
+            rows.push(BoardEntry { name: h.name.clone(), date: "", house: true, stats: core.RunStats { score: h.score, wave: h.wave, kills: h.kills, headshots: h.heads, best_combo: h.mult } })
+        }
+    }
+    sort_trim(mut rows)
+    if !f.day { b.cache = rows.clone() }
+    rows
+}
+/// PENDING, or READY with whether the server has answered well
+fn waited(h: u32, since: f64) -> Option<bool> needs { host.Js } {
+    if h == 0 { return .Some(false) }
+    let s = host.Js.state(h)
+    if s == host.READY { return .Some(true) }
+    if s == host.FAILED || host.Js.now() - since > PATIENCE { return .Some(false) }
+    .None
+}
+fn Game.show(mut g: Game, move rows: Vec<BoardEntry>, rank: u32) {
+    g.board.entries = rows
+    g.board.rank = rank
+    g.board.state = host.READY
+    g.board.serial += 1
+}
+/// once a frame
+fn Game.boards_poll(mut g: Game) needs { host.Js } {
+    if g.boards.refetch {
+        g.boards.refetch = false
+        g.boards.fetch(false, Use.Cache)
+    }
+    if g.boards.sent is .Some(_) && g.boards.send_at > 0.0 {
+        if waited(g.boards.send_h, g.boards.send_at) is .Some(ok) {
+            host.release(mut g.boards.send_h)
+            g.boards.send_at = 0.0
+            if g.boards.sent is .Some(e) {
+                if !ok { save_local(e) }
+                host.Js.store_set("da.name", e.name)
+            }
+            g.boards.fetch(false, Use.Rank)
+        }
+    }
+    let i: u64 = 0
+    while i < g.boards.open.len() {
+        let .Some(ok) = waited(g.boards.open[i].h, g.boards.open[i].since) else {
+            i += 1
+            continue
+        }
+        let .Some(f) = g.boards.open.try_remove(i) else { return }
+        let rows = g.boards.answer(f, ok)
+        match f.use {
+            .Cache => {}
+            .Show => { if f.day == (g.board.scope == "day") { g.show(move rows, 0) } }
+            .Rank => {
+                let rank: u32 = 0
+                if g.boards.sent is .Some(e) {
+                    rank = g.boards.rank_of(e.stats.score)
+                    for k in 0..rows.len() {
+                        if !rows[k].house && rows[k].date == e.date && rows[k].stats.score == e.stats.score {
+                            rank = k.to_u32() + 1
+                            break
+                        }
+                    }
+                }
+                g.boards.sent = .None
+                g.board.scope = "all"
+                g.show(move rows, rank)
+                if g.submit.state == Sending.Busy {
+                    g.submit.state = Sending.Done
+                    g.submit.rank = rank
+                }
+            }
+        }
+    }
+}
+/// one submission per run
+fn Game.send(mut g: Game, stats: core.RunStats, name: str) needs { host.Js } {
+    if g.submit.state != Sending.Idle || g.boards.sent is .Some(_) { return }
+    let e = BoardEntry { name: clean_name(name), date: iso_time(now_ms()), stats }
+    g.submit = Submit { state: Sending.Busy, name: e.name.clone(), score: stats.score }
+    g.boards.send_h = if host.Js.is_local() == 1 { host.Js.request("POST", "/api/leaderboard", row_json(e)) } else { 0 }
+    g.boards.send_at = host.Js.now()
+    g.boards.sent = .Some(move e)
+}

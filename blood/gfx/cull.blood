@@ -1,0 +1,65 @@
+/// Frustum and sphere tests, and the choice of a level of detail. Port of the free functions of src/engine/scene.ts.
+namespace gfx
+
+/// 5 planes (no far one) of a column-major view-projection; plane · (p, 1) ≥ 0 inside
+pub fn frustum(m: [f32]) -> [f32; 20] {
+    let o: [f32; 20] = [0.0; 20]
+    for k in 0u64..4 {
+        let w = m[k * 4 + 3]
+        o[k] = w + m[k * 4]
+        o[4 + k] = w - m[k * 4]
+        o[8 + k] = w + m[k * 4 + 1]
+        o[12 + k] = w - m[k * 4 + 1]
+        o[16 + k] = w
+    }
+    o
+}
+/// does the box touch the frustum
+@inline pub fn inside(pl: [f32; 20], mn: core.V3, mx: core.V3) -> bool {
+    for i in 0u64..5 {
+        let a = pl[i * 4]
+        let b = pl[i * 4 + 1]
+        let c = pl[i * 4 + 2]
+        let x: f32 = if a > 0.0 { mx.x } else { mn.x }
+        let y: f32 = if b > 0.0 { mx.y } else { mn.y }
+        let z: f32 = if c > 0.0 { mx.z } else { mn.z }
+        if a * x + b * y + c * z + pl[i * 4 + 3] < 0.0 { return false }
+    }
+    true
+}
+@inline fn axis_gap(c: f32, lo: f32, hi: f32) -> f32 { if c < lo { lo - c } else { if c > hi { c - hi } else { 0.0 } } }
+/// distance from a point to a box, 0 inside
+@inline pub fn box_dist(c: core.V3, mn: core.V3, mx: core.V3) -> f32 {
+    let x = axis_gap(c.x, mn.x, mx.x)
+    let y = axis_gap(c.y, mn.y, mx.y)
+    let z = axis_gap(c.z, mn.z, mx.z)
+    (x * x + y * y + z * z).sqrt()
+}
+@inline pub fn sphere_box(c: core.V3, r: f32, mn: core.V3, mx: core.V3) -> bool {
+    let x = axis_gap(c.x, mn.x, mx.x)
+    let y = axis_gap(c.y, mn.y, mx.y)
+    let z = axis_gap(c.z, mn.z, mx.z)
+    x * x + y * y + z * z < r * r
+}
+
+/// largest visible deviation of a level of detail, in render pixels
+pub const LOD_PX: f32 = 1.25
+/// view for the choice of a level: `k` = pixels per metre at 1 m; an object stays while its radius covers `min_px`
+@derive(Copy)
+pub struct LodView {
+    pub c: core.V3 = core.V3 {}
+    pub k: f32 = 1.0
+    pub min_px: f32 = 0.0
+    /// tolerance for moving things, × LOD_PX
+    pub dyn_tol: f32 = 1.0
+}
+/// pixels per metre at the nearest point of the box
+@inline pub fn LodView.px(v: LodView, mn: core.V3, mx: core.V3) -> f32 { v.k / core.maxf(box_dist(v.c, mn, mx), 0.05) }
+/// too small to draw
+@inline pub fn LodView.tiny(v: LodView, mn: core.V3, mx: core.V3, px: f32) -> bool { mx.dist(mn) * 0.5 * px < v.min_px }
+/// coarsest level (from `min` up) whose deviation stays under `tol` pixels; `err[at..at + n]` = deviation per level in model metres, `s` = pixels per metre × scale
+@inline pub fn pick_lod(err: [f32], at: u64, n: u64, min: u64, s: f32, tol: f32) -> u64 {
+    let l = min
+    while l + 1 < n && err[at + l + 1] * s < tol { l += 1 }
+    l
+}

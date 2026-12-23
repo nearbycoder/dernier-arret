@@ -1,0 +1,378 @@
+/// What every event of the game and the interface sounds like. Port of the wiring half of src/audio/index.ts.
+/// Random draws happen in the order of the TypeScript.
+namespace audio
+
+/// by core.Surface.index
+priv const STEP_KEYS: [str; 10] = ["step_concrete", "step_tile", "step_metal", "step_glass", "step_wood", "step_water", "step_dirt", "gib_land", "step_wood", "step_concrete"]
+priv const IMPACT_KEYS: [str; 10] = ["imp_concrete", "imp_tile", "imp_metal", "imp_glass", "imp_wood", "imp_water", "imp_dirt", "imp_flesh", "imp_cloth", "imp_plastic"]
+
+/// kill-confirm ladder: D minor pentatonic with the raised 7th near the top, one step per kill in the chain
+priv const LADDER: [f64; 13] = [-12.0, -9.0, -7.0, -5.0, -2.0, 0.0, 3.0, 5.0, 7.0, 10.0, 11.0, 12.0, 15.0]
+/// semitones of combo multiplier 0..8
+priv const COMBO_STEPS: [f64; 9] = [0.0, 0.0, 3.0, 5.0, 7.0, 10.0, 12.0, 15.0, 17.0]
+
+@derive(Copy)
+struct GunSound { lvl: f64, tail: f64, send: f64, duck: f64, hold: f64 }
+/// by core.Weapon.index
+priv const GUNS: [GunSound; 4] = [
+    GunSound { lvl: -10.5, tail: -19.0, send: 0.55, duck: 0.4, hold: 0.1 }
+    GunSound { lvl: -9.5, tail: -15.5, send: 0.8, duck: 0.22, hold: 0.2 }
+    GunSound { lvl: -11.0, tail: -22.0, send: 0.42, duck: 0.45, hold: 0.07 }
+    GunSound { lvl: -9.0, tail: -17.5, send: 0.6, duck: 0.3, hold: 0.1 }
+]
+
+fn semi(n: f64) -> f64 { (2.0f64).pow(n / 12.0) }
+
+fn Audio.play(mut a: Audio, phys: physics.World, key: str, o: Opts) -> u32 needs { host.Js } { a.v.play(mut a.lib, phys, key, o) }
+/// something the player does or carries
+fn own(level: f64) -> Opts { Opts { level, send: .Some(0.3), prio: 7.0 } }
+fn Audio.own(mut a: Audio, phys: physics.World, key: str, o: Opts) needs { host.Js } { let _ = a.play(phys, key, o) }
+/// a place in the world
+fn there(pos: core.V3, level: f64) -> Opts { Opts { pos: .Some(pos), level } }
+fn Audio.at(mut a: Audio, phys: physics.World, key: str, o: Opts) needs { host.Js } { let _ = a.play(phys, key, o) }
+/// interface: no room, no slow motion
+fn Audio.ui(mut a: Audio, phys: physics.World, key: str, o: Opts) needs { host.Js } { let _ = a.play(phys, key, Opts { bus: a.g.ui, slow: false, prio: 6.0, ..o }) }
+fn flat(level: f64) -> Opts { Opts { level } }
+
+/// true when `key` came less than `sec` ago
+fn Audio.debounce(mut a: Audio, key: str, sec: f64) -> bool needs { host.Js } {
+    let t = host.Js.au_time()
+    if a.once.get_view_str(key) is .Some(l) && t - l < sec { return true }
+    a.once.insert(key.clone(), t)
+    false
+}
+
+pub fn Audio.on_event(mut a: Audio, mut cx: sim.Ctx, e: core.Event) needs { host.Js } {
+    if !a.ready { return }
+    a.v.sweep()
+    a.hear(cx, cx.phys, e)
+}
+fn Audio.hear(mut a: Audio, cx: sim.Ctx, w: physics.World, e: core.Event) needs { host.Js } {
+    match e {
+        .Phase { phase, .. } => a.on_phase(phase)
+        .Shot { weapon, pos, mag, .. } => a.shot(cx, weapon, mag)
+        .Dryfire { weapon } => a.own(w, if weapon == core.Weapon.Shotgun { "dry_shotgun" } else { "dry" }, Opts { max: 2, ..own(-31.0) })
+        .Reload { weapon, stage, .. } => a.reload(w, weapon, stage)
+        .WeaponSwitch { to, .. } => {
+            let shotgun = to == core.Weapon.Shotgun
+            a.own(w, "draw", Opts { rate: if to == core.Weapon.Pistol { 1.08 } else { if shotgun { 0.92 } else { 1.0 } }, ..own(-36.0) })
+            if shotgun { a.own(w, "rl_shotgun_pump", Opts { delay: 0.28, ..own(-33.0) }) } else { a.own(w, "rl_${to.name()}_bolt", Opts { delay: 0.24, vary: 0.06, ..own(-36.0) }) }
+        }
+        .WeaponGiven { weapon } => {
+            a.own(w, "pu_ammo", own(-27.0))
+            let key: str = if weapon == core.Weapon.Shotgun { "rl_shotgun_pump" } else { "rl_${weapon.name()}_bolt" }
+            a.own(w, key, Opts { delay: 0.35, ..own(-27.0) })
+        }
+        .Casing { pos, surface, weapon } => {
+            let key = match surface {
+                .Water => "casing_water"
+                _ if weapon == core.Weapon.Shotgun => "casing_shell"
+                .Metal => "casing_metal"
+                .Wood => "casing_wood"
+                .Dirt | .Cloth | .Flesh => "casing_soft"
+                _ => "casing_hard"
+            }
+            a.at(w, key, Opts { vary: 0.09, vary_db: 3.0, prio: 2.0, max: 5, gap: 0.02, occlude: false, send: .Some(0.8), ..there(pos, -35.0) })
+        }
+        .Impact { pos, surface, .. } => {
+            let metal = surface == core.Surface.Metal
+            let tile = surface == core.Surface.Tile
+            a.at(w, IMPACT_KEYS[surface.index()], Opts { ref_m: 2.2, vary: 0.1, vary_db: 2.0, prio: 4.0, max: 7, gap: 0.008, occlude: false, ..there(pos, if surface == core.Surface.Water { -24.0 } else { -20.0 }) })
+            if (metal || tile || surface == core.Surface.Concrete) && a.v.r() < (if metal { 0.3 } else { 0.1 }) {
+                a.at(w, "ricochet", Opts { ref_m: 2.5, vary: 0.18, vary_db: 3.0, prio: 3.0, max: 2, gap: 0.15, delay: 0.01, occlude: false, ..there(pos, -28.0) })
+            }
+            if tile && a.v.r() < 0.25 {
+                let delay = 0.15 + a.v.r() * 0.2
+                a.at(w, "debris", Opts { delay, prio: 1.0, max: 2, vary: 0.15, rate: 1.3, ..there(pos, -36.0) })
+            }
+        }
+        .Explosion { pos, radius } => a.explode(w, pos, radius.to_f64())
+        .Melee { pos, hit } => {
+            a.own(w, "swing", Opts { vary: 0.1, ..own(-29.0) })
+            if hit { a.at(w, "melee_hit", Opts { ref_m: 1.5, delay: 0.05, prio: 7.0, occlude: false, ..there(pos, -17.0) }) }
+        }
+        .ZombieHit { kind, zone, pos, weapon, .. } => {
+            let head = zone == core.HitZone.Head || zone == core.HitZone.Neck
+            a.at(w, "imp_flesh", Opts { ref_m: 2.6, vary: 0.1, vary_db: 2.0, prio: 6.0, max: 6, gap: 0.012, occlude: false, rate: if head { 1.12 } else { if kind == core.ZombieKind.Brute { 0.82 } else { 1.0 } }, ..there(pos, if head { -18.0 } else { -20.0 }) })
+            if weapon != core.Source.Fire && weapon != core.Source.Env { a.ui(w, "hit", Opts { gap: 0.03, rate: if head { 1.3 } else { 1.0 }, vary: 0.05, ..flat(if head { -33.0 } else { -36.0 }) }) }
+        }
+        .ZombieKill { id, zone, pos, weapon, dismember, .. } => a.kill(w, id, zone, pos, weapon, dismember)
+        .ZombieVoice { id, kind, voice, pos } => a.voice(w, id, kind, voice, pos)
+        .ZombieStep { pos, surface, heavy, .. } => {
+            a.at(w, STEP_KEYS[surface.index()], Opts { rate: if heavy { 0.72 } else { 0.92 }, vary: 0.1, vary_db: 3.0, prio: if heavy { 4.0 } else { 1.0 }, max: 6, gap: 0.02, ref_m: if heavy { 1.8 } else { 1.0 }, ..there(pos, if heavy { -26.0 } else { -35.0 }) })
+            if !heavy && surface != core.Surface.Water && a.v.r() < 0.4 { a.at(w, "scuff", Opts { vary: 0.15, vary_db: 3.0, prio: 1.0, max: 4, ..there(pos, -38.0) }) }
+        }
+        .BodyFall { pos, speed, surface } => {
+            let s = (speed.to_f64() / 6.0).min(1.0)
+            a.at(w, match surface { .Metal => "bodyfall_metal", .Water => "bodyfall_water", _ => "bodyfall" }, Opts { ref_m: 1.6, vary: 0.1, vary_db: 2.0, prio: 4.0, max: 4, gap: 0.05, ..there(pos, -30.0 + 9.0 * s) })
+            if s > 0.4 && a.v.r() < 0.5 { a.at(w, "gib_land", Opts { delay: 0.06, prio: 2.0, max: 3, ..there(pos, -30.0) }) }
+        }
+        .PlayerHit { dir, .. } => {
+            a.own(w, "player_hurt", Opts { max: 1, gap: 0.28, send: .Some(0.2), vary: 0.05, ..own(-22.0) })
+            a.own(w, "melee_hit", Opts { max: 2, rate: 0.85, send: .Some(0.15), pan: pan_of(dir, cx.player.yaw), ..own(-20.0) })
+            a.fear = 1.0
+            duck(a.g.music_duck, 0.55, 0.15, 0.4)
+        }
+        .PlayerHeal { .. } => a.ui(w, "pu_med", Opts { gap: 0.4, ..flat(-28.0) })
+        .PlayerDeath { .. } => {
+            a.own(w, "player_death", Opts { gap: 1.0, send: .Some(0.4), ..own(-20.0) })
+            a.own(w, "bodyfall", Opts { delay: 0.75, rate: 0.9, ..own(-20.0) })
+            a.ui(w, "st_death", Opts { gap: 2.0, delay: 0.12, vary: 0.0, ..flat(-15.0) })
+            a.music.stop_combat(0.7)
+            a.speakers(w, "pa_end", 5.5, 1.0)
+        }
+        .Step { surface, sprint, foot, .. } => {
+            let wet: f64 = if surface == core.Surface.Water { 1.0 } else { 0.0 }
+            a.own(w, STEP_KEYS[surface.index()], Opts { vary: 0.07, vary_db: 2.0, pan: if foot != 0 { 0.16 } else { -0.16 }, prio: 5.0, max: 4, rate: if sprint { 1.04 } else { 0.98 }, ..own((if sprint { -28.5 } else { -33.0 }) + wet) })
+            if sprint || a.v.r() < 0.35 { a.own(w, "rustle", Opts { vary: 0.15, vary_db: 3.0, max: 2, send: .Some(0.0), ..own(if sprint { -39.0 } else { -44.0 }) }) }
+        }
+        .Land { speed, surface } => {
+            a.own(w, "land", Opts { gap: 0.1, ..own(-34.0 + (speed.to_f64() * 1.5).min(12.0)) })
+            if surface == core.Surface.Water { a.own(w, "bodyfall_water", Opts { rate: 1.2, ..own(-30.0) }) } else { a.own(w, STEP_KEYS[surface.index()], own(-30.0)) }
+            if speed > 7.0 { a.own(w, "gasp", Opts { delay: 0.05, ..own(-32.0) }) }
+        }
+        .WaveStart { wave, special, .. } => {
+            let odd = !special.is_empty()
+            a.wave = wave
+            a.inter = false
+            a.special = odd
+            a.chain = 0
+            a.music.want_set = if wave % 2 == 1 { 1 } else { 2 }
+            a.music.start_combat(mut a.lib)
+            a.sting(w, if odd { "st_special" } else { "st_wave" }, -15.0)
+            if odd || wave == 1 || a.v.r() < 0.55 { a.speakers(w, if odd { "pa_special" } else { "pa_wave" }, if odd { 4.5 } else { 3.2 }, 1.0) }
+        }
+        .WaveClear { .. } => {
+            a.inter = true
+            a.sting(w, "st_clear", -20.0)
+            a.speakers(w, "pa_clear", 5.2, 0.5)
+        }
+        .Intermission { .. } => { a.inter = true }
+        .Score { tier, .. } => { if tier >= 1 { a.ui(w, "score_tick", Opts { gap: 0.035, rate: semi(tier.to_f64() * 2.0), vary: 0.02, ..flat(-36.0) }) } }
+        .Combo { mult, chain, .. } => {
+            let m = mult.to_f64()
+            if m > a.mult { a.combo_up(w, m) }
+            a.mult = m
+            a.chain = chain
+        }
+        .ComboEnd { mult, .. } => {
+            a.chain = 0
+            a.chain_local = 0
+            a.last_kill = -9.0
+            if a.mult > 1.0 || mult > 1.0 { a.combo_break(w) }
+            a.mult = 1.0
+        }
+        .Reward { tier, .. } => {
+            a.ui(w, "reward_$tier", Opts { delay: a.music.to_grid(1.0), vary: 0.0, gap: 0.12, max: 2, ..flat(-25.0 + tier.to_f64() * 1.5) })
+            if tier == 3 { a.sting(w, "st_tier2", -21.0) }
+        }
+        .PowerupSpawn { pos, .. } => a.at(w, "pu_spawn", Opts { ref_m: 3.0, prio: 7.0, vary: 0.01, occlude: false, ..there(pos, -24.0) })
+        .PowerupTake { kind, .. } => {
+            let n = match kind { .Instakill => -2.0, .Double => 3.0, .Maxammo => 0.0, .Nuke => -7.0, .Medkit => 5.0, .Rapid => 2.0 }
+            a.ui(w, "pu_take", Opts { vary: 0.0, rate: semi(n), ..flat(-20.0) })
+            if kind == core.Powerup.Maxammo { a.ui(w, "pu_ammo", Opts { delay: 0.4, ..flat(-23.0) }) }
+            if kind == core.Powerup.Medkit { a.ui(w, "pu_med", Opts { delay: 0.35, ..flat(-24.0) }) }
+            if kind == core.Powerup.Nuke { a.sting(w, "st_special", -17.0) }
+        }
+        .PowerupEnd { .. } => a.ui(w, "pu_end", Opts { vary: 0.0, ..flat(-29.0) })
+        .Announce { tier, .. } => {
+            a.ui(w, "flutter", Opts { gap: 0.3, ..flat(-31.0) })
+            if tier >= 2 { a.sting(w, if tier >= 3 { "st_tier3" } else { "st_tier2" }, -20.0) }
+        }
+        .Slowmo { scale, seconds } => {
+            a.slow = scale.to_f64().max(0.12)
+            a.slow_end = host.Js.au_time() + seconds.to_f64()
+            a.v.set_slow(a.slow.pow(0.75), 0.06)
+            a.own(w, "swing", Opts { rate: 0.35, slow: false, send: .Some(0.5), ..own(-26.0) })
+        }
+        .LightsFlicker { strength, seconds } => a.flicker(w, strength.to_f64(), seconds.to_f64())
+        .Results { .. } => {
+            a.ui(w, "print", flat(-27.0))
+            a.music.play_solo(mut a.lib, "mus_results", -25.0, 2.5)
+        }
+        .Ui { sound, value } => a.interface(w, sound, value.to_f64())
+        .HurtPlayer { .. } => {}
+        .Act(_) => {}
+    }
+}
+fn Audio.interface(mut a: Audio, w: physics.World, s: str, value: f64) needs { host.Js } {
+    if s == "hover" { a.ui(w, "hover", Opts { gap: 0.025, vary: 0.08, ..flat(-38.0) }) }
+    if s == "click" { a.ui(w, "click", flat(-28.0)) }
+    if s == "flap" { a.ui(w, "flap", Opts { gap: 0.016, vary: 0.08, vary_db: 3.0, max: 6, ..flat(-35.0) }) }
+    if s == "punch" { a.ui(w, "punch", Opts { gap: 0.03, ..flat(-24.0) }) }
+    if s == "stamp" { a.ui(w, "stamp", Opts { gap: 0.05, ..flat(-22.0) }) }
+    if s == "comboUp" { a.combo_up(w, if value > 0.0 { value } else { a.mult + 1.0 }) }
+    if s == "comboBreak" { a.combo_break(w) }
+    if s == "waveSlam" {
+        a.ui(w, "wave_slam", Opts { gap: 0.4, ..flat(-19.0) })
+        duck(a.g.music_duck, 0.5, 0.4, 0.5)
+    }
+    if s == "tick" { a.ui(w, "tick", Opts { gap: 0.03, ..flat(-33.0) }) }
+    if s == "print" { a.ui(w, "print", Opts { max: 2, ..flat(-30.0) }) }
+}
+/// where a blow from `dir` is heard, seen from the player's yaw
+fn pan_of(dir: core.V3, yaw: f32) -> f64 {
+    let y = yaw.to_f64()
+    let x = dir.z.to_f64() * y.sin() - dir.x.to_f64() * y.cos()
+    let l = hypot3(dir.x.to_f64(), dir.z.to_f64(), 0.0)
+    (x / (if l > 0.0 { l } else { 1.0 })).min(0.8).max(-0.8)
+}
+fn Audio.shot(mut a: Audio, cx: sim.Ctx, weapon: core.Weapon, mag: u32) needs { host.Js } {
+    let s = GUNS[weapon.index()]
+    let z = a.g.weights
+    let open = z[0].to_f64() + z[4].to_f64() * 0.3 + z[1].to_f64() * 0.22 + z[2].to_f64() * 0.1 + z[3].to_f64() * 0.06
+    a.g.slaps(cx.player.eye, cx.player.yaw, cx.phys)
+    let _ = a.play(cx.phys, "shot_${weapon.name()}", Opts { level: s.lvl, bus: a.g.guns, vary: 0.025, vary_db: 0.7, send: .Some(s.send), prio: 10.0, max: 5 })
+    if open > 0.1 {
+        let _ = a.play(cx.phys, "tail_${weapon.name()}", Opts { level: s.tail + 20.0 * open.log10(), vary: 0.03, vary_db: 1.0, prio: 9.0, max: 3, delay: 0.012 })
+    }
+    duck(a.g.amb_duck, s.duck, s.hold, 0.42)
+    duck(a.g.music_duck, 0.62 + 0.2 * s.duck, s.hold, 0.3)
+    let size = cx.arms.mag_size.to_f64()
+    if size > 0.0 && mag.to_f64() / size < 0.3 {
+        let empty = 1.0 - mag.to_f64() / (size * 0.3)
+        a.own(cx.phys, "low_mag", Opts { rate: semi(7.0 * empty), vary: 0.01, send: .Some(0.0), delay: 0.012, ..own(-34.0 + 5.0 * empty) })
+    }
+}
+fn Audio.reload(mut a: Audio, w: physics.World, weapon: core.Weapon, stage: core.ReloadStage) needs { host.Js } {
+    let shotgun = weapon == core.Weapon.Shotgun
+    let key: str = match stage {
+        .Start => "rl_start"
+        .End => "rl_end"
+        .ShellIn => "rl_shotgun_shellIn"
+        .Pump => "rl_shotgun_pump"
+        .Bolt => if shotgun { "rl_shotgun_pump" } else { "rl_${weapon.name()}_bolt" }
+        .MagOut => if shotgun { "rl_shotgun_shellIn" } else { "rl_${weapon.name()}_magOut" }
+        .MagIn => if shotgun { "rl_shotgun_shellIn" } else { "rl_${weapon.name()}_magIn" }
+    }
+    let level = match stage { .Start | .End => -37.0, .Bolt | .Pump => -25.0, _ => -28.0 }
+    a.own(w, key, Opts { vary: 0.03, pan: 0.08, send: .Some(0.45), ..own(level) })
+}
+fn Audio.explode(mut a: Audio, w: physics.World, pos: core.V3, radius: f64) needs { host.Js } {
+    let d = dist3(pos, a.v.eye)
+    a.at(w, "explosion", Opts { ref_m: 5.0, prio: 10.0, vary: 0.05, send: .Some(1.5), max: 3, ..there(pos, -7.0) })
+    if d > 14.0 { a.at(w, "explosion_far", Opts { ref_m: 8.0, prio: 8.0, ..there(pos, -16.0) }) }
+    for i in 0u32..3 {
+        let x = pos.x + ((a.v.r() - 0.5) * 5.0).to_f32()
+        let z = pos.z + ((a.v.r() - 0.5) * 5.0).to_f32()
+        let delay = 0.35 + i.to_f64() * 0.3 + a.v.r() * 0.3
+        a.at(w, "debris", Opts { ref_m: 2.0, delay, vary: 0.2, prio: 3.0, max: 4, ..there(core.v3(x, pos.y, z), -26.0) })
+    }
+    let k = clamp01(1.25 - d / (radius * 1.6 + 3.0))
+    if k > 0.08 {
+        a.g.blast(k)
+        let _ = a.play(w, "ear_ring", Opts { level: -40.0 + 13.0 * k, bus: a.g.body, slow: false, prio: 9.0, max: 1, vary: 0.02, delay: 0.05 })
+    }
+    duck(a.g.amb_duck, 0.2, 0.4, 0.9)
+    a.fear = a.fear.max(k)
+    a.shake(w)
+}
+fn Audio.kill(mut a: Audio, w: physics.World, id: u32, zone: core.HitZone, pos: core.V3, weapon: core.Source, dismember: Option<core.HitZone>) needs { host.Js } {
+    let head = zone == core.HitZone.Head || dismember == .Some(core.HitZone.Head)
+    let now = host.Js.au_time()
+    if head {
+        a.behead(id, now)
+        a.at(w, "head_pop", Opts { ref_m: 2.6, prio: 9.0, max: 4, gap: 0.015, occlude: false, vary: 0.07, ..there(pos, -12.5) })
+        a.hush(id)
+    }
+    if dismember.is_some() && dismember != .Some(core.HitZone.Head) { a.at(w, "dismember", Opts { ref_m: 2.2, prio: 7.0, max: 3, occlude: false, ..there(pos, -17.0) }) } else {
+        if !head || weapon == core.Source.Gun(core.Weapon.Shotgun) || weapon == core.Source.Grenade { a.at(w, "gore", Opts { ref_m: 2.0, prio: 5.0, max: 4, delay: 0.02, vary: 0.1, occlude: false, ..there(pos, -21.0) }) }
+    }
+    if head || dismember.is_some() {
+        let delay = 0.45 + a.v.r() * 0.25
+        a.at(w, "gib_land", Opts { delay, prio: 2.0, max: 3, ..there(pos, -30.0) })
+    }
+    if weapon == core.Source.Env || weapon == core.Source.Fire { return }
+    let next = if a.chain > 0 || now - a.last_kill < 3.2 { a.chain_local + 1 } else { 1 }
+    if next > a.chain { a.chain = next }
+    a.chain_local = a.chain
+    a.last_kill = now
+    let step = LADDER[std.num.min((a.chain - 1).to_u64(), 12)]
+    a.ui(w, if head { "ding_head" } else { "ding" }, Opts { rate: semi(step), vary: 0.0, vary_db: 0.5, delay: 0.055, max: 4, ..flat(if head { -23.0 } else { -25.5 }) })
+}
+fn Audio.behead(mut a: Audio, id: u32, now: f64) {
+    for i in 0..a.beheaded.len() {
+        if a.beheaded[i].zombie == id {
+            a.beheaded[i].at = now
+            return
+        }
+    }
+    a.beheaded.push(Beheaded { zombie: id, at: now })
+}
+fn Audio.throat(a: Audio, id: u32) -> Option<u64> {
+    for i in 0..a.throats.len() { if a.throats[i].zombie == id { return .Some(i) } }
+    .None
+}
+fn Audio.hush(mut a: Audio, id: u32) needs { host.Js } {
+    if a.throat(id) is .Some(i) {
+        a.v.stop(a.throats[i].voice, 0.04)
+        a.forget(i)
+    }
+}
+
+/// throats by kind; a zombie keeps the one its id gives it
+priv const WALKERS: [str; 10] = ["m1", "m2", "m3", "m4", "m5", "m6", "m7", "f1", "f2", "f3"]
+priv const RUNNERS: [str; 6] = ["m3", "m6", "m1", "f1", "f2", "m4"]
+priv const CRAWLERS: [str; 4] = ["m5", "m7", "f3", "m2"]
+priv const BURNERS: [str; 4] = ["m4", "f2", "m6", "m1"]
+fn throat_of(kind: core.ZombieKind, id: u32) -> str {
+    // id * 2654435761 as a signed 32-bit number, without its sign
+    let h = (id.to_u64() * 2654435761) % 4294967296
+    if h >= 2147483648 { h = 4294967296 - h }
+    match kind {
+        .Walker => WALKERS[h % 10].clone(), .Runner => RUNNERS[h % 6].clone(), .Brute => "brute", .Crawler => CRAWLERS[h % 4].clone(), .Screamer => "screamer", .Burning => BURNERS[h % 4].clone()
+    }
+}
+fn Audio.voice(mut a: Audio, w: physics.World, id: u32, kind: core.ZombieKind, voice: core.Voice, pos: core.V3) needs { host.Js } {
+    let now = host.Js.au_time()
+    // no throat left to scream with
+    for b in a.beheaded { if b.zombie == id && now - b.at < 2.0 { return } }
+    let prio: f64 = match voice { .Idle => 2.0, .Aggro => 5.0, .Attack => 7.0, .Hurt => 4.0, .Death => 6.0, .Scream => 8.0 }
+    let had = a.throat(id)
+    if had is .Some(i) && a.v.at(a.throats[i].voice) is .Some(q) {
+        let t = a.throats[i]
+        if t.prio > prio || (t.prio == prio && now - a.v.list[q].start < 0.35) { return }
+        a.v.stop(t.voice, 0.06)
+    }
+    if voice == core.Voice.Idle || voice == core.Voice.Hurt {
+        let n: u64 = 0
+        for t in a.throats { if a.v.at(t.voice).is_some() { n += 1 } }
+        if n > 12 { return }
+    }
+    let name = match voice { .Idle => "idle", .Aggro => "aggro", .Attack => "attack", .Hurt => "hurt", .Death => "death", .Scream => "scream" }
+    let level = match voice { .Idle => -27.0, .Aggro => -19.0, .Attack => -17.0, .Hurt => -20.0, .Death => -18.0, .Scream => -15.0 }
+    let louder = match kind { .Brute => 4.0, .Crawler => -3.0, _ => 0.0 }
+    let mouth: f32 = if kind == core.ZombieKind.Crawler { 0.4 } else { if pos.y < a.v.eye.y - 1.0 { 1.5 } else { 0.0 } }
+    let size = ((id.to_u64() * 7919) % 13).to_f64() / 13.0 - 0.5
+    let v = a.play(w, "z_${throat_of(kind, id)}_$name", Opts { pos: .Some(core.v3(pos.x, pos.y + mouth, pos.z)), level: level + louder, ref_m: if voice == core.Voice.Scream { 3.0 } else { 1.6 }, prio, rate: (1.0 + size * 0.1) * (if kind == core.ZombieKind.Burning { 1.06 } else { 1.0 }), vary: 0.035, vary_db: 1.5 })
+    if v == 0 { return }
+    if had is .Some(i) { a.throats[i] = Throat { zombie: id, voice: v, prio } } else { a.throats.push(Throat { zombie: id, voice: v, prio }) }
+}
+fn Audio.combo_up(mut a: Audio, w: physics.World, m: f64) needs { host.Js } {
+    if a.debounce("comboUp$m", 0.25) { return }
+    let step: f64 = if m == m.floor() && m >= 0.0 { COMBO_STEPS[m.min(8.0).to_u64()] } else { 17.0 }
+    a.ui(w, "combo_up", Opts { rate: semi(step), vary: 0.0, delay: 0.09, ..flat(-26.0 + (m * 0.5).min(4.0)) })
+    if m == 4.0 || m == 6.0 || m >= 8.0 { a.sting(w, if m >= 8.0 { "st_tier3" } else { if m == 6.0 { "st_tier2" } else { "st_tier1" } }, -21.0) }
+}
+fn Audio.combo_break(mut a: Audio, w: physics.World) needs { host.Js } {
+    if a.debounce("comboBreak", 0.4) { return }
+    a.ui(w, "combo_break", Opts { vary: 0.0, ..flat(-28.0) })
+}
+/// stingers land on the eighth-note grid of whatever is playing
+fn Audio.sting(mut a: Audio, w: physics.World, key: str, level: f64) needs { host.Js } {
+    if a.debounce(key, 0.8) { return }
+    let delay = a.music.to_grid(if key.starts_with("st_tier") { 1.0 } else { 3.0 })
+    let _ = a.play(w, key, Opts { level, bus: a.g.music, slow: false, vary: 0.0, vary_db: 0.0, prio: 9.0, delay })
+    duck(a.g.amb_duck, 0.7, 0.8, 0.8)
+}
+/// platform loudspeakers: chime, then a voice that has been talking to nobody for years
+fn Audio.speakers(mut a: Audio, w: physics.World, key: str, delay: f64, chance: f64) needs { host.Js } {
+    if a.v.r() > chance || a.debounce("pa", 9.0) { return }
+    let e = a.v.eye
+    let z = core.clamp(((e.z - 6.0) / 12.0 + 0.5).floor() * 12.0 + 6.0, -34.0, 34.0)
+    let pos = core.v3(if e.x < 0.0 { -6.3 } else { 6.3 }, 3.4, z)
+    let o = Opts { ref_m: 4.0, prio: 8.0, vary: 0.012, send: .Some(1.4), occlude: false, max: 1, ..there(pos, -31.0) }
+    a.at(w, "chime", Opts { delay, ..o })
+    a.at(w, key, Opts { delay: delay + 1.45, level: -27.0, ..o })
+    a.at(w, "glitch", Opts { delay: delay + 1.2, level: -34.0, ..o })
+}

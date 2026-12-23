@@ -1,0 +1,127 @@
+/// The run: phases, player, waves, scoring, pickups, leaderboard, input, bot, debug commands. Port of src/game/*.ts.
+namespace game
+
+@derive(Copy, Eq, Show)
+pub enum MarkerKind { Gun(core.Weapon), Power(core.Powerup), Ammo, Medkit, Grenades }
+/// things worth pointing at on the HUD: dropped weapons and power-ups, 1.1 m above the ground.
+///
+/// `left`: seconds until a power-up disappears, 0 = it stays.
+pub struct Marker { pub kind: MarkerKind, pub pos: core.V3, pub label: str, pub left: f32 }
+
+/// one row of the leaderboard
+pub struct BoardEntry {
+    pub name: str
+    /// ISO time, "" for house rows
+    pub date: str
+    pub stats: core.RunStats
+    /// a score to chase that nobody made ("MAISON" rows): grey on the board, never the player's best
+    pub house: bool = false
+    /// made today, in the player's time zone
+    pub today: bool = false
+}
+/// The leaderboard last asked for with `Action.Board { scope }` ("all" or "day"), best first.
+/// `state`: host.PENDING while it is being fetched, then host.READY (an unreachable server falls back to local rows: never FAILED).
+/// The old `entries` stay readable while a new fetch runs. `serial` goes up with every new content.
+pub struct Board { pub scope: str = "", pub state: u32 = 0, pub entries: Vec<BoardEntry> = [], pub rank: u32 = 0, pub serial: u32 = 0 }
+
+@derive(Copy, Eq, Show)
+pub enum Sending { Idle, Busy, Done }
+/// What became of `Action.SubmitScore { name }`. When `state` is Done, `board` holds the full board with the run in it and
+/// `rank` its place. One submission per run; `name` is the name as saved.
+pub struct Submit { pub state: Sending = Sending.Idle, pub name: str = "", pub score: u32 = 0, pub rank: u32 = 0 }
+
+/// call every frame until it is not Working
+pub fn Game.load(mut g: Game, mut cx: sim.Ctx) -> engine.Progress needs { host.Js } {
+    if g.ready { return engine.Progress.Finished }
+    if !g.items.asked {
+        g.items.asked = true
+        g.boards.refetch = true
+    }
+    g.boards_poll()
+    let p = g.items.load(mut cx)
+    if p is .Working { .. } { return p }
+    if !g.boards.open.is_empty() { return engine.Progress.Working { done: 0.95 } }
+    let settings = cx.settings
+    apply_settings(mut cx, settings)
+    let at = cx.level.player_pos
+    let yaw = cx.level.player_yaw
+    g.body.reset(mut cx, at, yaw)
+    cx.nav.set_target(cx.player.pos)
+    g.ready = true
+    engine.Progress.Finished
+}
+pub fn Game.new() -> Game { Game { director: Director.new() } }
+/// registers listeners; tags 0x1000..0x1fff belong to `game`
+pub fn Game.listen(mut g: Game) needs { host.Js } { Pad.listen() }
+pub fn Game.on_dom(mut g: Game, mut cx: sim.Ctx, tag: u32, x: f32, y: f32, cx_px: f32, cy_px: f32, mods: u32) needs { host.Js } {
+    // Esc and alt-tab take the pointer lock away: that is how a run is paused
+    if g.pad.on_dom(tag, x, y, mods) { g.pause(mut cx) }
+    g.serve(mut cx)
+}
+/// first call of a frame: input, clock, player, director, pickups, scoring. Sets cx.time.
+pub fn Game.update(mut g: Game, mut cx: sim.Ctx, mut w: weapons.Weapons, mut z: zombies.Zombies, real_dt: f32) needs { host.Js } {
+    if !g.manual { g.perf.tick(host.Js.now(), real_dt) }
+    cx.input = g.pad.poll(!g.manual)
+    g.advance(mut cx, mut w, mut z, real_dt)
+    g.serve(mut cx)
+    g.boards_poll()
+}
+/// `update` without the browser: bot, scripted keys, then the frame itself. cx.input holds the devices' part.
+pub fn Game.advance(mut g: Game, mut cx: sim.Ctx, mut w: weapons.Weapons, mut z: zombies.Zombies, real_dt: f32) {
+    if std.mem.take(mut g.bot) is .Some(b) {
+        b.tick(mut cx, g.items, z)
+        g.bot = .Some(move b)
+    }
+    g.press(mut cx.input)
+    g.tick(mut cx, mut w, mut z, real_dt)
+}
+pub fn Game.on_event(mut g: Game, mut cx: sim.Ctx, mut w: weapons.Weapons, mut z: zombies.Zombies, e: core.Event) needs { host.Js } {
+    g.hear(mut cx, mut w, mut z, e)
+    g.serve(mut cx)
+}
+/// `on_event` without the browser
+pub fn Game.hear(mut g: Game, mut cx: sim.Ctx, mut w: weapons.Weapons, mut z: zombies.Zombies, e: core.Event) {
+    if g.eaten > 0 { g.eaten -= 1 } else { g.handle(mut cx, mut w, mut z, e) }
+}
+pub fn Game.to_menu(mut g: Game, mut cx: sim.Ctx, mut z: zombies.Zombies) needs { host.Js } {
+    g.menu(mut cx, mut z)
+    g.serve(mut cx)
+}
+/// `window.__game` (src/game/debug.ts): `[name, ...arguments]` in, JSON text out ("" = nothing)
+pub fn Game.command(mut g: Game, mut cx: sim.Ctx, mut w: weapons.Weapons, mut z: zombies.Zombies, name: str, args: std.json.Value) -> str needs { host.Js } {
+    let out = g.run(mut cx, mut w, mut z, name, args)
+    g.drain(mut cx, mut w, mut z)
+    g.serve(mut cx)
+    out
+}
+
+fn apply_settings(mut cx: sim.Ctx, s: core.Settings) needs { host.Js } {
+    cx.settings = s
+    if cx.engine.quality != s.quality { cx.engine.set_quality(s.quality) }
+    if cx.engine.render_scale != s.render_scale {
+        cx.engine.render_scale = s.render_scale
+        cx.engine.resize()
+    }
+    cx.engine.post.bodycam = s.bodycam
+    cx.engine.post.hdr_output = s.hdr
+}
+/// does what the game has asked of the browser since the last call. The pointer lock needs the user gesture that is being
+/// handled right now, so this follows every event and command at once.
+fn Game.serve(mut g: Game, mut cx: sim.Ctx) needs { host.Js } {
+    if g.wish.unlock {
+        g.wish.unlock = false
+        g.pad.exit()
+    }
+    if g.wish.lock {
+        g.wish.lock = false
+        g.pad.request()
+    }
+    if std.mem.take(mut g.wish.settings) is .Some(s) { apply_settings(mut cx, s) }
+    if std.mem.take(mut g.wish.board) is .Some(scope) {
+        let day = scope == "day"
+        g.board.scope = scope
+        g.board.state = host.PENDING
+        g.boards.fetch(day, Use.Show)
+    }
+    if std.mem.take(mut g.wish.send) is .Some(name) { g.send(cx.stats, name) }
+}

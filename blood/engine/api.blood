@@ -1,0 +1,207 @@
+/// The renderer's public surface. Port of src/engine/index.ts. Adding or removing things costs no GPU call: the GPU side
+/// catches up inside `render`, so only loading, sizing and rendering need `host.Js`.
+namespace engine
+
+@derive(Copy, Eq, Show)
+pub enum Layer { World, Viewmodel }
+
+/// One placed model. Write the fields directly: `e.instances[id].visible = false`.
+pub struct Instance {
+    pub used: bool = true
+    pub model: u32 = 0
+    /// world transform; the engine remembers last frame's for motion vectors
+    pub transform: [f32; 16] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+    /// set after changing `transform` or `pose` (the TypeScript game's touch())
+    pub moved: bool = true
+    /// model-space matrix of every node, nodes * 16; empty = rest pose
+    pub pose: Vec<f32> = []
+    pub visible: bool = true
+    pub cast_shadow: bool = true
+    pub layer: Layer = Layer.World
+    /// multiplies base colour; the 4th adds roughness
+    pub tint: [f32; 4] = [1.0, 1.0, 1.0, 0.0]
+    pub emissive_boost: f32 = 1.0
+    /// bind-pose spheres xyz + radius, at most 12; the shader paints a crater
+    pub wounds: Vec<f32> = []
+    pub bloodiness: f32 = 0.0
+    pub dissolve: f32 = 0.0
+}
+/// `name` and `realtime` are set for the lamps of the level: false = baked, it only feeds the light map's group. `gid` is the renderer's.
+pub struct Lamp { pub used: bool = true, pub desc: core.Light, pub enabled: bool = true, pub gain: f32 = 1.0, pub name: str = "", pub realtime: bool = true, pub gid: i32 = -1 }
+pub struct Emitter { pub used: bool = true, pub kind: core.EmitterKind, pub pos: core.V3, pub dir: core.V3, pub gain: f32 = 1.0, pub opts: core.FxOpts = core.FxOpts {} }
+pub struct Burst { pub kind: core.Fx, pub pos: core.V3, pub opts: core.FxOpts }
+
+@derive(Copy)
+pub struct Stats {
+    pub fps: f32 = 0.0
+    pub cpu_ms: f32 = 0.0
+    pub gpu_ms: f32 = 0.0
+    pub draws: u32 = 0
+    pub tris: u32 = 0
+    pub instances: u32 = 0
+    pub lights: u32 = 0
+    pub culled: u32 = 0
+    pub render_w: u32 = 0
+    pub render_h: u32 = 0
+    pub out_w: u32 = 0
+    pub out_h: u32 = 0
+    pub vram_mb: f32 = 0.0
+    /// triangles spent in shadow maps, included in `tris`
+    pub shadow_tris: u32 = 0
+}
+/// a loaded file; `state` is host.PENDING, READY or FAILED
+pub struct ModelSlot { pub url: str, pub state: u32, pub data: model.Model }
+@derive(Copy)
+pub struct OnScreen { pub x: f32, pub y: f32, pub visible: bool }
+/// how far a loading step has got
+@derive(Copy, Eq)
+pub enum Progress { Working { done: f32 }, Finished, Failed }
+
+pub struct Engine {
+    pub instances: Vec<Instance> = []
+    pub lamps: Vec<Lamp> = []
+    pub emitters: Vec<Emitter> = []
+    pub bursts: Vec<Burst> = []
+    pub new_decals: Vec<core.Decal> = []
+    pub models: Vec<ModelSlot> = []
+    pub camera: gfx.Camera = gfx.Camera {}
+    pub post: gfx.Post = gfx.Post {}
+    pub stats: Stats = Stats {}
+    pub quality: core.Quality = core.Quality.High
+    pub render_scale: f32 = 1.0
+    pub gpu: gfx.Gpu = gfx.Gpu {}
+    /// why the last step answered Failed
+    pub error: str = ""
+    // look of the place; the level sets most of it
+    pub fog: core.Fog = core.Fog { density: 0.02, color: core.V3 { x: 0.5, y: 0.55, z: 0.6 }, height_falloff: 0.2, base_y: 0.0 }
+    pub rain_pos: core.V3 = core.V3 {}
+    pub rain_radius: f32 = 5.0
+    pub rain_intensity: f32 = 0.0
+    pub wetness: f32 = 0.35
+    pub sky: core.V3 = core.V3 {}
+    pub gi_scale: f32 = 1.7
+    pub bounce_gain: f32 = 1.0
+    /// extra texture LOD bias on top of log2(render scale)
+    pub mip_bias: f32 = -0.35
+    /// 0 = the picture; else one of the views of lighting.wgsl
+    pub debug_view: u32 = 0
+    /// profiling: passes to leave out ("ssr", "ao", "shadow", …)
+    pub skip: Vec<str> = []
+    jobs: Vec<ModelJob> = []
+    r: Renderer
+}
+
+pub fn Engine.new(quality: core.Quality, render_scale: f32) -> Engine { Engine { quality, render_scale, r: Renderer { fx: fx.Fx.new() } } }
+
+/// Starts from `Instance { model, .. }`; answers its index in `instances`. Indices of removed ones are used again.
+pub fn Engine.add_instance(mut e: Engine, move i: Instance) -> u32 {
+    if e.r.free_inst.try_pop() is .Some(k) {
+        e.instances[k.to_u64()] = move i
+        return k
+    }
+    e.instances.push(move i)
+    (e.instances.len() - 1).to_u32()
+}
+pub fn Engine.remove_instance(mut e: Engine, id: u32) {
+    let i = id.to_u64()
+    if !e.instances[i].used { return }
+    e.instances[i].used = false
+    e.r.sc.remove(i, e.instances[i].model)
+    e.r.free_inst.push(id)
+}
+/// answers its index in `lamps`
+pub fn Engine.add_light(mut e: Engine, d: core.Light) -> u32 {
+    for i in 0..e.lamps.len() {
+        if !e.lamps[i].used && e.lamps[i].gid < 0 {
+            e.lamps[i] = Lamp { desc: d }
+            return i.to_u32()
+        }
+    }
+    e.lamps.push(Lamp { desc: d })
+    (e.lamps.len() - 1).to_u32()
+}
+/// the lamp of level.json with this name, once the level has loaded
+pub fn Engine.light_by_name(e: Engine, name: str) -> Option<u32> {
+    for i in 0..e.lamps.len() {
+        if e.lamps[i].used && e.lamps[i].name == name { return .Some(i.to_u32()) }
+    }
+    .None
+}
+pub fn Engine.remove_light(mut e: Engine, id: u32) { e.lamps[id.to_u64()].used = false }
+pub fn Engine.spawn_decal(mut e: Engine, move d: core.Decal) { e.new_decals.push(move d) }
+pub fn Engine.clear_dynamic_decals(mut e: Engine) {
+    e.new_decals.clear()
+    e.r.decals.clear_dynamic()
+}
+/// one-shot effect
+pub fn Engine.emit(mut e: Engine, kind: core.Fx, pos: core.V3, opts: core.FxOpts) { e.bursts.push(Burst { kind, pos, opts }) }
+/// lasting effect; answers its index in `emitters`
+pub fn Engine.add_emitter(mut e: Engine, kind: core.EmitterKind, pos: core.V3, opts: core.FxOpts) -> u32 {
+    let m = Emitter { kind, pos, dir: opts.dir ?? core.UP, opts }
+    for i in 0..e.emitters.len() {
+        if !e.emitters[i].used && i < e.r.em_ids.len() && e.r.em_ids[i] < 0 {
+            e.emitters[i] = move m
+            return i.to_u32()
+        }
+    }
+    e.emitters.push(move m)
+    (e.emitters.len() - 1).to_u32()
+}
+pub fn Engine.remove_emitter(mut e: Engine, id: u32) { e.emitters[id.to_u64()].used = false }
+/// may be called at any time; textures already loaded keep their size, as in the TypeScript game
+pub fn Engine.set_quality(mut e: Engine, q: core.Quality) needs { host.Js } {
+    let a = preset(e.r.preset)
+    let b = preset(q)
+    e.quality = q
+    // `start` takes the preset it finds at its end
+    if !e.r.started { return }
+    if a.layer != b.layer || a.hero != b.hero {
+        e.make_lights()
+        e.build_scene()
+    }
+    e.r.preset = q
+    e.r.rt.out_w = 0
+    e.set_size()
+}
+/// after `render_scale` changed
+pub fn Engine.resize(mut e: Engine) needs { host.Js } { if e.r.up { e.set_size() } }
+/// CSS px, lens distortion included
+pub fn Engine.world_to_screen(e: Engine, p: core.V3) -> OnScreen {
+    let m = e.camera.view_proj
+    let x = m[0] * p.x + m[4] * p.y + m[8] * p.z + m[12]
+    let y = m[1] * p.x + m[5] * p.y + m[9] * p.z + m[13]
+    let w = m[3] * p.x + m[7] * p.y + m[11] * p.z + m[15]
+    if w <= 0.01 { return OnScreen { x: 0.0, y: 0.0, visible: false } }
+    let (dx, dy) = e.r.fx.distort(x / w, y / w)
+    OnScreen { x: (dx * 0.5 + 0.5) * e.r.rt.css_w, y: (0.5 - dy * 0.5) * e.r.rt.css_h, visible: dx.abs() <= 1.0 && dy.abs() <= 1.0 }
+}
+/// {"total": ms, "pass": ms, ...}, smoothed
+pub fn Engine.pass_json(e: Engine) -> str {
+    let out = "{\"total\":${core.jf(e.gpu.timer.total)}"
+    for k in e.gpu.timer.passes.keys_view() {
+        let v = e.gpu.timer.passes.lookup(k) ?? 0.0
+        out.push(",\"$k\":${core.jf(v)}")
+    }
+    out.push(",\"dyn\":${core.jquote(e.r.dyn.report())}")
+    out.push(",\"tris\":${core.jf(e.stats.tris.to_f32())},\"shadowTris\":${e.stats.shadow_tris}}")
+    out
+}
+/// GPU milliseconds of a pass, smoothed; 0 = did not run
+pub fn Engine.pass_ms(e: Engine, name: str) -> f32 { e.gpu.timer.passes.lookup_str(name) ?? 0.0 }
+/// tests: no dynamic resolution, always `f` of the preset's size
+pub fn Engine.pin_resolution(mut e: Engine, on: bool, f: f64) {
+    e.r.dyn.enabled = !on
+    e.r.dyn.fixed = f
+    e.gpu.timer.every = if on { 1 } else { 9 }
+}
+/// frames a second to aim at whatever the display does, 0 = watch the display
+pub fn Engine.aim(mut e: Engine, hz: i32) { e.r.dyn.force = hz }
+pub fn Engine.is_fast(e: Engine) -> bool { e.r.dyn.fast }
+pub fn Engine.tune(mut e: Engine, i: u64, v: f32) {
+    if i < 3 { e.r.tune[i] = v }
+    if i == 3 { e.gpu.timer.every = v.to_u32() }
+}
+/// tests: the next frame starts without history
+pub fn Engine.cut(mut e: Engine) { e.r.cut = true }
+/// where loading stands, for a log line
+pub fn Engine.load_report(e: Engine) -> str { "step ${e.r.load.step.to_index()} files left ${e.r.load.left} textures ${e.r.tc.done}/${e.r.tc.pending} materials ${e.r.sc.mats.waiting.len()} lods ${e.r.sc.lod_waits.len()} jobs ${e.jobs.len()}" }

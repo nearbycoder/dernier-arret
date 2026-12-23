@@ -1,0 +1,179 @@
+/// Exports for parity/game/run.mjs: the whole run against headless zombies and guns, stepped frame by frame as `app` does it.
+namespace parity_game
+
+struct Rig {
+    cx: sim.Ctx
+    z: zombies.Zombies
+    w: weapons.Weapons
+    g: game.Game
+    /// one line per event worth comparing
+    log: str = ""
+    frame: u32 = 0
+}
+
+@export("pg_new")
+pub fn pg_new(seed: u32, level: [u8], solid: [u8], nav: [u8], nav_bin: [u8]) -> u64 needs { host.Js } {
+    let cx = sim.Ctx.new(core.Settings {}, seed)
+    cx.level = core.parse_level(level)
+    cx.phys = physics.build(physics.soup_from_glb(solid, "/assets/level/collision.glb"))
+    cx.nav = physics.nav_from_files(nav, nav_bin)
+    for l in cx.level.lights { cx.engine.lamps.push(engine.Lamp { desc: l.light, name: l.name.clone() }) }
+    // as the stand-ins of the TypeScript tests do
+    cx.nav.min_age = 40
+    std.hot.box_new<Rig>(Rig { cx, z: zombies.Zombies.new(), w: weapons.Weapons.new(), g: game.Game.new() })
+}
+/// 1 when ready
+@export("pg_load")
+pub fn pg_load(h: u64) -> u32 needs { host.Js } {
+    let .Some(r) = std.hot.try_box_take<Rig>(h) else { return 0 }
+    defer { std.hot.box_put<Rig>(h, move r) }
+    let p = r.g.load(mut r.cx)
+    if p is .Working { .. } { return 0 }
+    r.g.to_menu(mut r.cx, mut r.z)
+    r.dispatch()
+    1
+}
+/// as JavaScript writes it, to two decimals
+fn f2(x: f32) -> str {
+    let v = (x.to_f64() * 100.0).round() / 100.0
+    if v == v.round() { "${v.to_i64()}" } else { "$v" }
+}
+fn Rig.note(mut r: Rig, e: core.Event) {
+    let t: str = match e {
+        .Phase { phase, .. } => "phase ${phase.name()}"
+        .WaveStart { wave, count, title, special } => "waveStart $wave $count $title $special"
+        .WaveClear { wave, bonus, accuracy } => "waveClear $wave $bonus ${f2(accuracy)}"
+        .Intermission { seconds, next_wave } => "intermission $seconds $next_wave"
+        .Score { delta, label, tier, .. } => "score $delta $label $tier"
+        .Reward { id, points, tier, .. } => "reward $id $points $tier"
+        .ComboEnd { mult, chain } => "comboEnd ${f2(mult)} $chain"
+        .ZombieKill { id, kind, .. } => "kill $id ${kind.name()}"
+        .PowerupSpawn { kind, .. } => "powerupSpawn ${kind.name()}"
+        .PowerupTake { kind, duration, .. } => "powerupTake ${kind.name()} ${f2(duration)}"
+        .PowerupEnd { kind } => "powerupEnd ${kind.name()}"
+        .Announce { text, sub, tier } => "announce $text $sub $tier"
+        .Slowmo { scale, seconds } => "slowmo ${f2(scale)} ${f2(seconds)}"
+        .LightsFlicker { strength, seconds } => "flicker ${f2(strength)} ${f2(seconds)}"
+        .PlayerHit { damage, hp, from, .. } => "hit ${f2(damage.round())} ${f2(hp.round())} $from"
+        .PlayerDeath { .. } => "death"
+        .Explosion { radius, .. } => "explosion ${f2(radius)}"
+        .Results { stats, rank } => "results ${stats.score} ${stats.wave} ${stats.kills} $rank"
+        .Step { surface, sprint, foot, .. } => "step ${surface.name()} $sprint $foot"
+        .Land { surface, .. } => "land ${surface.name()}"
+        _ => ""
+    }
+    if !t.is_empty() { r.log.push("${r.frame} $t\n") }
+}
+fn Rig.dispatch(mut r: Rig) needs { host.Js } {
+    while !r.cx.events.queue.is_empty() {
+        let batch = std.mem.take(mut r.cx.events.queue)
+        for e in batch {
+            r.note(e)
+            r.g.on_event(mut r.cx, mut r.w, mut r.z, e)
+        }
+    }
+}
+/// n frames of dt seconds; stops at the results
+@export("pg_step")
+pub fn pg_step(h: u64, n: u32, dt: f32) -> u32 needs { host.Js } {
+    let .Some(r) = std.hot.try_box_take<Rig>(h) else { return 0 }
+    defer { std.hot.box_put<Rig>(h, move r) }
+    r.g.manual = true
+    let done: u32 = 0
+    while done < n {
+        r.frame += 1
+        done += 1
+        r.g.update(mut r.cx, mut r.w, mut r.z, dt)
+        r.dispatch()
+        let d = r.cx.time.dt
+        if r.cx.phase == core.Phase.Playing || r.cx.phase == core.Phase.Dying {
+            r.z.update(mut r.cx, d)
+            r.dispatch()
+        }
+        if r.cx.phase == core.Phase.Playing {
+            r.w.update(mut r.cx, mut r.z, d)
+            r.dispatch()
+        }
+        if r.cx.phase == core.Phase.Results { return done }
+    }
+    done
+}
+/// `[name, ...arguments]` for Game.command; `hurt damage from` is a blow, `emit` a shot fired by nobody
+@export("pg_command")
+pub fn pg_command(h: u64, json: [u8]) -> u32 needs { host.Js } {
+    let .Some(r) = std.hot.try_box_take<Rig>(h) else { return 0 }
+    defer { std.hot.box_put<Rig>(h, move r) }
+    let v = core.json_parse(json)
+    let name = if v.at_view(0) is .Some(n) { n.as_str() ?? "" } else { "" }
+    let out = ""
+    match name {
+        "hurt" => r.cx.push(core.Event.HurtPlayer { damage: core.jat(v, 1, 0.0), dir: core.v3(0.0, 0.0, 1.0), from: core.jat(v, 2, -1.0).to_i32() })
+        "fire" => r.cx.push(core.Event.Shot { weapon: core.Weapon.Pistol, pos: core.v3(core.jat(v, 1, 0.0), core.jat(v, 2, 0.0), core.jat(v, 3, 0.0)), dir: core.v3(core.jat(v, 4, 0.0), core.jat(v, 5, 0.0), core.jat(v, 6, 0.0)), mag: 5, reserve: 5, ads: false })
+        "strike" => {
+            let zone = if core.jat(v, 2, 0.0) > 0.0 { core.HitZone.Head } else { core.HitZone.Torso }
+            let from = if core.jat(v, 3, 0.0) > 0.0 { core.Source.Melee } else { core.Source.Gun(core.Weapon.Pistol) }
+            let _ = r.z.damage(mut r.cx, core.Damage { hit: core.ZombieHit { zombie: core.jat(v, 1, 0.0).to_u32(), zone, pos: core.ZERO, normal: core.UP, dist: 5.0, node: 0 }, damage: 10000.0, dir: core.v3(0.0, 0.0, -1.0), impulse: 1.0, weapon: from, distance: core.jat(v, 4, 5.0) })
+        }
+        "lamps" => {
+            for l in r.cx.engine.lamps { if !l.name.is_empty() { out.push("${l.name} ${f2(l.gain)}\n") } }
+        }
+        "handles" => {
+            let n: u32 = 0
+            for x in r.cx.engine.instances { if x.used { n += 1 } }
+            for x in r.cx.engine.lamps { if x.used { n += 1000 } }
+            for x in r.cx.engine.emitters { if x.used { n += 1000000 } }
+            out = "$n"
+        }
+        "seed" => { out = "${r.cx.rng.seed}" }
+        "queue" => {
+            for k in r.g.director.queue { out.push("${k.name()} ") }
+        }
+        "director" => { out = "${r.g.director.stress} ${r.g.director.threat} ${r.g.director.living} ${r.cx.rng.seed}" }
+        "horde" => {
+            for x in r.cx.horde { out.push("${x.id}${x.kind.name()},") }
+        }
+        "markers" => {
+            for m in r.g.markers { out.push("${m.label} ${f2(m.pos.x)} ${f2(m.pos.y)} ${f2(m.pos.z)} ${f2(m.left)}\n") }
+        }
+        "board" => {
+            for e in r.g.board.entries { out.push("${e.name} ${e.stats.score}\n") }
+            out.push("${r.g.board.rank} ${r.g.submit.state} ${r.g.submit.name} ${r.g.submit.rank}")
+        }
+        "submit" => r.cx.push(core.Event.Act(core.Action.SubmitScore { name: if v.at_view(1) is .Some(n) { n.as_str() ?? "" } else { "" } }))
+        "log" => { out = std.mem.take(mut r.log) }
+        _ => { out = r.g.command(mut r.cx, mut r.w, mut r.z, name, v) }
+    }
+    r.dispatch()
+    host.Js.blob_new(out)
+}
+/// position, look, health, scale …: what a frame-by-frame comparison looks at
+@export("pg_probe")
+pub fn pg_probe(h: u64, mut out: [f64]) {
+    let .Some(r) = std.hot.try_box_take<Rig>(h) else { return }
+    let p = r.cx.player
+    let e = r.cx.engine.post
+    let v: [f64; 20] = [
+        p.pos.x.to_f64(), p.pos.y.to_f64(), p.pos.z.to_f64(), p.vel.x.to_f64(), p.vel.z.to_f64(), p.yaw.to_f64(), p.pitch.to_f64(), p.eye.y.to_f64(), p.hp.to_f64(), p.moving.to_f64()
+        r.cx.time.scale.to_f64(), e.damage.to_f64(), e.glitch.to_f64(), e.slowmo.to_f64(), e.focus_blur.to_f64(), r.cx.engine.camera.pos.x.to_f64(), r.cx.engine.camera.pos.z.to_f64(), r.cx.stats.score.to_f64(), r.g.scoring.heat, r.cx.horde.len().to_f64()
+    ]
+    for i in 0..out.len() { out[i] = v[i] }
+    std.hot.box_put<Rig>(h, move r)
+}
+/// the wave table: 16 numbers per wave from `n` on
+@export("pg_waves")
+pub fn pg_waves(n: u32, mut out: [f64]) {
+    for i in 0..out.len() / 16 {
+        let s = game.wave_spec(n + i.to_u32())
+        let kinds: [f64; 6] = [0.0; 6]
+        for m in s.mix { for k in 0u64..6 { if core.ZOMBIE_KINDS[k] == m.kind { kinds[k] = m.weight.to_f64() } } }
+        let must: f64 = 0.0
+        for m in s.must { for k in 0u64..6 { if core.ZOMBIE_KINDS[k] == m { must = must * 6.0 + k.to_f64() + 1.0 } } }
+        let v: [f64; 16] = [
+            s.count.to_f64(), s.max_alive.to_f64(), s.speed.to_f64(), s.hp.to_f64(), s.damage.to_f64(), s.interval.to_f64(), s.pack_min.to_f64(), s.pack_max.to_f64()
+            kinds[0], kinds[1], kinds[2], kinds[3], kinds[4], kinds[5], must, s.title.len().to_f64()
+        ]
+        for k in 0u64..16 { out[i * 16 + k] = v[k] }
+    }
+}
+@export("pg_free")
+pub fn pg_free(h: u64) { let _ = std.hot.try_box_drop<Rig>(h) }

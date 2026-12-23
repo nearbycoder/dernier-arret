@@ -1,0 +1,137 @@
+/// Vertex packing and cutting of long meshes. Pure numbers. Port of packVertices and chunks in src/engine/scene.ts.
+namespace engine
+
+/// bytes per vertex besides the position: normal and tangent as octahedral snorm16 pairs, uv f32x2, uv1 unorm16x2, masks unorm8x3 + bitangent sign
+const ATTR: u32 = 24
+/// the same in words
+const AW: u64 = 6
+/// edge of a culling cell, metres
+const CELL: f32 = 4.0
+
+/// snorm16, as the low 16 bits
+@inline fn sn(x: f32) -> u32 { ((core.clamp(x, -1.0, 1.0) * 32767.0 + 0.5).floor().to_i32() + 65536).to_u32() & 0xffff }
+/// unit vector → two snorm16 in one word
+fn oct(n: core.V3) -> u32 {
+    let l0 = n.x.abs() + n.y.abs() + n.z.abs()
+    let l: f32 = if l0 > 0.0 { l0 } else { 1.0 }
+    let a = n.x / l
+    let b = n.y / l
+    if n.z < 0.0 {
+        let c = (1.0 - b.abs()) * (if a >= 0.0 { 1.0 } else { -1.0 })
+        b = (1.0 - a.abs()) * (if b >= 0.0 { 1.0 } else { -1.0 })
+        a = c
+    }
+    sn(a) | (sn(b) << 16)
+}
+@inline fn un16(x: f32) -> u32 { (core.clamp01(x) * 65535.0 + 0.5).to_u32() }
+@inline fn un8(x: f32) -> u32 { (core.clamp01(x) * 255.0).to_u32() }
+
+/// Writes one primitive at vertex `v`. `m` = node/instance transform applied when `baked`.
+fn pack_vertices(p: model.Primitive, mut pos: [f32], mut attr: [u32], v: u64, baked: bool, m: [f32; 16]) {
+    let n = p.position.len() / 3
+    let mask = false
+    for i in 0..p.color.len() / 4 {
+        if p.color[i * 4] < 0.98 || p.color[i * 4 + 1] < 0.98 || p.color[i * 4 + 2] < 0.98 {
+            mask = true
+            break
+        }
+    }
+    // cofactors: normals under any scale
+    let c0 = core.v3(m[5] * m[10] - m[9] * m[6], m[8] * m[6] - m[4] * m[10], m[4] * m[9] - m[8] * m[5])
+    let c1 = core.v3(m[9] * m[2] - m[1] * m[10], m[0] * m[10] - m[8] * m[2], m[8] * m[1] - m[0] * m[9])
+    let c2 = core.v3(m[1] * m[6] - m[5] * m[2], m[4] * m[2] - m[0] * m[6], m[0] * m[5] - m[4] * m[1])
+    let sg: f32 = if baked && m[0] * c0.x + m[4] * c1.x + m[8] * c2.x < 0.0 { -1.0 } else { 1.0 }
+    let uv1 = p.uv1.len() > 0
+    for i in 0..n {
+        let q = core.v3_from(p.position, i * 3)
+        let nn = core.v3_from(p.normal, i * 3)
+        let tt = core.v3_from(p.tangent, i * 4)
+        if baked {
+            q = core.m4_point(m, 0, q)
+            nn = core.v3(c0.x * nn.x + c1.x * nn.y + c2.x * nn.z, c0.y * nn.x + c1.y * nn.y + c2.y * nn.z, c0.z * nn.x + c1.z * nn.y + c2.z * nn.z).norm().mul(sg)
+            tt = core.m4_dir(m, 0, tt).norm()
+        }
+        q.put(mut pos, (v + i) * 3)
+        let o = (v + i) * AW
+        attr[o] = oct(nn)
+        attr[o + 1] = oct(tt)
+        attr[o + 2] = p.uv0[i * 2].to_bits()
+        attr[o + 3] = p.uv0[i * 2 + 1].to_bits()
+        attr[o + 4] = if uv1 { un16(p.uv1[i * 2]) | (un16(p.uv1[i * 2 + 1]) << 16) } else { 0 }
+        let w: u32 = if p.tangent[i * 4 + 3] * sg < 0.0 { 0 } else { 0xff000000 }
+        attr[o + 5] = w | (if mask { un8(p.color[i * 4]) | (un8(p.color[i * 4 + 1]) << 8) | (un8(p.color[i * 4 + 2]) << 16) } else { 0 })
+    }
+}
+
+struct Piece { idx: Vec<u32>, min: core.V3, max: core.V3 }
+
+@inline fn cell_of(c: f32, mn: f32, ext: f32, d: f32) -> u64 { core.clamp(((c - mn) / (if ext != 0.0 { ext } else { 1.0 }) * d).floor(), 0.0, d - 1.0).to_u64() }
+
+/// Long, dense parts (a 16 m train side) are cut into ~4 m pieces so that frustum culling and LOD work on what is near. Empty: leave it whole.
+fn chunks(pos: [f32], idx: [u32], mn: core.V3, mx: core.V3) -> Vec<Piece> {
+    let out: Vec<Piece> = []
+    let ext = mx.sub(mn)
+    if idx.len() < 12000 || core.maxf(ext.x, core.maxf(ext.y, ext.z)) < 5.0 { return out }
+    let dx = core.maxf(1.0, (ext.x / CELL + 0.5).floor())
+    let dy = core.maxf(1.0, (ext.y / CELL + 0.5).floor())
+    let dz = core.maxf(1.0, (ext.z / CELL + 0.5).floor())
+    let at: Map<u64, u64> = Map.new()
+    let cells: Vec<Vec<u32>> = []
+    for t in 0..idx.len() / 3 {
+        let a = idx[t * 3]
+        let b = idx[t * 3 + 1]
+        let c = idx[t * 3 + 2]
+        let m = core.v3_from(pos, a.to_u64() * 3).add(core.v3_from(pos, b.to_u64() * 3)).add(core.v3_from(pos, c.to_u64() * 3)).mul(1.0 / 3.0)
+        let key = (cell_of(m.z, mn.z, ext.z, dz) * dy.to_u64() + cell_of(m.y, mn.y, ext.y, dy)) * dx.to_u64() + cell_of(m.x, mn.x, ext.x, dx)
+        let k = slot_for(mut at, mut cells, key)
+        cells[k].push(a)
+        cells[k].push(b)
+        cells[k].push(c)
+    }
+    // crumbs join one shared piece: not worth a draw call each
+    let rest: Vec<u32> = []
+    let lists: Vec<Vec<u32>> = []
+    for c in move cells {
+        if c.len() < 2400 { rest.append_copy(c) } else { lists.push(c) }
+    }
+    if rest.len() > 0 { lists.push(move rest) }
+    if lists.len() < 2 { return out }
+    for l in move lists {
+        let (lo, hi) = box_of(pos, l)
+        out.push(Piece { idx: l, min: lo, max: hi })
+    }
+    out
+}
+
+/// index of the list that belongs to `key`, made on first use; lists keep the order in which keys appeared
+fn slot_for(mut at: Map<u64, u64>, mut lists: Vec<Vec<u32>>, key: u64) -> u64 {
+    if at.get_view(key) is .Some(x) { return x.to_owned() }
+    let k = lists.len()
+    at.insert(key, k)
+    lists.push([])
+    k
+}
+
+/// bounds of the vertices `idx` names
+fn box_of(pos: [f32], idx: [u32]) -> (core.V3, core.V3) {
+    let lo = core.v3(1.0e9, 1.0e9, 1.0e9)
+    let hi = core.v3(-1.0e9, -1.0e9, -1.0e9)
+    for i in idx {
+        let p = core.v3_from(pos, i.to_u64() * 3)
+        lo = lo.min(p)
+        hi = hi.max(p)
+    }
+    (lo, hi)
+}
+
+/// bounds of a box under a transform, centre ± half extents
+@inline fn move_box(w: [f32; 16], mn: core.V3, mx: core.V3) -> (core.V3, core.V3) {
+    let h = mx.sub(mn).mul(0.5)
+    let c = core.m4_point(w, 0, mx.add(mn).mul(0.5))
+    let e = core.v3(w[0].abs() * h.x + w[4].abs() * h.y + w[8].abs() * h.z, w[1].abs() * h.x + w[5].abs() * h.y + w[9].abs() * h.z, w[2].abs() * h.x + w[6].abs() * h.y + w[10].abs() * h.z)
+    (c.sub(e), c.add(e))
+}
+/// longest axis of a transform
+@inline fn scale_of(w: [f32; 16]) -> f32 {
+    core.maxf(w[0] * w[0] + w[1] * w[1] + w[2] * w[2], core.maxf(w[4] * w[4] + w[5] * w[5] + w[6] * w[6], w[8] * w[8] + w[9] * w[9] + w[10] * w[10])).sqrt()
+}

@@ -1,0 +1,532 @@
+/// Everything lying around: weapon drops, ammo crates, medkits, ticket power-ups, gas canisters. Port of src/game/items.ts.
+namespace game
+
+pub fn power_name(k: core.Powerup) -> str { match k { .Instakill => "COUP UNIQUE", .Double => "DOUBLE TARIF", .Maxammo => "PLEIN DE MUNITIONS", .Nuke => "ÉVACUATION", .Medkit => "SECOURS", .Rapid => "CADENCE EXPRESS" } }
+/// seconds, 0 = immediate
+pub fn power_seconds(k: core.Powerup) -> f32 { match k { .Instakill => 14.0, .Double => 20.0, .Rapid => 14.0, .Maxammo | .Nuke | .Medkit => 0.0 } }
+pub fn power_color(k: core.Powerup) -> core.V3 {
+    match k {
+        .Instakill => core.v3(1.0, 0.12, 0.08), .Double => core.v3(1.0, 0.72, 0.12), .Maxammo => core.v3(0.2, 0.55, 1.0)
+        .Nuke => core.v3(1.0, 0.4, 0.05), .Medkit => core.v3(0.15, 1.0, 0.35), .Rapid => core.v3(0.75, 0.3, 1.0)
+    }
+}
+fn power_weight(k: core.Powerup) -> f32 { match k { .Instakill => 1.0, .Double => 1.5, .Maxammo => 1.0, .Nuke => 0.45, .Medkit => 0.6, .Rapid => 1.1 } }
+fn power_index(k: core.Powerup) -> u64 { match k { .Instakill => 0, .Double => 1, .Maxammo => 2, .Nuke => 3, .Medkit => 4, .Rapid => 5 } }
+
+/// appears when the wave before `wave` is cleared
+struct Unlock { wave: u32, weapon: core.Weapon, name: str, place: str, pos: core.V3 }
+const UNLOCKS: [Unlock; 3] = [
+    Unlock { wave: 2, weapon: core.Weapon.Shotgun, name: "FUSIL À POMPE", place: "Stationmaster's booth", pos: core.V3 { x: 8.6, y: 0.0, z: -3.4 } }
+    Unlock { wave: 4, weapon: core.Weapon.Smg, name: "PISTOLET-MITRAILLEUR", place: "Inside the lit train", pos: core.V3 { x: 1.7, y: 0.0, z: 15.4 } }
+    Unlock { wave: 6, weapon: core.Weapon.Rifle, name: "FUSIL D'ASSAUT", place: "Triage camp", pos: core.V3 { x: 9.2, y: 0.0, z: 23.6 } }
+]
+/// used where the level file names no place of the kind
+const AMMO_AT: [core.V3; 3] = [core.V3 { x: -6.6, y: 0.0, z: 1.5 }, core.V3 { x: 6.7, y: 0.0, z: 9.5 }, core.V3 { x: -13.9, y: 0.0, z: -5.0 }]
+const MEDKIT_AT: [core.V3; 2] = [core.V3 { x: 8.4, y: 0.0, z: 25.6 }, core.V3 { x: -14.8, y: 0.0, z: 6.0 }]
+const GRENADE_AT: [core.V3; 1] = [core.V3 { x: -14.8, y: 0.0, z: 12.6 }]
+const GAS_AT: [core.V3; 7] = [
+    core.V3 { x: -6.5, y: 0.0, z: 18.3 }, core.V3 { x: 4.4, y: 0.0, z: 21.5 }, core.V3 { x: -4.2, y: 0.0, z: -8.4 }, core.V3 { x: 6.7, y: 0.0, z: -11.75 }
+    core.V3 { x: -1.1, y: -1.15, z: 23.0 }, core.V3 { x: 1.4, y: -1.15, z: -17.5 }, core.V3 { x: -13.2, y: 0.0, z: -12.4 }
+]
+const AMMO_WORDS: [str; 2] = ["ammo", "crate"]
+const MEDKIT_WORDS: [str; 3] = ["med", "heal", "first"]
+const GRENADE_WORDS: [str; 1] = ["grenade"]
+const GAS_WORDS: [str; 3] = ["gas", "canister", "explos"]
+
+const CRATE_CD: f32 = 40.0
+const MEDKIT_EVERY: u32 = 3
+const GAS_EVERY: u32 = 2
+const GAS_RADIUS: f32 = 4.6
+const GAS_DAMAGE: f32 = 900.0
+const POWERUP_LIFE: f32 = 24.0
+const POWERUP_GAP: f32 = 13.0
+const DROP_MIN: u32 = 11
+const DROP_MAX: u32 = 19
+pub const MAX_GRENADES: u32 = 4
+/// stays for good
+const FOREVER: f32 = 1000000000.0
+
+@derive(Copy, Eq, Show)
+pub enum ItemKind { Gun, Ammo, Medkit, Power, Gas, Grenade }
+
+/// index into Items.models
+const M_TICKET: u64 = 0
+const M_AMMO: u64 = 1
+const M_MEDKIT: u64 = 2
+const M_GRENADE: u64 = 3
+const M_GAS: u64 = 4
+/// shotgun, smg, rifle follow
+const M_GUN: u64 = 4
+/// the first that loads is used
+const FILES: [[str; 2]; 8] = [
+    ["/assets/props/ticket.glb", ""], ["/assets/props/ammo_crate.glb", "/assets/props/toolbox.glb"], ["/assets/props/medkit.glb", ""]
+    ["/assets/props/grenade.glb", "/assets/weapons/grenade.glb"], ["/assets/props/gas_canister.glb", ""]
+    ["/assets/weapons/shotgun.glb", ""], ["/assets/weapons/smg.glb", ""], ["/assets/weapons/rifle.glb", ""]
+]
+
+pub struct Item {
+    pub kind: ItemKind
+    pub id: u32
+    pub pos: core.V3
+    pub yaw: f32
+    pub weapon: core.Weapon = core.Weapon.Pistol
+    pub power: core.Powerup = core.Powerup.Double
+    pub life: f32 = 1000000000.0
+    pub cd: f32 = 0.0
+    /// seconds to the bang, negative = not lit
+    pub fuse: f32 = -1.0
+    age: f32 = 0.0
+    scale: f32 = 1.0
+    /// height at which it floats and turns, 0 = it lies
+    lift: f32 = 0.0
+    instance: Option<u32> = .None
+    glow: Option<u32> = .None
+    lamp: Option<u32> = .None
+}
+@derive(Copy)
+struct Doom { id: u32, t: f32 }
+@derive(Copy)
+struct Spot { pos: core.V3, yaw: f32 }
+
+pub struct Items {
+    pub list: Vec<Item> = []
+    /// seconds left of each running power-up, by core.POWERUPS index; 0 = not running
+    pub active: [f32; 6] = [0.0; 6]
+    models: [Option<u32>; 8] = [.None; 8]
+    /// loading: which file of FILES is being tried; 9 = settled
+    tries: [u64; 8] = [0; 8]
+    asked: bool = false
+    next_id: u32 = 1
+    meter: u32 = 0
+    need: u32 = 12
+    gap_t: f32 = 0.0
+    last: Option<core.Powerup> = .None
+    dooms: Vec<Doom> = []
+    walk: Vec<u32> = []
+}
+
+/// call every frame until it is not Working; whatever is missing is invisible, not absent
+pub fn Items.load(mut it: Items, mut cx: sim.Ctx) -> engine.Progress needs { host.Js } {
+    let left: u32 = 0
+    for i in 0u64..8 {
+        if it.tries[i] == 9 { continue }
+        if it.models[i] is .None { it.models[i] = .Some(cx.engine.load_model(FILES[i][it.tries[i]])) }
+        let m = it.models[i] ?? 0
+        let state = cx.engine.models[m.to_u64()].state
+        if state == host.READY { it.tries[i] = 9 }
+        if state == host.PENDING { left += 1 }
+        if state == host.FAILED {
+            it.models[i] = .None
+            if it.tries[i] == 0 && !FILES[i][1].is_empty() {
+                it.tries[i] = 1
+                left += 1
+            } else {
+                host.warn("[items] not loaded: ${FILES[i][0]}")
+                it.tries[i] = 9
+            }
+        }
+    }
+    if left == 0 { engine.Progress.Finished } else { engine.Progress.Working { done: (8 - left).to_f32() / 8.0 } }
+}
+
+fn settle(cx: sim.Ctx, p: core.V3) -> core.V3 {
+    let g = cx.phys.ground_height(p.x, p.z, p.y + 0.9) ?? p.y
+    core.v3(p.x, if (g - p.y).abs() < 0.9 { g } else { p.y }, p.z)
+}
+/// the level's places whose kind contains (`start`: begins with) one of `words`, else `or`
+fn spots(cx: sim.Ctx, words: [str], start: bool, or: [core.V3]) -> Vec<Spot> {
+    let out: Vec<Spot> = []
+    for p in cx.level.pickups {
+        for w in words {
+            if (if start { p.kind.starts_with(w) } else { p.kind.contains(w) }) {
+                out.push(Spot { pos: settle(cx, p.pos), yaw: p.yaw })
+                break
+            }
+        }
+    }
+    if out.is_empty() {
+        for i in 0..or.len() { out.push(Spot { pos: settle(cx, or[i]), yaw: i.to_f32() * 1.7 }) }
+    }
+    out
+}
+/// `tint` = colour of the glow around it
+fn Items.add(mut it: Items, mut cx: sim.Ctx, move item: Item, model: u64, tint: Option<core.V3>) -> u64 {
+    item.id = it.next_id
+    it.next_id += 1
+    if it.models[model] is .Some(m) { item.instance = .Some(cx.engine.add_instance(engine.Instance { model: m, cast_shadow: true })) }
+    if tint is .Some(c) {
+        let p = item.pos
+        item.glow = .Some(cx.engine.add_emitter(core.EmitterKind.PowerupGlow, core.v3(p.x, p.y + 0.15, p.z), core.FxOpts { color: .Some(c) }))
+        item.lamp = .Some(cx.engine.add_light(core.Light { kind: core.LightType.Point, pos: core.v3(p.x, p.y + 0.7, p.z), color: c, intensity: 2.2, range: 4.5, volumetric: 0.6 }))
+    }
+    it.list.push(move item)
+    let i = it.list.len() - 1
+    it.pose(mut cx, i)
+    i
+}
+fn Items.pose(it: Items, mut cx: sim.Ctx, i: u64) {
+    let .Some(id) = it.list[i].instance else { return }
+    let p = it.list[i].pos
+    let yaw = it.list[i].yaw
+    let age = it.list[i].age
+    let lift = it.list[i].lift
+    let scale = it.list[i].scale
+    let gun = it.list[i].kind == ItemKind.Gun
+    let y = p.y + (if gun { 0.045 } else { 0.0 }) + (if lift > 0.0 { lift + (age * 2.1).sin() * 0.05 } else { 0.0 })
+    let q = if lift > 0.0 { core.q_axis(core.UP, yaw + age * 1.6).mul(core.q_axis(core.v3(1.0, 0.0, 0.0), core.PI / 2.0 - 0.12)) } else {
+        // a gun lies on its side
+        if gun { core.q_axis(core.UP, yaw).mul(core.q_axis(core.v3(0.0, 0.0, 1.0), core.PI / 2.0)) } else { core.q_axis(core.UP, yaw) }
+    }
+    let k = id.to_u64()
+    cx.engine.instances[k].transform = core.m4_trs(core.v3(p.x, y, p.z), q, core.v3(scale, scale, scale))
+    cx.engine.instances[k].moved = true
+}
+fn Items.index(it: Items, id: u32) -> Option<u64> { it.list.find_index { x => x.id == id } }
+fn Items.remove(mut it: Items, mut cx: sim.Ctx, i: u64) {
+    if it.list[i].instance is .Some(k) { cx.engine.remove_instance(k) }
+    if it.list[i].glow is .Some(k) { cx.engine.remove_emitter(k) }
+    if it.list[i].lamp is .Some(k) { cx.engine.remove_light(k) }
+    let _ = it.list.try_remove(i)
+}
+fn Items.place(mut it: Items, mut cx: sim.Ctx, kind: ItemKind, words: [str], start: bool, or: [core.V3], model: u64, only_missing: bool) {
+    for s in spots(cx, words, start, or) {
+        let taken = std.slice.any(it.list, { x => x.kind == kind && x.pos.dist(s.pos) < 0.5 })
+        if only_missing && taken { continue }
+        let _ = it.add(mut cx, Item { kind, id: 0, pos: s.pos, yaw: s.yaw }, model, .None)
+    }
+}
+fn Items.place_gas(mut it: Items, mut cx: sim.Ctx) { it.place(mut cx, ItemKind.Gas, GAS_WORDS, false, GAS_AT, M_GAS, true) }
+fn Items.place_medkits(mut it: Items, mut cx: sim.Ctx) { it.place(mut cx, ItemKind.Medkit, MEDKIT_WORDS, true, MEDKIT_AT, M_MEDKIT, true) }
+
+fn apply_mods(it: Items, mut w: weapons.Weapons, mut s: Scoring) {
+    let rapid = it.active[5] > 0.0
+    w.mods.damage = if it.active[0] > 0.0 { 100.0 } else { 1.0 }
+    w.mods.fire_rate = if rapid { 1.6 } else { 1.0 }
+    w.mods.reload_speed = if rapid { 1.7 } else { 1.0 }
+    w.mods.infinite_ammo = rapid
+    s.double_points = it.active[1] > 0.0
+}
+
+pub fn Items.reset(mut it: Items, mut cx: sim.Ctx, mut w: weapons.Weapons, mut s: Scoring) {
+    while !it.list.is_empty() { it.remove(mut cx, it.list.len() - 1) }
+    it.dooms.clear()
+    it.active = [0.0; 6]
+    apply_mods(it, mut w, mut s)
+    it.meter = 0
+    it.need = 9
+    it.gap_t = 0.0
+    it.last = .None
+    it.place(mut cx, ItemKind.Ammo, AMMO_WORDS, false, AMMO_AT, M_AMMO, false)
+    it.place(mut cx, ItemKind.Grenade, GRENADE_WORDS, false, GRENADE_AT, M_GRENADE, false)
+    it.place_medkits(mut cx)
+    it.place_gas(mut cx)
+}
+pub fn Items.end_powerups(mut it: Items, mut cx: sim.Ctx, mut w: weapons.Weapons, mut s: Scoring) {
+    for i in 0u64..6 {
+        if it.active[i] > 0.0 {
+            it.active[i] = 0.0
+            cx.push(core.Event.PowerupEnd { kind: core.POWERUPS[i] })
+        }
+    }
+    apply_mods(it, mut w, mut s)
+}
+pub fn Items.wave_cleared(mut it: Items, mut cx: sim.Ctx, mut w: weapons.Weapons, n: u32) {
+    for u in UNLOCKS { if u.wave == n + 1 { it.unlock(mut cx, u.weapon) } }
+    if n % GAS_EVERY == 0 { it.place_gas(mut cx) }
+    if n % MEDKIT_EVERY == 0 { it.place_medkits(mut cx) }
+    w.grenades = min_u(MAX_GRENADES, w.grenades + 1)
+    for i in 0..it.list.len() { if it.list[i].cd > 2.0 { it.list[i].cd = 2.0 } }
+}
+pub fn Items.unlock(mut it: Items, mut cx: sim.Ctx, k: core.Weapon) {
+    if cx.arms.owned[k.index()] || std.slice.any(it.list, { x => x.kind == ItemKind.Gun && x.weapon == k }) { return }
+    let j: u64 = 0
+    while j < 3 && UNLOCKS[j].weapon != k { j += 1 }
+    if j == 3 { return }
+    let word: [str; 1] = [k.name()]
+    let or: [core.V3; 1] = [UNLOCKS[j].pos]
+    let s = spots(cx, word, false, or)[0]
+    let model = M_GUN + k.index()
+    let i = it.add(mut cx, Item { kind: ItemKind.Gun, id: 0, pos: s.pos, yaw: s.yaw, weapon: k }, model, .Some(core.v3(1.0, 0.75, 0.4)))
+    // the first-person models carry the arms: fold them away into the receiver
+    if it.list[i].instance is .Some(id) && it.models[model] is .Some(m) {
+        let pose = armless(cx.engine.models[m.to_u64()].data)
+        cx.engine.instances[id.to_u64()].pose = pose
+    }
+    cx.push(core.Event.Announce { text: UNLOCKS[j].name.clone(), sub: UNLOCKS[j].place.clone(), tier: 2 })
+}
+fn armless(m: model.Model) -> Vec<f32> {
+    if m.skins.is_empty() { return [] }
+    let p = m.rest_pose.clone()
+    for i in 0..m.nodes.len() {
+        if m.nodes[i].name.starts_with("L_") || m.nodes[i].name.starts_with("R_") {
+            for k in 0u64..15 { p[i * 16 + k] = 0.0 }
+            p[i * 16 + 15] = 1.0
+        }
+    }
+    p
+}
+fn Items.roll(mut it: Items, mut cx: sim.Ctx) -> core.Powerup {
+    let w: [f32; 6] = [0.0; 6]
+    let sum: f32 = 0.0
+    for i in 0u64..6 {
+        let k = core.POWERUPS[i]
+        let v = power_weight(k)
+        let again = if it.last is .Some(l) { l == k } else { false }
+        if again || it.active[i] > 0.0 { v = v * 0.1 }
+        if k == core.Powerup.Medkit { v = v * (if cx.player.hp < 45.0 { 5.0 } else { if cx.player.hp > 90.0 { 0.1 } else { 1.0 } }) }
+        if k == core.Powerup.Nuke && cx.stats.wave < 3 { v = 0.0 }
+        if k == core.Powerup.Maxammo && cx.stats.wave < 2 { v = 0.0 }
+        w[i] = v
+        sum = sum + v
+    }
+    let r = cx.rng.next() * sum
+    for i in 0u64..6 {
+        r = r - w[i]
+        if r <= 0.0 { return core.POWERUPS[i] }
+    }
+    core.Powerup.Double
+}
+/// a kill at `pos` counts towards the next power-up
+pub fn Items.kill(mut it: Items, mut cx: sim.Ctx, pos: core.V3) {
+    it.meter += 1
+    if it.meter < it.need || it.gap_t > 0.0 { return }
+    let lying: u32 = 0
+    for x in it.list { if x.kind == ItemKind.Power { lying += 1 } }
+    if lying > 1 { return }
+    let .Some(g) = cx.phys.ground_height(pos.x, pos.z, pos.y + 0.6) else { return }
+    if !cx.nav.walkable(pos.x, pos.z) || (g - pos.y).abs() > 0.7 { return }
+    it.meter = 0
+    it.gap_t = POWERUP_GAP
+    it.need = DROP_MIN + (cx.rng.next() * (DROP_MAX - DROP_MIN).to_f32()).floor().to_u32()
+    let k = it.roll(mut cx)
+    it.drop(mut cx, k, core.v3(pos.x, g, pos.z))
+}
+pub fn Items.drop(mut it: Items, mut cx: sim.Ctx, k: core.Powerup, pos: core.V3) {
+    it.last = .Some(k)
+    let c = power_color(k)
+    let yaw = cx.rng.next() * 6.0
+    let i = it.add(mut cx, Item { kind: ItemKind.Power, id: 0, pos, yaw, power: k, life: POWERUP_LIFE, lift: 0.8 }, M_TICKET, .Some(c))
+    if it.list[i].instance is .Some(id) && it.models[M_TICKET] is .Some(m) {
+        let lo = cx.engine.models[m.to_u64()].data.min
+        let hi = cx.engine.models[m.to_u64()].data.max
+        let big = core.maxf(hi.x - lo.x, core.maxf(hi.y - lo.y, hi.z - lo.z))
+        it.list[i].scale = core.clamp(0.4 / (if big > 0.0 { big } else { 0.4 }), 0.2, 8.0)
+        cx.engine.instances[id.to_u64()].tint = [0.55 + c.x * 0.6, 0.55 + c.y * 0.6, 0.55 + c.z * 0.6, 0.0]
+        cx.engine.instances[id.to_u64()].emissive_boost = 2.0
+        it.pose(mut cx, i)
+    }
+    cx.push(core.Event.PowerupSpawn { id: it.list[i].id, kind: k, pos })
+}
+/// a blast sets off the canisters it reaches, the far ones later
+pub fn Items.blast(mut it: Items, pos: core.V3, radius: f32) {
+    for i in 0..it.list.len() {
+        let d = it.list[i].pos.dist(pos)
+        if it.list[i].kind == ItemKind.Gas && it.list[i].fuse < 0.0 && d < radius * 1.05 { it.list[i].fuse = 0.1 + d * 0.05 }
+    }
+}
+/// canisters are not in the collision world: does this shot hit one?
+pub fn Items.shot(mut it: Items, cx: sim.Ctx, z: zombies.Zombies, weapon: core.Weapon, pos: core.V3, dir: core.V3) {
+    let hit: Option<u64> = .None
+    let best: f32 = 60.0
+    for i in 0..it.list.len() {
+        if it.list[i].kind != ItemKind.Gas || it.list[i].fuse >= 0.0 { continue }
+        let p = it.list[i].pos
+        let c = core.v3(p.x, p.y + 0.32, p.z)
+        let t = c.sub(pos).dot(dir)
+        if t < 0.2 || t > best { continue }
+        let q = pos.mad(dir, t)
+        let r: f32 = if weapon == core.Weapon.Shotgun && t < 11.0 { 0.3 + t * 0.05 } else { 0.25 }
+        if core.hypot2(q.x - c.x, q.z - c.z) < r && (q.y - c.y).abs() < 0.42 {
+            best = t
+            hit = .Some(i)
+        }
+    }
+    let .Some(i) = hit else { return }
+    if cx.phys.raycast(pos, dir, best) is .Some(w) && w.dist < best - 0.35 { return }
+    if z.raycast(pos, dir, best) is .Some(h) && h.dist < best - 0.3 { return }
+    it.list[i].fuse = 0.02
+}
+/// the nearest usable item of a kind within `r` of `pos`, for the bot
+fn Items.near(it: Items, kind: ItemKind, pos: core.V3, r: f32) -> Option<core.V3> {
+    let best = r
+    let at: Option<core.V3> = .None
+    for x in it.list {
+        if x.kind != kind || x.cd > 0.0 { continue }
+        let d = x.pos.dist(pos)
+        if d < best {
+            best = d
+            at = .Some(x.pos)
+        }
+    }
+    at
+}
+pub fn Items.markers(it: Items, mut out: Vec<Marker>) {
+    out.clear()
+    for x in it.list {
+        let at = core.v3(x.pos.x, x.pos.y + 1.1, x.pos.z)
+        if x.kind == ItemKind.Gun {
+            for u in UNLOCKS { if u.weapon == x.weapon { out.push(Marker { kind: MarkerKind.Gun(x.weapon), pos: at, label: u.name.clone(), left: 0.0 }) } }
+        }
+        if x.kind == ItemKind.Power { out.push(Marker { kind: MarkerKind.Power(x.power), pos: at, label: power_name(x.power), left: x.life }) }
+    }
+}
+
+fn burst(mut cx: sim.Ctx, p: core.V3, c: core.V3) { cx.engine.emit(core.Fx.PowerupBurst, core.v3(p.x, p.y + 0.6, p.z), core.FxOpts { color: .Some(c) }) }
+
+/// the player touches item `i`; answers true when it is used up
+fn Game.take(mut g: Game, mut cx: sim.Ctx, mut w: weapons.Weapons, i: u64) -> bool {
+    let kind = g.items.list[i].kind
+    let pos = g.items.list[i].pos
+    match kind {
+        .Gun => {
+            let k = g.items.list[i].weapon
+            let had = cx.arms.owned[k.index()]
+            w.give(mut cx, k)
+            if had { w.add_ammo(mut cx, k, .None) } else { w.select(mut cx, k) }
+            burst(mut cx, pos, core.v3(1.0, 0.8, 0.4))
+            for u in UNLOCKS { if u.weapon == k { cx.push(core.Event.Announce { text: u.name.clone(), sub: "New weapon", tier: 2 }) } }
+            true
+        }
+        .Ammo => {
+            if g.items.list[i].cd > 0.0 { return false }
+            w.add_ammo_all(mut cx)
+            w.grenades = min_u(MAX_GRENADES, if w.grenades > 2 { w.grenades } else { 2 })
+            g.items.list[i].cd = CRATE_CD
+            if g.items.list[i].instance is .Some(id) { cx.engine.instances[id.to_u64()].emissive_boost = 0.1 }
+            cx.push(core.Event.Announce { text: "MUNITIONS", sub: "Ammo restocked", tier: 1 })
+            false
+        }
+        .Grenade => {
+            if g.items.list[i].cd > 0.0 || w.grenades >= MAX_GRENADES { return false }
+            w.grenades = min_u(MAX_GRENADES, w.grenades + 2)
+            g.items.list[i].cd = CRATE_CD * 1.5
+            if g.items.list[i].instance is .Some(id) { cx.engine.instances[id.to_u64()].visible = false }
+            cx.push(core.Event.Announce { text: "GRENADES", sub: "+2", tier: 1 })
+            false
+        }
+        .Medkit => {
+            if cx.player.hp >= cx.player.max_hp - 1.0 { return false }
+            heal(mut cx, 100.0)
+            burst(mut cx, pos, core.v3(0.2, 1.0, 0.4))
+            true
+        }
+        .Gas => false
+        .Power => {
+            let k = g.items.list[i].power
+            let seconds = power_seconds(k)
+            burst(mut cx, pos, power_color(k))
+            cx.push(core.Event.PowerupTake { kind: k, duration: seconds, pos })
+            if seconds > 0.0 { g.items.active[power_index(k)] = seconds }
+            apply_mods(g.items, mut w, mut g.scoring)
+            if k == core.Powerup.Maxammo {
+                w.add_ammo_all(mut cx)
+                if w.grenades < 3 { w.grenades = 3 }
+            }
+            if k == core.Powerup.Medkit { heal(mut cx, 100.0) }
+            if k == core.Powerup.Nuke {
+                for h in cx.horde { g.items.dooms.push(Doom { id: h.id, t: 0.15 + h.pos.dist(pos) * 0.035 }) }
+                let _ = g.scoring.add(mut cx, 400, power_name(k), 3, .None, true)
+                cx.push(core.Event.LightsFlicker { strength: 1.0, seconds: 1.1 })
+            }
+            true
+        }
+    }
+}
+/// a canister goes off
+fn Game.boom(mut g: Game, mut cx: sim.Ctx, mut w: weapons.Weapons, mut z: zombies.Zombies, i: u64) {
+    let at = g.items.list[i].pos
+    let p = core.v3(at.x, at.y + 0.4, at.z)
+    g.items.remove(mut cx, i)
+    cx.engine.emit(core.Fx.Explosion, p, core.FxOpts { scale: 1.2 })
+    let rot = cx.rng.next() * 6.28
+    cx.engine.spawn_decal(core.Decal { kind: "scorch", pos: at, normal: core.UP, size: core.v3(3.4, 3.4, 3.4), rot: .Some(rot) })
+    let from = cx.events.queue.len()
+    let _ = z.explode(mut cx, p, GAS_RADIUS, GAS_DAMAGE)
+    let echoed = false
+    for k in from..cx.events.queue.len() { if cx.events.queue[k] is .Explosion { .. } { echoed = true } }
+    g.scoring.blast = .Some(core.Source.Env)
+    g.drain(mut cx, mut w, mut z)
+    g.scoring.blast = .None
+    if !echoed {
+        cx.push(core.Event.Explosion { pos: p, radius: GAS_RADIUS })
+        g.drain(mut cx, mut w, mut z)
+    }
+}
+fn Game.items_update(mut g: Game, mut cx: sim.Ctx, mut w: weapons.Weapons, mut z: zombies.Zombies, dt: f32) {
+    g.items.gap_t = g.items.gap_t - dt
+    let p = cx.player.pos
+    for i in 0u64..6 {
+        if g.items.active[i] <= 0.0 { continue }
+        g.items.active[i] = g.items.active[i] - dt
+        if g.items.active[i] <= 0.0 {
+            g.items.active[i] = 0.0
+            apply_mods(g.items, mut w, mut g.scoring)
+            cx.push(core.Event.PowerupEnd { kind: core.POWERUPS[i] })
+        }
+    }
+    // things may vanish or appear on the way: go by number, over those that were there at the start
+    let ids = std.mem.take(mut g.items.walk)
+    ids.clear()
+    for x in g.items.list { ids.push(x.id) }
+    for id in ids {
+        if g.items.index(id) is .Some(i) { if g.item_step(mut cx, mut w, mut z, i, p, dt) { g.items.remove(mut cx, i) } }
+    }
+    g.items.walk = ids
+    // evacuation: one by one, the near ones first
+    let k = g.items.dooms.len()
+    while k > 0 {
+        k -= 1
+        g.items.dooms[k].t = g.items.dooms[k].t - dt
+        if g.items.dooms[k].t > 0.0 { continue }
+        let id = g.items.dooms[k].id
+        let _ = g.items.dooms.try_remove(k)
+        let .Some(j) = cx.horde.find_index({ h => h.id == id }) else { continue }
+        let h = cx.horde[j]
+        let dir = h.pos.sub(p).norm()
+        g.scoring.flat = true
+        let _ = z.damage(mut cx, core.Damage {
+            hit: core.ZombieHit { zombie: id, zone: core.HitZone.Torso, pos: core.v3(h.pos.x, h.pos.y + 1.1, h.pos.z), normal: dir.neg(), dist: 0.0, node: NO_NODE }
+            damage: if h.kind == core.ZombieKind.Brute { 2500.0 } else { 100000.0 }, dir, impulse: 6.0, weapon: core.Source.Env, distance: h.pos.dist(p)
+        })
+        g.drain(mut cx, mut w, mut z)
+        g.scoring.flat = false
+    }
+}
+/// blows that come from nowhere are given to the root node (-1 in the TypeScript game, which a u32 cannot say)
+pub const NO_NODE: u32 = 0
+
+/// answers true when item `i` must go
+fn Game.item_step(mut g: Game, mut cx: sim.Ctx, mut w: weapons.Weapons, mut z: zombies.Zombies, i: u64, p: core.V3, dt: f32) -> bool {
+    let inst = g.items.list[i].instance
+    g.items.list[i].age = g.items.list[i].age + dt
+    if g.items.list[i].cd > 0.0 {
+        g.items.list[i].cd = g.items.list[i].cd - dt
+        if g.items.list[i].cd <= 0.0 && inst is .Some(id) {
+            cx.engine.instances[id.to_u64()].emissive_boost = 1.0
+            cx.engine.instances[id.to_u64()].visible = true
+        }
+    }
+    if g.items.list[i].fuse >= 0.0 {
+        g.items.list[i].fuse = g.items.list[i].fuse - dt
+        if g.items.list[i].fuse < 0.0 {
+            g.boom(mut cx, mut w, mut z, i)
+            return false
+        }
+    }
+    if g.items.list[i].lift > 0.0 { g.items.pose(mut cx, i) }
+    if g.items.list[i].life < FOREVER {
+        let life = g.items.list[i].life - dt
+        g.items.list[i].life = life
+        if life <= 0.0 { return true }
+        if life < 5.0 {
+            let on = (life * (if life < 2.0 { 22.0 } else { 11.0 })).sin() > -0.2
+            if inst is .Some(id) { cx.engine.instances[id.to_u64()].visible = on }
+            if g.items.list[i].lamp is .Some(l) { cx.engine.lamps[l.to_u64()].gain = if on { 1.0 } else { 0.2 } }
+        }
+    }
+    let kind = g.items.list[i].kind
+    if kind == ItemKind.Gas || !cx.player.alive { return false }
+    let r: f32 = if kind == ItemKind.Power { 1.35 } else { if kind == ItemKind.Gun { 1.3 } else { 1.25 } }
+    let q = g.items.list[i].pos
+    core.hypot2(p.x - q.x, p.z - q.z) < r && p.y - q.y > -1.5 && p.y - q.y < 1.0 && g.take(mut cx, mut w, i)
+}

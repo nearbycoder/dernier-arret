@@ -1,0 +1,341 @@
+/// Lights at run time: flicker, sorting, shadow views and layers, packing for the GPU. Port of src/engine/lights.ts.
+namespace gfx
+
+/// numbers per packed light, most lights per frame, most shadow views per frame, numbers per shadow view
+pub const LF: u64 = 24
+pub const MAXL: u64 = 128
+pub const MAXV: u64 = 64
+pub const VF: u64 = 20
+
+/// A light and what the renderer remembers about it. Write `desc`, `enabled`, `gain` directly.
+pub struct LightImpl {
+    pub used: bool = true
+    pub desc: core.Light = core.Light {}
+    pub enabled: bool = true
+    pub gain: f32 = 1.0
+    /// false: only feeds its GI group (baked lamps)
+    pub realtime: bool = true
+    /// has a name in level.json: counts for its GI group even when that is 0
+    pub named: bool = false
+    /// source radius in metres, < 0 = by kind; `soft`, `muzzle` = shader flags of effect lights
+    pub radius: f32 = -1.0
+    pub soft: bool = false
+    pub muzzle: bool = false
+    /// brightness after flicker and gain, this frame
+    pub cur: f32 = 0.0
+    /// first shadow layer, -1 = none; `layers` = 1 or 6
+    pub layer: i32 = -1
+    pub layers: u32 = 0
+    /// scene.staticVersion its shadow layers were drawn for, -1 = redraw
+    pub static_ver: i64 = -1
+    /// first of its views in `Lights.views` this frame, -1 = none
+    pub view0: i32 = -1
+    pub score: f32 = 0.0
+    /// view-projection per face, 16 numbers each (1 or 6)
+    pub vps: Vec<f32> = []
+    /// borrowed layer for moving casters per face, -1 = none (the engine's)
+    pub dyn: [i32; 6] = [-1, -1, -1, -1, -1, -1]
+    pub right: core.V3 = core.V3 { x: 1.0, y: 0.0, z: 0.0 }
+    pub dir_n: core.V3 = core.V3 { x: 0.0, y: -1.0, z: 0.0 }
+    key: [f32; 10] = [0.0; 10]
+}
+/// A light of an effect: what `core.Light` has no room for.
+pub struct FxLight { pub desc: core.Light, pub radius: f32 = -1.0, pub soft: bool = false, pub muzzle: bool = false }
+
+pub struct Lights {
+    /// index = the light's number; skip those with `used` false
+    pub all: Vec<LightImpl> = []
+    /// packed lights, LF numbers each (some are integer bit patterns): upload `count * LF`
+    pub data: Vec<f32> = []
+    pub count: u32 = 0
+    /// numbers of this frame's lights, brightest first, same order as `data`
+    pub active: Vec<u32> = []
+    /// the torch: number in `all` / place in `active`, -1 = none
+    pub hero: i32 = -1
+    pub hero_index: i32 = -1
+    /// shadow views, VF numbers each: 16 matrix, then layer (i32 bits, -1 = hero map), near, tan, texel
+    pub views: Vec<f32> = []
+    pub n_views: u32 = 0
+    /// brightness of the 4 GI groups
+    pub group_gain: [f32; 4] = [1.0, 1.0, 1.0, 1.0]
+    /// layers changed hands: redraw their static casters this frame. The engine clears it
+    pub moved: bool = false
+    pub n_layers: u32 = 0
+    pub layer_res: u32 = 0
+    pub hero_res: u32 = 0
+    pub frame: u32 = 0
+    free_layers: Vec<i32> = []
+}
+pub fn Lights.new(n_layers: u32, layer_res: u32, hero_res: u32) -> Lights {
+    let l = Lights { n_layers, layer_res, hero_res, data: Vec.filled(LF * MAXL, 0.0), views: Vec.filled(VF * MAXV, 0.0) }
+    for i in 0..n_layers { l.free_layers.push(i.to_i32()) }
+    l
+}
+/// answers its number in `all`; numbers of dropped lights are used again
+pub fn Lights.add(mut l: Lights, d: core.Light) -> u32 { l.add_fx(FxLight { desc: d }) }
+pub fn Lights.add_fx(mut l: Lights, d: FxLight) -> u32 {
+    let fresh = LightImpl { desc: d.desc, radius: d.radius, soft: d.soft, muzzle: d.muzzle }
+    for i in 0..l.all.len() {
+        if !l.all[i].used {
+            l.all[i] = fresh
+            return i.to_u32()
+        }
+    }
+    l.all.push(fresh)
+    (l.all.len() - 1).to_u32()
+}
+pub fn Lights.drop(mut l: Lights, id: u32) {
+    let i = id.to_u64()
+    if i >= l.all.len() || !l.all[i].used { return }
+    l.release(i)
+    l.all[i].used = false
+    if l.hero == id.to_i32() {
+        l.hero = -1
+        l.hero_index = -1
+    }
+}
+fn Lights.release(mut l: Lights, i: u64) {
+    let at = l.all[i].layer
+    if at >= 0 {
+        for k in 0..l.all[i].layers { l.free_layers.push(at + k.to_i32()) }
+        l.free_layers.sort()
+    }
+    l.all[i].layer = -1
+    l.all[i].static_ver = -1
+}
+/// `n` neighbouring layers, -1 when there are none
+fn Lights.take(mut l: Lights, n: u64) -> i32 {
+    let i: u64 = 0
+    while i + n <= l.free_layers.len() {
+        let o = l.free_layers[i]
+        let ok = true
+        for k in 1..n { if l.free_layers[i + k] != o + k.to_i32() { ok = false } }
+        if ok {
+            for _ in 0..n { let _ = l.free_layers.try_remove(i) }
+            return o
+        }
+        i += 1
+    }
+    -1
+}
+@inline fn faces_of(d: core.Light) -> u32 { if d.kind == core.LightType.Point { 6 } else { 1 } }
+
+/// once per frame, before anything reads `cur`, `data`, `views`
+pub fn Lights.update(mut l: Lights, cam: core.V3, t: f64) {
+    l.frame += 1
+    let gs: [f64; 4] = [0.0; 4]
+    let gw: [f64; 4] = [0.0; 4]
+    let hb: f32 = 0.0
+    l.active.clear()
+    l.hero = -1
+    for i in 0..l.all.len() {
+        if !l.all[i].used { continue }
+        let d = l.all[i].desc
+        let fl: f32 = if l.all[i].enabled { (flicker(d.flicker, d.flicker_seed.to_f64(), t) * l.all[i].gain.to_f64()).to_f32() } else { 0.0 }
+        l.all[i].cur = fl
+        let g = d.group.to_u64()
+        if (g > 0 || l.all[i].named) && g < 4 {
+            let area: f32 = if d.kind == core.LightType.Rect { d.size_x * d.size_y } else { 1.0 }
+            let w = (d.intensity * area * (d.color.x * 0.21 + d.color.y * 0.72 + d.color.z * 0.07)).to_f64()
+            gs[g] = gs[g] + w * fl.to_f64()
+            gw[g] = gw[g] + w
+        }
+        if !l.all[i].realtime || fl <= 0.001 || d.intensity <= 0.0 { continue }
+        let dist = d.pos.dist(cam)
+        if dist > d.range + 70.0 { continue }
+        l.all[i].score = d.intensity * fl * d.range / (4.0 + dist * dist)
+        l.active.push(i.to_u32())
+        if d.kind == core.LightType.Spot && d.shadow == core.Shadow.Dynamic && d.intensity * fl > hb {
+            hb = d.intensity * fl
+            l.hero = i.to_i32()
+        }
+    }
+    for g in 0u64..4 { l.group_gain[g] = if gw[g] > 0.0 { (gs[g] / gw[g]).to_f32() } else { 1.0 } }
+    sort_active(mut l.active, l.all)
+    l.active.truncate(MAXL)
+    if l.frame % 15 == 1 { l.allocate() }
+    l.pack()
+}
+/// brightest first; equal ones keep their order
+fn sort_active(mut a: Vec<u32>, all: [LightImpl]) {
+    for i in 1..a.len() {
+        let x = a[i]
+        let s = all[x.to_u64()].score
+        let k = i
+        while k > 0 && all[a[k - 1].to_u64()].score < s {
+            a[k] = a[k - 1]
+            k -= 1
+        }
+        a[k] = x
+    }
+}
+/// Who gets shadow layers: lamps that need one layer first (they all fit), then point lamps (six in a row) by score.
+/// The choice depends on the view, hardly on where the player came from: a lamp left out shines through walls.
+fn Lights.allocate(mut l: Lights) {
+    let keep: Vec<u32> = []
+    let n: u32 = 0
+    for cost in [1u32, 6u32] {
+        let want: Vec<u32> = []
+        for a in l.active {
+            let x = l.all[a.to_u64()].desc
+            if a.to_i32() != l.hero && x.shadow != core.Shadow.NoShadow && faces_of(x) == cost { want.push(a) }
+        }
+        for i in 1..want.len() {
+            let x = want[i]
+            let s = rank(l.all[x.to_u64()])
+            let k = i
+            while k > 0 && rank(l.all[want[k - 1].to_u64()]) < s {
+                want[k] = want[k - 1]
+                k -= 1
+            }
+            want[k] = x
+        }
+        for a in want {
+            if n + cost > l.n_layers { continue }
+            n += cost
+            keep.push(a)
+        }
+    }
+    let missing = false
+    for a in keep { if l.all[a.to_u64()].layer < 0 { missing = true } }
+    if !missing { return }
+    for i in 0..l.all.len() {
+        if l.all[i].layer >= 0 && !keep.contains(i.to_u32()) { l.release(i) }
+    }
+    if !l.place(keep) {
+        // no six in a row left: lay all out again, point lamps first
+        for a in keep { l.release(a.to_u64()) }
+        let _ = l.place(keep)
+    }
+    l.moved = true
+}
+fn rank(x: LightImpl) -> f32 { if x.layer >= 0 { x.score * 1.1 } else { x.score } }
+fn Lights.place(mut l: Lights, keep: [u32]) -> bool {
+    let ok = true
+    for k in 0..keep.len() {
+        let i = keep[keep.len() - 1 - k].to_u64()
+        if l.all[i].layer >= 0 { continue }
+        let n = faces_of(l.all[i].desc)
+        l.all[i].layers = n
+        let at = l.take(n.to_u64())
+        l.all[i].layer = at
+        if at < 0 { ok = false }
+    }
+    ok
+}
+priv const FACES: [core.V3; 6] = [core.V3 { x: 1.0, y: 0.0, z: 0.0 }, core.V3 { x: -1.0, y: 0.0, z: 0.0 }, core.V3 { x: 0.0, y: 1.0, z: 0.0 }, core.V3 { x: 0.0, y: -1.0, z: 0.0 }, core.V3 { x: 0.0, y: 0.0, z: 1.0 }, core.V3 { x: 0.0, y: 0.0, z: -1.0 }]
+@inline fn bits(x: u32) -> f32 { std.f32.from_bits(x) }
+
+fn Lights.pack(mut l: Lights) {
+    let vn: u64 = 0
+    l.hero_index = -1
+    for i in 0..l.active.len() {
+        let id = l.active[i].to_u64()
+        let d = l.all[id].desc
+        let point = d.kind == core.LightType.Point
+        let spot = d.kind == core.LightType.Spot
+        let rect = d.kind == core.LightType.Rect
+        let dir = d.dir.norm()
+        // only rect lights carry a `right` of their own
+        let right = if rect { d.right.norm() } else { side_of(dir) }
+        right = right.sub(dir.mul(right.dot(dir))).norm()
+        if right.len2() < 0.5 { right = side_of(dir) }
+        l.all[id].dir_n = dir
+        l.all[id].right = right
+        let outer: f32 = if d.outer > 0.0 { d.outer } else { 0.7 }
+        let inner: f32 = if d.inner > 0.0 { d.inner } else { 0.3 }
+        let g = d.intensity * l.all[id].cur
+        let o = i * LF
+        d.pos.put(mut l.data, o)
+        l.data[o + 3] = d.range
+        d.color.mul(g).put(mut l.data, o + 4)
+        l.data[o + 7] = bits(if point { 0 } else { if spot { 1 } else { 2 } })
+        dir.put(mut l.data, o + 8)
+        l.data[o + 11] = outer.cos()
+        right.put(mut l.data, o + 12)
+        l.data[o + 15] = inner.cos()
+        l.data[o + 16] = if rect { d.size_x } else { 0.0 }
+        l.data[o + 17] = if rect { d.size_y } else { 0.0 }
+        l.data[o + 18] = d.volumetric
+        let hero = id.to_i32() == l.hero
+        let n = faces_of(d).to_u64()
+        let sh: i32 = -1
+        if (hero || l.all[id].layer >= 0) && vn + n <= MAXV {
+            sh = vn.to_i32()
+            let near: f32 = 0.06
+            let tan: f32 = if spot { (if outer < 1.45 { outer } else { 1.45 }).tan() * 1.03 } else { if rect { 2.6 } else { 1.015 } }
+            let res = if hero { l.hero_res } else { l.layer_res }
+            let key: [f32; 10] = [d.pos.x, d.pos.y, d.pos.z, dir.x, dir.y, dir.z, tan, right.x, right.y, right.z]
+            let same = l.all[id].vps.len() == n * 16
+            for k in 0u64..10 { if key[k] != l.all[id].key[k] { same = false } }
+            if !same {
+                l.all[id].key = key
+                l.all[id].static_ver = -1
+                l.all[id].vps.clear()
+                let proj = core.m4_persp_rz(2.0 * tan.atan(), 1.0, near)
+                for f in 0..n {
+                    let fd = if point { FACES[f] } else { dir }
+                    let up: core.V3 = if point { if fd.y.abs() > 0.5 { core.v3(0.0, 0.0, 1.0) } else { core.UP } } else { right.cross(dir) }
+                    let m = core.m4_mul(proj, 0, core.m4_look(d.pos, fd, up), 0)
+                    for k in 0u64..16 { l.all[id].vps.push(m[k]) }
+                }
+            }
+            for f in 0..n {
+                let q = (vn + f) * VF
+                for k in 0u64..16 { l.views[q + k] = l.all[id].vps[f * 16 + k] }
+                l.set_view_layer(vn + f, if hero { -1 } else { l.all[id].layer + f.to_i32() })
+                l.views[q + 17] = near
+                l.views[q + 18] = tan
+                l.views[q + 19] = 1.0 / res.to_f32()
+            }
+            vn += n
+        }
+        l.all[id].view0 = sh
+        l.data[o + 19] = bits(sh.cast_unsigned())
+        let flags: u32 = 0
+        if hero { flags = flags | 1 }
+        if point && sh >= 0 { flags = flags | 2 }
+        if i < 2 && !hero { flags = flags | 4 }
+        if l.all[id].soft { flags = flags | 8 }
+        if l.all[id].muzzle { flags = flags | 16 }
+        l.data[o + 20] = bits(flags)
+        l.data[o + 21] = bits(d.group)
+        l.data[o + 22] = if l.all[id].radius >= 0.0 { l.all[id].radius } else { if hero { 0.022 } else { if point { if d.flicker == core.Flicker.Fire { 0.22 } else { 0.05 } } else { if rect { 0.12 } else { 0.04 } } } }
+        l.data[o + 23] = 0.0
+        if hero { l.hero_index = i.to_i32() }
+    }
+    l.count = l.active.len().to_u32()
+    l.n_views = vn.to_u32()
+}
+fn side_of(dir: core.V3) -> core.V3 { dir.cross(if dir.y.abs() > 0.99 { core.v3(1.0, 0.0, 0.0) } else { core.UP }).norm() }
+/// overwrites the layer of a view (moving casters live in a borrowed layer)
+pub fn Lights.set_view_layer(mut l: Lights, view: u64, layer: i32) { l.views[view * VF + 16] = bits(layer.cast_unsigned()) }
+
+@inline fn fr(x: f64) -> f64 { x - x.floor() }
+@inline fn h1(n: f64) -> f64 { fr((n * 127.1 + 11.7).sin() * 43758.5453) }
+/// smooth noise over time
+fn vn(t: f64, s: f64) -> f64 {
+    let i = t.floor()
+    let f = t - i
+    let u = f * f * (3.0 - 2.0 * f)
+    h1(i + s * 57.0) * (1.0 - u) + h1(i + 1.0 + s * 57.0) * u
+}
+/// brightness factor of a flickering lamp at time `t`
+pub fn flicker(kind: core.Flicker, seed: f64, t: f64) -> f64 {
+    match kind {
+        .Steady => 1.0
+        .Fluoro => {
+            let buzz = 0.97 + 0.03 * vn(t * 24.0, seed + 3.0)
+            if vn(t * 0.35, seed) < 0.80 { return buzz }
+            let b = h1((t * 17.0).floor() + seed * 31.0)
+            if b < 0.35 { 0.08 } else { if b < 0.55 { 0.5 } else { buzz } }
+        }
+        .Broken => {
+            if vn(t * 0.55, seed + 9.0) < 0.42 { return 0.012 + 0.02 * h1((t * 9.0).floor() + seed) }
+            let b = h1((t * 21.0).floor() + seed * 13.0)
+            if b < 0.42 { 0.03 } else { if b < 0.6 { 0.35 } else { 0.95 } }
+        }
+        .Fire => 0.62 + 0.36 * vn(t * 5.1, seed) + 0.26 * vn(t * 11.7, seed + 5.0) + 0.12 * vn(t * 23.0, seed + 8.0) - 0.12
+        .Pulse => 0.30 + 0.70 * (0.5 + 0.5 * (t * 2.1 + seed).sin()).pow(1.6)
+    }
+}

@@ -1,0 +1,864 @@
+/// Models on the GPU, instances, culling + batching, GPU skinning. Port of src/engine/scene.ts.
+///
+/// A node instance is known by its slot: the same number indexes `Scene.nodes`, the CPU copy `data` and the GPU instance buffer.
+namespace engine
+
+/// levels of detail per mesh part: the full mesh and one per step
+const LV: u64 = 6
+/// numbers per GPU instance
+const INST_F: u64 = 32
+/// visible-slot list, shared by all views of a frame
+const VIS_MAX: u64 = 262144
+
+const K_SKIN: u32 = 1
+const K_HAIR: u32 = 3
+const K_EMISSIVE: u32 = 4
+const K_GLASS: u32 = 6
+
+@derive(Copy)
+struct Lod { first: u32 = 0, count: u32 = 0, err: f32 = 0.0 }
+/// one mesh part of a model; lods[0] = full detail, err = deviation in model metres
+struct Prim { base: u32, nv: u32, mat: u32, min: core.V3, max: core.V3, n_lod: u64, lods: [Lod; 6] }
+/// merged index ranges of a skinned model for shadow maps: everything but hair, and everything
+@derive(Copy)
+struct Depth { first: u32 = 0, body: u32 = 0, all: u32 = 0, err: f32 = 0.0 }
+/// GPU side of `Engine.models[same index]`
+struct ModelGpu {
+    ready: bool = false
+    /// drawn once by `prepare`; false for the level's glass
+    listed: bool = true
+    id: u32 = 0
+    pos: u32 = 0
+    attr: u32 = 0
+    idx: u32 = 0
+    idx_bytes: u32 = 0
+    skin: u32 = 0
+    nv: u32 = 0
+    has_skin: bool = false
+    /// joints of all skins together
+    pal_n: u32 = 0
+    prims: Vec<Prim> = []
+    /// first part of each mesh, one more at the end
+    mesh_at: Vec<u32> = []
+    skin_bg: [u32; 2] = [0, 0]
+    skin_ver: u32 = 0
+    /// empty until the LODs are there
+    depth: Vec<Depth> = []
+}
+
+@derive(Copy)
+struct NodeI {
+    inst: u32 = 0
+    node: u32 = 0
+    prim: u32 = 0
+    batch: u32 = 0
+    skinned: bool = false
+    /// first vertex in the skinned buffer, -1 = none held
+    skin_base: i32 = -1
+    min: core.V3 = core.V3 {}
+    max: core.V3 = core.V3 {}
+    scale: f32 = 1.0
+    occ: bool = false
+    occ_f: u32 = 0
+}
+
+struct Batch {
+    used: bool = true
+    model: u32
+    prim: u32
+    mat: u32
+    page: i32
+    vm: bool
+    skinned: bool
+    mask: bool
+    blend: bool
+    is_static: bool
+    items: Vec<u32>
+    sort: f64
+    key: u64
+}
+
+/// what the engine remembers of `Engine.instances[same index]`
+struct InstS {
+    on: bool = false
+    nodes: Vec<u32> = []
+    fresh: bool = true
+    is_static: bool = false
+    page: i32 = -1
+    vm: bool = false
+    diss: bool = false
+    skinned: bool = false
+    first_skin: u32 = 0
+    skin_range: i32 = -1
+    pal_base: i32 = -1
+    pal_n: u32 = 0
+    wound_slot: i32 = -1
+    settle: u32 = 0
+    skin_stamp: u32 = 0
+    /// skinned vertices on the GPU match the pose and carry zero motion
+    still: bool = false
+    skin_ver: u32 = 0
+    hid_n: u32 = 0
+}
+
+@derive(Copy)
+struct Span { o: u32, n: u32 }
+
+@derive(Copy)
+struct Draw { b: u32, first: u32, n: u32, lod: u32 }
+/// a skinned shadow caster: instance, its place in the visible list, merged range
+@derive(Copy)
+struct SkinDraw { inst: u32, vis: u32, d: Depth }
+/// what `Scene.collect` looks for
+@derive(Copy)
+struct Want {
+    still: bool = true
+    moving: bool = true
+    skinned: bool = true
+    /// casters only
+    shadow: bool = false
+    /// leave out what the camera cannot see
+    eye: bool = true
+    /// 0 = no limit, else the distance from `gfx.LodView.c`
+    range: f32 = 0.0
+}
+struct Lists { main: Vec<Draw> = [], vm: Vec<Draw> = [], glass: Vec<Draw> = [] }
+fn Lists.clear(mut l: Lists) {
+    l.main.clear()
+    l.vm.clear()
+    l.glass.clear()
+}
+@derive(Copy)
+struct Cand { i: u32, first: bool, changed: bool }
+@derive(Copy)
+struct SkinCmd { model: u32, off: u32, n: u32 }
+
+struct Scene {
+    gm: Vec<ModelGpu> = []
+    mats: Mats = Mats {}
+    lod_waits: Vec<LodWait> = []
+    nodes: Vec<NodeI> = []
+    st: Vec<InstS> = []
+    batches: Vec<Batch> = []
+    free_batches: Vec<u32> = []
+    by_key: Map<u64, u64> = Map.new()
+    /// batches in drawing order
+    order: Vec<u32> = []
+    sorted: bool = false
+    next_id: u32 = 1
+    // CPU copies
+    data: Vec<f32> = []
+    wound_data: Vec<f32> = []
+    pal_data: Vec<f32> = []
+    vis: Vec<u32> = []
+    vis_lod: Vec<u8> = []
+    vis_n: u64 = 0
+    // GPU buffers
+    inst: gfx.GrowBuf = gfx.GrowBuf {}
+    visb: gfx.GrowBuf = gfx.GrowBuf {}
+    wounds: gfx.GrowBuf = gfx.GrowBuf {}
+    skinned: gfx.GrowBuf = gfx.GrowBuf {}
+    pal: [u32; 2] = [0, 0]
+    pal_size: u32 = 0
+    pal_ver: u32 = 1
+    skin_params: u32 = 0
+    sp: Vec<u32> = []
+    // slots
+    free_slots: Vec<u32> = []
+    free_wounds: Vec<u32> = []
+    wound_n: u32 = 0
+    dirty: Vec<u32> = []
+    queued: Vec<u32> = []
+    skin_free: Vec<Span> = [Span { o: 0, n: 268435456 }]
+    pal_free: Vec<Span> = [Span { o: 0, n: 16777216 }]
+    pal_hi: u32 = 0
+    cand: Vec<Cand> = []
+    jobs: Vec<Cand> = []
+    cmds: Vec<SkinCmd> = []
+    // layouts, groups
+    mat_bgl: u32 = 0
+    draw_bgl: u32 = 0
+    skin_bgl: u32 = 0
+    skin_pipe: u32 = 0
+    draw_bg: u32 = 0
+    draw_ver: u32 = 0
+    // state
+    static_version: u32 = 0
+    parity: u64 = 0
+    frame: u32 = 0
+    tris: f64 = 0.0
+    draws: u32 = 0
+    /// instances shown to the GPU
+    count: u32 = 0
+    tmp_s: Vec<u32> = []
+    tmp_l: Vec<u8> = []
+}
+
+fn Scene.init(mut s: Scene, mut g: gfx.Gpu) needs { host.Js } {
+    s.data = Vec.filled(INST_F * 4096, 0.0)
+    s.wound_data = Vec.filled(256 * 48, 0.0)
+    s.pal_data = Vec.filled(12 * 4096, 0.0)
+    s.vis = Vec.filled(VIS_MAX, 0)
+    s.vis_lod = Vec.filled(VIS_MAX, 0)
+    s.sp = Vec.filled(512 * 64, 0)
+    s.inst = gfx.GrowBuf.new(mut g, "instances", (INST_F * 4 * 4096).to_u32(), host.B_STORAGE)
+    s.visb = gfx.GrowBuf.new(mut g, "visible", (VIS_MAX * 4).to_u32(), host.B_STORAGE)
+    s.wounds = gfx.GrowBuf.new(mut g, "wounds", 256 * 192, host.B_STORAGE)
+    s.skinned = gfx.GrowBuf.new(mut g, "skinned", 40 * 400000, host.B_STORAGE | host.B_VERTEX)
+    s.pal_size = 48 * 4096
+    s.pal = [g.buffer("palette0", s.pal_size, host.B_STORAGE), g.buffer("palette1", s.pal_size, host.B_STORAGE)]
+    s.skin_params = g.buffer("skinParams", 512 * 256, host.B_UNIFORM)
+    let m = gfx.Layout {}
+    m.buf(0, 3, "uniform")
+    for b in 1u32..6 { m.tex(b, 2, "float", "2d") }
+    m.samp(6, 2, "filtering")
+    s.mat_bgl = m.make("material")
+    let d = gfx.Layout {}
+    d.buf(0, 3, "read-only-storage")
+    d.buf(1, 1, "read-only-storage")
+    d.buf(2, 2, "read-only-storage")
+    d.tex(3, 2, "float", "2d")
+    s.draw_bgl = d.make("draw")
+    let k = gfx.Layout {}
+    k.raw("{\"binding\":0,\"visibility\":4,\"buffer\":{\"type\":\"uniform\",\"hasDynamicOffset\":true,\"minBindingSize\":32}}")
+    for b in 1u32..6 { k.buf(b, 4, "read-only-storage") }
+    k.buf(6, 4, "storage")
+    s.skin_bgl = k.make("skin")
+    s.skin_pipe = gfx.compute_pipeline("skin", gfx.pipeline_layout([s.skin_bgl]), g.shader("skin", "skin", []), "main")
+}
+
+// ── slots and ranges ──
+
+fn grow_f32(mut v: Vec<f32>, n: u64) {
+    if v.len() >= n { return }
+    let to: u64 = if v.len() * 2 > n { v.len() * 2 } else { n }
+    v.reserve(to - v.len())
+    while v.len() < to { v.push(0.0) }
+}
+fn Scene.new_slot(mut s: Scene) -> u32 {
+    if s.free_slots.try_pop() is .Some(x) {
+        s.nodes[x.to_u64()] = NodeI {}
+        return x
+    }
+    s.nodes.push(NodeI {})
+    grow_f32(mut s.data, s.nodes.len() * INST_F)
+    (s.nodes.len() - 1).to_u32()
+}
+/// slot for something that never moves and has no pose (world.blood)
+fn Scene.static_slot(mut s: Scene, w: [f32; 16]) -> u32 {
+    let k = s.new_slot()
+    let o = k.to_u64() * INST_F
+    put_rows(w, mut s.data, o)
+    put_rows(w, mut s.data, o + 12)
+    let rest: [f32; 8] = [1.0, 1.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0]
+    for i in 0u64..8 { s.data[o + 24 + i] = rest[i] }
+    s.queued.push(k)
+    k
+}
+/// a column-major matrix as three rows
+@inline fn put_rows(w: [f32; 16], mut d: [f32], o: u64) {
+    for r in 0u64..3 {
+        d[o + r * 4] = w[r]
+        d[o + r * 4 + 1] = w[4 + r]
+        d[o + r * 4 + 2] = w[8 + r]
+        d[o + r * 4 + 3] = w[12 + r]
+    }
+}
+fn alloc(mut f: Vec<Span>, n: u32) -> i32 {
+    for i in 0..f.len() {
+        if f[i].n >= n {
+            let o = f[i].o
+            f[i] = Span { o: o + n, n: f[i].n - n }
+            return o.to_i32()
+        }
+    }
+    -1
+}
+fn give_back(mut f: Vec<Span>, o: u32, n: u32) {
+    let at: u64 = 0
+    while at < f.len() && f[at].o < o { at += 1 }
+    f.push(Span { o, n })
+    let i = f.len() - 1
+    while i > at {
+        f.swap(i, i - 1)
+        i -= 1
+    }
+    let k: u64 = 0
+    while k + 1 < f.len() {
+        if f[k].o + f[k].n == f[k + 1].o {
+            f[k] = Span { o: f[k].o, n: f[k].n + f[k + 1].n }
+            let _ = f.try_remove(k + 1)
+        } else { k += 1 }
+    }
+}
+
+// ── instances ──
+
+/// takes instance `i` in once its model is there; false = not yet
+fn Scene.take_in(mut s: Scene, i: u64, it: Instance, models: Vec<ModelSlot>) -> bool {
+    let m = it.model.to_u64()
+    if m >= s.gm.len() || !s.gm[m].ready { return false }
+    s.st[i].on = true
+    s.st[i].fresh = true
+    s.count += 1
+    for ni in 0..models[m].data.nodes.len() {
+        let me = models[m].data.nodes[ni].mesh
+        if me < 0 { continue }
+        let sk = models[m].data.nodes[ni].skin >= 0
+        for p in s.gm[m].mesh_at[me.to_u64()]..s.gm[m].mesh_at[me.to_u64() + 1] {
+            let k = s.new_slot()
+            s.nodes[k.to_u64()] = NodeI { inst: i.to_u32(), node: ni.to_u32(), prim: p, skinned: sk }
+            if sk && !s.st[i].skinned {
+                s.st[i].skinned = true
+                s.st[i].first_skin = k
+            }
+            s.st[i].nodes.push(k)
+        }
+    }
+    if s.st[i].skinned { s.st[i].pal_n = s.gm[m].pal_n }
+    s.attach(i, it)
+    if s.st[i].is_static { s.static_version += 1 }
+    true
+}
+/// forgets instance `i`; no GPU call
+fn Scene.remove(mut s: Scene, i: u64, model: u32) {
+    if i >= s.st.len() { return }
+    if s.st[i].on {
+        s.detach(i)
+        for q in 0..s.st[i].nodes.len() { s.free_slots.push(s.st[i].nodes[q]) }
+        s.drop_skin(i, model)
+        if s.st[i].wound_slot >= 0 { s.free_wounds.push(s.st[i].wound_slot.to_u32()) }
+        if s.st[i].is_static { s.static_version += 1 }
+        s.count -= 1
+    }
+    s.st[i] = InstS {}
+}
+/// a hidden skinned instance (zombies carry three detail tiers) gives its vertex range back after a second
+fn Scene.hold_skin(mut s: Scene, i: u64, model: u32) {
+    if s.st[i].skin_range >= 0 { return }
+    let r = alloc(mut s.skin_free, s.gm[model.to_u64()].nv)
+    s.st[i].skin_range = r
+    s.st[i].pal_base = alloc(mut s.pal_free, s.st[i].pal_n)
+    s.st[i].still = false
+    s.st[i].skin_stamp = 0
+    for q in 0..s.st[i].nodes.len() {
+        let k = s.st[i].nodes[q].to_u64()
+        if s.nodes[k].skinned { s.nodes[k].skin_base = r }
+    }
+}
+fn Scene.drop_skin(mut s: Scene, i: u64, model: u32) {
+    if s.st[i].skin_range < 0 { return }
+    give_back(mut s.skin_free, s.st[i].skin_range.to_u32(), s.gm[model.to_u64()].nv)
+    give_back(mut s.pal_free, s.st[i].pal_base.to_u32(), s.st[i].pal_n)
+    s.st[i].skin_range = -1
+    s.st[i].pal_base = -1
+    for q in 0..s.st[i].nodes.len() { s.nodes[s.st[i].nodes[q].to_u64()].skin_base = -1 }
+}
+fn Scene.attach(mut s: Scene, i: u64, it: Instance) {
+    let vm = it.layer == Layer.Viewmodel
+    let diss = it.dissolve > 0.0
+    s.st[i].vm = vm
+    s.st[i].diss = diss
+    let is_static = s.st[i].is_static
+    let page = s.st[i].page
+    let m = it.model.to_u64()
+    for q in 0..s.st[i].nodes.len() {
+        let slot = s.st[i].nodes[q]
+        let sk = s.nodes[slot.to_u64()].skinned
+        let prim = s.nodes[slot.to_u64()].prim
+        let key = (((it.model.to_u64() * 4096 + prim.to_u64()) * 16 + (page + 1).to_u64()) * 8 + (if is_static { 4u64 } else { 0u64 }) + (if vm { 2u64 } else { 0u64 }) + (if diss { 1u64 } else { 0u64 })) * 33554432 + (if sk { slot.to_u64() + 1 } else { 0u64 })
+        let b: u64 = if s.by_key.get_view(key) is .Some(x) { x.to_owned() } else { NONE }
+        if b == NONE {
+            let mat = s.gm[m].prims[prim.to_u64()].mat
+            let mt = s.mats_look(mat)
+            let nb = Batch { model: it.model, prim, mat, page, vm, skinned: sk, mask: mt.mask || diss, blend: mt.blend, is_static, items: [], sort: (if mt.mask { 1.0e9 } else { 0.0 }) + (if sk { 5.0e8 } else { 0.0 }) + mt.id.to_f64() * 1000.0 + s.gm[m].id.to_f64(), key }
+            if s.free_batches.try_pop() is .Some(f) {
+                b = f.to_u64()
+                s.batches[b] = nb
+            } else {
+                b = s.batches.len()
+                s.batches.push(nb)
+            }
+            s.by_key.insert(key, b)
+            s.order.push(b.to_u32())
+            s.sorted = false
+        }
+        s.nodes[slot.to_u64()].batch = b.to_u32()
+        s.batches[b].items.push(slot)
+    }
+}
+const NONE: u64 = 0xffffffff
+fn Scene.detach(mut s: Scene, i: u64) {
+    for q in 0..s.st[i].nodes.len() {
+        let slot = s.st[i].nodes[q]
+        let b = s.nodes[slot.to_u64()].batch
+        let bi = b.to_u64()
+        let at: u64 = 0
+        while at < s.batches[bi].items.len() && s.batches[bi].items[at] != slot { at += 1 }
+        let _ = s.batches[bi].items.try_remove(at)
+        if s.batches[bi].items.is_empty() {
+            let _ = s.by_key.shift_remove(s.batches[bi].key)
+            s.batches[bi].used = false
+            s.free_batches.push(b)
+            let o: u64 = 0
+            while o < s.order.len() && s.order[o] != b { o += 1 }
+            let _ = s.order.try_remove(o)
+        }
+    }
+}
+
+// ── per frame ──
+
+@inline fn off(a: f32, b: f32) -> bool { (a - b).abs() > 0.0001 }
+
+/// Refreshes matrices, bounds and skins of everything that changed, and uploads it.
+fn Scene.update(mut s: Scene, mut g: gfx.Gpu, mut insts: Vec<Instance>, models: Vec<ModelSlot>, cam: core.V3, pl: [f32; 20]) needs { host.Js } {
+    s.frame += 1
+    s.parity = 1 - s.parity
+    s.vis_n = 0
+    s.dirty.clear()
+    s.dirty.append_copy(s.queued)
+    s.queued.clear()
+    s.jobs.clear()
+    s.cand.clear()
+    while s.st.len() < insts.len() { s.st.push(InstS {}) }
+    for i in 0..insts.len() {
+        if !insts[i].used { continue }
+        if !s.st[i].on && !s.take_in(i, insts[i], models) { continue }
+        let m = insts[i].model.to_u64()
+        if !insts[i].visible {
+            if s.st[i].skin_range >= 0 {
+                s.st[i].hid_n += 1
+                if s.st[i].hid_n > 60 { s.drop_skin(i, m.to_u32()) }
+            } else { if s.st[i].hid_n == 0 { s.st[i].hid_n = 1 } }
+            continue
+        }
+        if s.st[i].hid_n > 0 {
+            // back in view: no motion from where it was hidden
+            s.st[i].hid_n = 0
+            s.st[i].fresh = true
+        }
+        if s.st[i].skinned { s.hold_skin(i, m.to_u32()) }
+        if s.st[i].is_static && insts[i].moved && !s.st[i].fresh {
+            s.detach(i)
+            s.st[i].is_static = false
+            s.attach(i, insts[i])
+            s.static_version += 1
+        }
+        if s.st[i].vm != (insts[i].layer == Layer.Viewmodel) || s.st[i].diss != (insts[i].dissolve > 0.0) {
+            s.detach(i)
+            s.attach(i, insts[i])
+        }
+        if s.st[i].nodes.is_empty() { continue }
+        let posed = insts[i].pose.len() > 0
+        let o0 = s.st[i].nodes[0].to_u64() * INST_F + 24
+        let t = insts[i].tint
+        let live = posed || insts[i].moved || s.st[i].fresh || s.st[i].settle > 0 || insts[i].wounds.len() > 0 || off(s.data[o0], t[0]) || off(s.data[o0 + 1], t[1]) || off(s.data[o0 + 2], t[2]) || off(s.data[o0 + 3], t[3]) || off(s.data[o0 + 4], insts[i].emissive_boost) || off(s.data[o0 + 5], insts[i].bloodiness) || off(s.data[o0 + 6], insts[i].dissolve)
+        if !live { continue }
+        if insts[i].moved || posed { s.st[i].settle = 2 } else { if s.st[i].settle > 0 { s.st[i].settle -= 1 } }
+        let nw = s.put_wounds(i, insts[i].wounds)
+        if posed { s.place(i, insts[i], insts[i].pose, models[m].data, nw) } else { s.place(i, insts[i], models[m].data.rest_pose, models[m].data, nw) }
+        s.st[i].fresh = false
+        insts[i].moved = false
+    }
+    s.pick_skins(mut g, insts, models, cam, pl)
+    s.write_dirty(mut g)
+}
+
+fn Scene.put_wounds(mut s: Scene, i: u64, w: [f32]) -> u32 {
+    if w.len() == 0 { return 0 }
+    if s.st[i].wound_slot < 0 {
+        let k: u32 = if s.free_wounds.try_pop() is .Some(x) { x } else {
+            s.wound_n += 1
+            s.wound_n - 1
+        }
+        s.st[i].wound_slot = k.to_i32()
+        grow_f32(mut s.wound_data, (k.to_u64() + 1) * 48)
+    }
+    let base = s.st[i].wound_slot.to_u64() * 48
+    let n: u64 = if w.len() / 4 < 12 { w.len() / 4 } else { 12 }
+    let k: u64 = 0
+    for q in 0..n {
+        if w[q * 4 + 3] <= 0.0 { continue }
+        for c in 0u64..4 { s.wound_data[base + k * 4 + c] = w[q * 4 + c] }
+        k += 1
+    }
+    k.to_u32()
+}
+
+/// writes the GPU record and the world bounds of every node of instance `i`
+fn Scene.place(mut s: Scene, i: u64, it: Instance, pose: [f32], md: model.Model, nw: u32) {
+    let fresh = s.st[i].fresh
+    let wound: u32 = if s.st[i].wound_slot > 0 { s.st[i].wound_slot.to_u32() } else { 0 }
+    let flags = (if s.st[i].is_static { 0u32 } else { 1u32 }) | (if s.st[i].vm { 2u32 } else { 0u32 }) | (nw << 8) | (wound << 16)
+    let m = it.model.to_u64()
+    let sc = scale_of(it.transform)
+    // bind-pose bounds say nothing about a posed body: all its parts share the box around the joints
+    let has_box = false
+    let jb = (core.ZERO, core.ZERO)
+    for q in 0..s.st[i].nodes.len() {
+        let slot = s.st[i].nodes[q]
+        let k = slot.to_u64()
+        let o = k * INST_F
+        if !fresh {
+            for c in 0u64..12 { s.data[o + 12 + c] = s.data[o + c] }
+        }
+        let sk = s.nodes[k].skin_base >= 0
+        let w: [f32; 16] = if sk { it.transform } else { core.m4_mul(it.transform, 0, pose, s.nodes[k].node.to_u64() * 16) }
+        put_rows(w, mut s.data, o)
+        if fresh { put_rows(w, mut s.data, o + 12) }
+        for c in 0u64..4 { s.data[o + 24 + c] = it.tint[c] }
+        s.data[o + 28] = it.emissive_boost
+        s.data[o + 29] = it.bloodiness
+        s.data[o + 30] = it.dissolve
+        s.data[o + 31] = std.f32.from_bits(flags)
+        s.dirty.push(slot)
+        if sk {
+            if !has_box {
+                has_box = true
+                let (a, b) = joint_bounds(md.skins, pose)
+                jb = move_box(w, a, b)
+            }
+            s.nodes[k].min = jb.0
+            s.nodes[k].max = jb.1
+            s.nodes[k].scale = sc
+        } else {
+            let p = s.nodes[k].prim.to_u64()
+            let (a, b) = move_box(w, s.gm[m].prims[p].min, s.gm[m].prims[p].max)
+            s.nodes[k].min = a
+            s.nodes[k].max = b
+            s.nodes[k].scale = scale_of(w)
+        }
+    }
+}
+fn joint_bounds(skins: Vec<model.Skin>, pose: [f32]) -> (core.V3, core.V3) {
+    let lo = core.v3(1.0e9, 1.0e9, 1.0e9)
+    let hi = core.v3(-1.0e9, -1.0e9, -1.0e9)
+    for k in skins {
+        for j in k.joints {
+            let p = core.v3_from(pose, j.to_u64() * 16 + 12)
+            lo = lo.min(p)
+            hi = hi.max(p)
+        }
+    }
+    let e = hi.sub(lo)
+    let m = core.clamp(core.maxf(e.x, core.maxf(e.y, e.z)) * 0.2, 0.05, 0.4)
+    let d = core.v3(m, m, m)
+    (lo.sub(d), hi.add(d))
+}
+
+/// Joint matrices of the skins that can be seen or are near, and the list of those whose vertices need the GPU.
+/// A pose that did not move is skinned once more with prev = cur (zero motion vectors), then left alone: sleeping corpses cost nothing.
+fn Scene.pick_skins(mut s: Scene, mut g: gfx.Gpu, insts: Vec<Instance>, models: Vec<ModelSlot>, cam: core.V3, pl: [f32; 20]) needs { host.Js } {
+    let hi: u32 = 0
+    for i in 0..insts.len() {
+        if !insts[i].used || s.st[i].skin_range < 0 || !insts[i].visible { continue }
+        let fs = s.st[i].first_skin.to_u64()
+        let mn = s.nodes[fs].min
+        let mx = s.nodes[fs].max
+        let dx = (mn.x + mx.x) * 0.5 - cam.x
+        let dz = (mn.z + mx.z) * 0.5 - cam.z
+        if dx * dx + dz * dz > 144.0 && !gfx.inside(pl, mn, mx) { continue }
+        let first = s.st[i].skin_stamp + 1 != s.frame || s.st[i].skin_stamp == 0
+        s.st[i].skin_stamp = s.frame
+        let m = insts[i].model.to_u64()
+        let b0 = s.st[i].pal_base.to_u64()
+        let top = b0 + s.st[i].pal_n.to_u64()
+        grow_f32(mut s.pal_data, top * 12)
+        let changed = if insts[i].pose.len() > 0 { palette(models[m].data.skins, insts[i].pose, mut s.pal_data, b0 * 12) } else { palette(models[m].data.skins, models[m].data.rest_pose, mut s.pal_data, b0 * 12) }
+        if top.to_u32() > s.pal_hi { s.pal_hi = top.to_u32() }
+        let end = s.st[i].skin_range.to_u32() + s.gm[m].nv
+        if end > hi { hi = end }
+        s.cand.push(Cand { i: i.to_u32(), first, changed })
+    }
+    let _ = s.skinned.ensure(mut g, hi * 40)
+    if s.pal_hi * 48 > s.pal_size {
+        for k in 0u64..2 { g.drop_buffer(mut s.pal[k], s.pal_size) }
+        while s.pal_size < s.pal_hi * 48 { s.pal_size = s.pal_size * 2 }
+        s.pal = [g.buffer("palette0", s.pal_size, host.B_STORAGE), g.buffer("palette1", s.pal_size, host.B_STORAGE)]
+        s.pal_ver += 1
+    }
+    let ver = s.skin_version()
+    for q in 0..s.cand.len() {
+        let c = s.cand[q]
+        let i = c.i.to_u64()
+        let lost = s.st[i].skin_ver != ver
+        if !c.changed && s.st[i].still && !lost { continue }
+        s.st[i].still = !c.changed || c.first || lost
+        s.st[i].skin_ver = ver
+        s.jobs.push(Cand { first: c.first || lost, ..c })
+    }
+}
+fn Scene.skin_version(s: Scene) -> u32 { (s.skinned.version + 1) * 1000 + s.pal_ver }
+/// joint matrices as rows; true when one moved
+fn palette(skins: Vec<model.Skin>, pose: [f32], mut out: [f32], o0: u64) -> bool {
+    let changed = false
+    let o = o0
+    for k in skins {
+        for j in 0..k.joints.len() {
+            let w = core.m4_mul(pose, k.joints[j].to_u64() * 16, k.inverse_bind, j * 16)
+            for r in 0u64..3 {
+                for c in 0u64..4 {
+                    let x = w[c * 4 + r]
+                    let q = o + r * 4 + c
+                    if (out[q] - x).abs() > 0.00001 { changed = true }
+                    out[q] = x
+                }
+            }
+            o += 12
+        }
+    }
+    changed
+}
+fn Scene.write_dirty(mut s: Scene, mut g: gfx.Gpu) needs { host.Js } {
+    if s.inst.ensure(mut g, (s.nodes.len() * INST_F * 4).to_u32()) {
+        s.dirty.clear()
+        for i in 0..s.nodes.len() { s.dirty.push(i.to_u32()) }
+    }
+    std.slice.sort_u32(mut s.dirty)
+    let n = s.dirty.len()
+    let a: u64 = 0
+    while a < n {
+        let e = a
+        while e + 1 < n && s.dirty[e + 1] - s.dirty[e] <= 4 { e += 1 }
+        let from = s.dirty[a].to_u64() * INST_F
+        host.Js.gpu_write_f32(s.inst.buf, (from * 4).to_u32(), s.data[from..(s.dirty[e].to_u64() + 1) * INST_F])
+        a = e + 1
+    }
+    if s.wound_n > 0 {
+        let _ = s.wounds.ensure(mut g, (s.wound_data.len() * 4).to_u32())
+        host.Js.gpu_write_f32(s.wounds.buf, 0, s.wound_data[0..s.wound_n.to_u64() * 48])
+    }
+}
+
+fn Scene.encode_skin(mut s: Scene, mut g: gfx.Gpu, enc: u32, insts: Vec<Instance>, models: Vec<ModelSlot>) needs { host.Js } {
+    if s.jobs.is_empty() { return }
+    host.Js.gpu_write_f32(s.pal[s.parity], 0, s.pal_data[0..s.pal_hi.to_u64() * 12])
+    s.cmds.clear()
+    let k: u64 = 0
+    for q in 0..s.jobs.len() {
+        let i = s.jobs[q].i.to_u64()
+        let m = insts[i].model.to_u64()
+        let b0 = s.st[i].pal_base.to_u64()
+        if s.jobs[q].first { host.Js.gpu_write_f32(s.pal[1 - s.parity], (b0 * 48).to_u32(), s.pal_data[b0 * 12..(b0 + s.st[i].pal_n.to_u64()) * 12]) }
+        for x in 0..s.st[i].nodes.len() {
+            let nd = s.nodes[s.st[i].nodes[x].to_u64()]
+            if nd.skin_base < 0 || k >= 512 { continue }
+            // where the joints of this node's skin start
+            let po = b0
+            for z in 0..models[m].data.nodes[nd.node.to_u64()].skin.to_u64() { po += models[m].data.skins[z].joints.len() }
+            let p = nd.prim.to_u64()
+            let base = s.gm[m].prims[p].base
+            let nv = s.gm[m].prims[p].nv
+            s.sp[k * 64] = base
+            s.sp[k * 64 + 1] = nd.skin_base.to_u32() + base
+            s.sp[k * 64 + 2] = nv
+            s.sp[k * 64 + 3] = po.to_u32()
+            s.cmds.push(SkinCmd { model: m.to_u32(), off: (k * 256).to_u32(), n: nv })
+            k += 1
+        }
+    }
+    host.Js.gpu_write_u32(s.skin_params, 0, s.sp[0..k * 64])
+    let p = host.Js.begin_compute(enc, "skin", g.timer.query_set, g.timer.pass("skin"))
+    host.Js.pass_pipeline(p, s.skin_pipe)
+    let ver = s.skin_version()
+    for q in 0..s.cmds.len() {
+        let c = s.cmds[q]
+        let m = c.model.to_u64()
+        if s.gm[m].skin_ver != ver {
+            for z in 0u64..2 { host.release(mut s.gm[m].skin_bg[z]) }
+            s.gm[m].skin_ver = ver
+        }
+        if s.gm[m].skin_bg[s.parity] == 0 {
+            let e = gfx.Group {}
+            e.part(0, s.skin_params, 0, 32)
+            e.buf(1, s.gm[m].pos)
+            e.buf(2, s.gm[m].attr)
+            e.buf(3, s.gm[m].skin)
+            e.buf(4, s.pal[s.parity])
+            e.buf(5, s.pal[1 - s.parity])
+            e.buf(6, s.skinned.buf)
+            s.gm[m].skin_bg[s.parity] = e.make("skin", s.skin_bgl)
+        }
+        host.Js.pass_group_dyn(p, 0, s.gm[m].skin_bg[s.parity], [c.off])
+        host.Js.pass_dispatch(p, (c.n + 63) / 64, 1, 1)
+    }
+    host.Js.pass_end(p)
+}
+
+/// bind group 1 of everything that draws instances
+fn Scene.draw_group(mut s: Scene, detail_view: u32) -> u32 needs { host.Js } {
+    let v = (s.inst.version + 1) * 1000 + s.wounds.version
+    if s.draw_bg == 0 || v != s.draw_ver {
+        host.release(mut s.draw_bg)
+        s.draw_ver = v
+        let e = gfx.Group {}
+        e.buf(0, s.inst.buf)
+        e.buf(1, s.visb.buf)
+        e.buf(2, s.wounds.buf)
+        e.res(3, detail_view)
+        s.draw_bg = e.make("draw", s.draw_bgl)
+    }
+    s.draw_bg
+}
+
+/// the camera's answer for a node, asked once per frame
+fn Scene.hidden(mut s: Scene, mut occ: gfx.Occlusion, k: u64) -> bool {
+    if s.nodes[k].occ_f != s.frame {
+        s.nodes[k].occ_f = s.frame
+        s.nodes[k].occ = occ.hidden(s.nodes[k].min, s.nodes[k].max, s.nodes[k].skin_base >= 0)
+    }
+    s.nodes[k].occ
+}
+
+/// Culls against `pl` and writes one draw per batch (and level) that has something to show, in drawing order. Shadow casters all go to `out.main`.
+fn Scene.collect(mut s: Scene, insts: Vec<Instance>, mut occ: gfx.Occlusion, pl: [f32; 20], lv: gfx.LodView, w: Want, mut out: Lists) {
+    if !s.sorted {
+        s.sort_batches()
+        s.sorted = true
+    }
+    for oi in 0..s.order.len() {
+        let bi = s.order[oi].to_u64()
+        let is_static = s.batches[bi].is_static
+        let sk = s.batches[bi].skinned
+        let vm = s.batches[bi].vm
+        let blend = s.batches[bi].blend
+        if (is_static && !w.still) || (!is_static && !w.moving) || (sk && !w.skinned) || (w.shadow && (vm || blend)) { continue }
+        let start = s.vis_n
+        let cnt = s.batches[bi].items.len()
+        if start + cnt > VIS_MAX { break }
+        let gm = s.batches[bi].model.to_u64()
+        let gp = s.batches[bi].prim.to_u64()
+        let nl = s.gm[gm].prims[gp].n_lod
+        let tol = gfx.LOD_PX * (if is_static { 1.0 } else { lv.dyn_tol })
+        let lod0: u64 = LV
+        let mixed = false
+        for q in 0..cnt {
+            let slot = s.batches[bi].items[q]
+            let k = slot.to_u64()
+            let ii = s.nodes[k].inst.to_u64()
+            if !insts[ii].visible || (w.shadow && !insts[ii].cast_shadow) { continue }
+            if s.nodes[k].skin_base >= 0 && s.st[ii].skin_stamp != s.frame { continue }
+            let mn = s.nodes[k].min
+            let mx = s.nodes[k].max
+            if !gfx.inside(pl, mn, mx) { continue }
+            if w.range > 0.0 && !gfx.sphere_box(lv.c, w.range, mn, mx) { continue }
+            let l: u64 = 0
+            if !vm {
+                let px = lv.px(mn, mx)
+                if lv.tiny(mn, mx, px) { continue }
+                if w.eye && s.hidden(mut occ, k) { continue }
+                let sp = s.nodes[k].scale * px
+                while l + 1 < nl && s.gm[gm].prims[gp].lods[l + 1].err * sp < tol { l += 1 }
+            }
+            if l != lod0 {
+                if lod0 == LV { lod0 = l } else { mixed = true }
+            }
+            s.vis[s.vis_n] = slot
+            s.vis_lod[s.vis_n] = l.to_u8()
+            s.vis_n += 1
+        }
+        let c = s.vis_n - start
+        if c == 0 { continue }
+        if !mixed {
+            push_draw(mut out, Draw { b: bi.to_u32(), first: start.to_u32(), n: c.to_u32(), lod: lod0.to_u32() }, vm, blend, w.shadow)
+            continue
+        }
+        s.tmp_s.clear()
+        s.tmp_l.clear()
+        for i in start..start + c {
+            s.tmp_s.push(s.vis[i])
+            s.tmp_l.push(s.vis_lod[i])
+        }
+        let at = start
+        for l in 0..nl {
+            let a = at
+            for i in 0..c {
+                if s.tmp_l[i].to_u64() == l {
+                    s.vis[at] = s.tmp_s[i]
+                    at += 1
+                }
+            }
+            if at > a { push_draw(mut out, Draw { b: bi.to_u32(), first: a.to_u32(), n: (at - a).to_u32(), lod: l.to_u32() }, vm, blend, w.shadow) }
+        }
+    }
+}
+@inline fn push_draw(mut out: Lists, d: Draw, vm: bool, blend: bool, shadow: bool) {
+    if shadow { out.main.push(d) } else {
+        if blend { out.glass.push(d) } else {
+            if vm { out.vm.push(d) } else { out.main.push(d) }
+        }
+    }
+}
+fn Scene.sort_batches(mut s: Scene) {
+    let keys: Vec<f64> = []
+    for b in s.batches { keys.push(b.sort) }
+    s.order.sort_by { a, b => if keys[a.to_u64()] < keys[b.to_u64()] { std.Ordering.Less } else { if keys[a.to_u64()] > keys[b.to_u64()] { std.Ordering.Greater } else { std.Ordering.Equal } } }
+}
+
+/// Skinned shadow casters, one merged range each. With `hair`, hair cards also go to that list with their alpha test.
+fn Scene.collect_skinned(mut s: Scene, insts: Vec<Instance>, mut occ: gfx.Occlusion, pl: [f32; 20], c: core.V3, r: f32, lv: gfx.LodView, eye: bool, mut hair: Vec<Draw>, mut out: Vec<SkinDraw>) {
+    for i in 0..insts.len() {
+        if !insts[i].used || !insts[i].visible || !insts[i].cast_shadow { continue }
+        if !s.st[i].skinned || s.st[i].vm || s.st[i].skin_stamp != s.frame { continue }
+        let m = insts[i].model.to_u64()
+        let nd = s.gm[m].depth.len()
+        if nd == 0 { continue }
+        let fs = s.st[i].first_skin
+        let k = fs.to_u64()
+        let mn = s.nodes[k].min
+        let mx = s.nodes[k].max
+        if !gfx.inside(pl, mn, mx) || !gfx.sphere_box(c, r, mn, mx) { continue }
+        let px = lv.px(mn, mx)
+        if lv.tiny(mn, mx, px) || s.vis_n >= VIS_MAX { continue }
+        if eye && s.hidden(mut occ, k) { continue }
+        let tol = gfx.LOD_PX * lv.dyn_tol
+        let sp = s.nodes[k].scale * px
+        let l: u64 = 0
+        while l + 1 < nd && s.gm[m].depth[l + 1].err * sp < tol { l += 1 }
+        let d = s.gm[m].depth[l]
+        let v = s.vis_n.to_u32()
+        s.vis[s.vis_n] = fs
+        s.vis_n += 1
+        out.push(SkinDraw { inst: i.to_u32(), vis: v, d })
+        if eye && d.all > d.body {
+            for q in 0..s.st[i].nodes.len() {
+                let n = s.nodes[s.st[i].nodes[q].to_u64()]
+                let p = n.prim.to_u64()
+                if s.mats_look(s.gm[m].prims[p].mat).kind != K_HAIR { continue }
+                let h: u64 = 0
+                while h + 1 < s.gm[m].prims[p].n_lod && s.gm[m].prims[p].lods[h + 1].err <= d.err + 0.000001 { h += 1 }
+                hair.push(Draw { b: n.batch, first: v, n: 1, lod: h.to_u32() })
+            }
+        }
+    }
+}
+
+/// Binds buffers and draws. Slots: rigid 0 pos, 1 attr; skinned 0 skinned, 1 attr, 2 bind pos. `bound` = model whose buffers are set, NONE at first.
+fn Scene.draw(mut s: Scene, p: u32, mut bound: u64, d: Draw) needs { host.Js } {
+    let b = d.b.to_u64()
+    let m = s.batches[b].model.to_u64()
+    if s.batches[b].skinned {
+        let base = s.nodes[s.batches[b].items[0].to_u64()].skin_base
+        host.Js.pass_vertex(p, 0, s.skinned.buf, base.to_u32() * 40)
+        host.Js.pass_vertex(p, 1, s.gm[m].attr, 0)
+        host.Js.pass_vertex(p, 2, s.gm[m].pos, 0)
+        host.Js.pass_index(p, s.gm[m].idx, true, 0)
+        bound = NONE
+    } else {
+        if bound != m {
+            host.Js.pass_vertex(p, 0, s.gm[m].pos, 0)
+            host.Js.pass_vertex(p, 1, s.gm[m].attr, 0)
+            host.Js.pass_index(p, s.gm[m].idx, true, 0)
+            bound = m
+        }
+    }
+    let k = s.batches[b].prim.to_u64()
+    let l = s.gm[m].prims[k].lods[d.lod.to_u64()]
+    host.Js.pass_draw_indexed(p, l.count, d.n, l.first, s.gm[m].prims[k].base.to_i32(), d.first)
+    s.draws += 1
+    s.tris = s.tris + (l.count / 3 * d.n).to_f64()
+}
+fn Scene.flush(mut s: Scene) needs { host.Js } {
+    if s.vis_n > 0 { host.Js.gpu_write_u32(s.visb.buf, 0, s.vis[0..s.vis_n]) }
+}

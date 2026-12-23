@@ -1,0 +1,98 @@
+/// More exports for run.mjs: decals, probe data, environments, occlusion, LOD blobs. GPU writes go to a stand-in there.
+namespace parity_gfx
+
+struct DecBox { g: gfx.Gpu, d: gfx.Decals }
+@export("pg_decals_new")
+pub fn pg_decals_new(atlas: [u8]) -> u64 needs { host.Js } {
+    let g = gfx.Gpu {}
+    let d = gfx.Decals.new(mut g)
+    d.set_index(core.json_parse(atlas))
+    std.hot.box_new<DecBox>(DecBox { g, d })
+}
+@export("pg_decals_static")
+pub fn pg_decals_static(h: u64, level: [u8], mut out: [f32]) -> u32 needs { host.Js } {
+    let .Some(b) = std.hot.try_box_take<DecBox>(h) else { return 0 }
+    let l = core.parse_level(level)
+    b.d.set_static(l.decals)
+    for i in 0..out.len() { out[i] = b.d.data[i] }
+    let n = b.d.n_static
+    std.hot.box_put<DecBox>(h, move b)
+    n
+}
+/// v: pos3 normal3 size3 rot(-99 none) life color3(-1 none) opacity grow
+@export("pg_decals_spawn")
+pub fn pg_decals_spawn(h: u64, kind: [u8], v: [f32], time: f64, slot: u32, mut out: [f32]) needs { host.Js } {
+    let .Some(b) = std.hot.try_box_take<DecBox>(h) else { return }
+    let x = core.Decal { kind: std.text.from_utf8_lossy(kind), pos: core.v3_from(v, 0), normal: core.v3_from(v, 3), size: core.v3_from(v, 6), life: v[10], opacity: v[14], grow_time: v[15] }
+    if v[9] > -99.0 { x.rot = .Some(v[9]) }
+    if v[11] >= 0.0 { x.color = .Some(core.v3_from(v, 11)) }
+    b.d.spawn(x, time)
+    let o = (gfx.NS + slot.to_u64()) * gfx.DF
+    for i in 0..gfx.DF { out[i] = b.d.data[o + i] }
+    std.hot.box_put<DecBox>(h, move b)
+}
+@export("pg_decals_cull")
+pub fn pg_decals_cull(h: u64, vp: [f32], time: f64, mut out: [u32]) -> u32 needs { host.Js } {
+    let .Some(b) = std.hot.try_box_take<DecBox>(h) else { return 0 }
+    let n = b.d.cull(vp, time)
+    for i in 0..out.len() { out[i] = b.d.ord[i] }
+    std.hot.box_put<DecBox>(h, move b)
+    n
+}
+@export("pg_fallback")
+pub fn pg_fallback(mut out: [u8]) -> u32 { put(gfx.fallback_pixels(), mut out) }
+
+@export("pg_probes")
+pub fn pg_probes(w: [u32], halves: u32, nx: u32, ny: u32, nz: u32, groups: u32, mut out: [f32]) -> u32 {
+    let d = gfx.read_probes(w, halves.to_u64(), core.Probes { dims: [nx, ny, nz], groups })
+    if out.len() == d.len() { for i in 0..d.len() { out[i] = d[i] } }
+    d.len().to_u32()
+}
+@export("pg_half")
+pub fn pg_half(mut out: [f32]) { for i in 0..out.len() { out[i] = gfx.half_to_f32(i.to_u32()) } }
+/// 12 harmonics, brightness, then the faces' bytes as numbers
+@export("pg_env")
+pub fn pg_env(k: u32, mut out: [f32]) {
+    let e = gfx.env_data(if k == 0 { gfx.Env.Studio } else { if k == 1 { gfx.Env.Dark } else { gfx.Env.Overcast } })
+    for i in 0u64..12 { out[i] = e.sh[i] }
+    out[12] = e.light
+    for i in 0..e.half.len() { out[13 + i] = e.half[i].to_f32() }
+}
+@export("pg_mean_light")
+pub fn pg_mean_light(w: [u32], n: u32) -> f32 { gfx.mean_light(w, n.to_u64()) }
+
+/// v = boxes mn3 mx3 skinned; out = 1 hidden
+@export("pg_occ")
+pub fn pg_occ(z: [f32], vp: [f32], x: f32, y: f32, zz: f32, w: u32, h: u32, pw: f32, ph: f32, k: f32, v: [f32], mut out: [f32]) -> u32 {
+    let o = gfx.Occlusion {}
+    o.set_depth(z, vp, core.v3(x, y, zz), w, h, pw, ph, k)
+    for i in 0..out.len() { out[i] = if o.hidden(core.v3_from(v, i * 7), core.v3_from(v, i * 7 + 3), v[i * 7 + 6] > 0.0) { 1.0 } else { 0.0 } }
+    o.culled
+}
+
+/// the blob of a job with two parts, as web/lods.js reads it; answers a host blob
+@export("pg_lod_job")
+pub fn pg_lod_job(pos: [f32], uv: [f32], idx: [u32]) -> u32 needs { host.Js } {
+    let p = gfx.LodPool {}
+    let j = gfx.LodJob.new()
+    j.add(pos, uv, 1, idx, gfx.LOD_PRUNE)
+    j.add(pos, [], 0, idx, gfx.LOD_LOCK | gfx.LOD_VANISH)
+    p.run(j)
+}
+/// levels, steps, deviations and lengths of an answer
+@export("pg_lod_parse")
+pub fn pg_lod_parse(w: [u32], prims: u32, mut out: [f32]) -> u32 {
+    let r = gfx.LodResult.parse(w.to_vec(), prims)
+    let o: u64 = 0
+    for p in r.parts {
+        for l in p {
+            let s: f32 = 0.0
+            for i in l.at..l.at + l.n { s = s + r.words[i].to_f32() }
+            for x in [l.step.to_f32(), l.err, l.n.to_f32(), s] {
+                out[o] = x
+                o += 1
+            }
+        }
+    }
+    o.to_u32()
+}

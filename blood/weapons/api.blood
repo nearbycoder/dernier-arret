@@ -1,0 +1,259 @@
+/// Guns, hands, grenades and the body camera. Port of src/weapons/index.ts and its helpers.
+///
+/// api: state, loading, what other systems call. actions: reload, switch, melee, throw, mantle hand. fire: ballistics and impacts.
+/// frame: the update. Times are f64 so that a scripted run lands on the same frames as the TypeScript game.
+namespace weapons
+
+/// set by power-ups
+@derive(Copy)
+pub struct Mods { pub damage: f32 = 1.0, pub fire_rate: f32 = 1.0, pub infinite_ammo: bool = false, pub reload_speed: f32 = 1.0 }
+
+@derive(Copy, Eq, Show)
+enum State { Ready, Reload, Shell, Pump, Hide, Draw, Melee, Throw, Check }
+
+/// ammunition and wear of one weapon
+@derive(Copy)
+struct Slot { mag: i32 = 0, reserve: i32 = 0, seen: bool = false, heat: f32 = 0.0 }
+fn fresh(i: u64) -> Slot { Slot { mag: DEFS[i].mag, reserve: DEFS[i].reserve } }
+
+/// the lens tipping over with the body
+@derive(Copy)
+struct Fall { roll: f32 = 0.0, vr: f32 = 0.0, pitch: f32 = 0.0 }
+
+struct Loading { started: bool = false, models: [u32; 8] = [0; 8], files: [u32; 4] = [0; 4], next: u64 = 0 }
+
+pub struct Weapons {
+    pub mods: Mods = Mods {}
+    pub grenades: u32 = 2
+    pub current: core.Weapon = core.Weapon.Pistol
+    pub owned: [bool; 4] = [true, false, false, false]
+    /// pistol, shotgun, smg, rifle; empty until loaded
+    vms: Vec<ViewModel> = []
+    slots: [Slot; 4] = [Slot {}; 4]
+    body: Bodycam = Bodycam {}
+    casings: Casings = Casings {}
+    /// spent magazines on the floor, the last three
+    mags: Vec<Bit> = []
+    mag_n: u64 = 0
+    nades: Vec<Bit> = []
+    /// the gun of a dead player and which one it is
+    dropped: Option<Bit> = .None
+    dropped_of: u64 = 0
+    grenade_model: Option<u32> = .None
+    hand_grenade: Option<u32> = .None
+    state: State = State.Draw
+    state_t: f64 = 0.0
+    next: Option<core.Weapon> = .None
+    cool: f64 = 0.0
+    bloom: f32 = 0.0
+    shots_in_row: u64 = 0
+    last_shot: f64 = 9.0
+    semi_queue: f64 = 0.0
+    want_stop: bool = false
+    need_pump: bool = false
+    dead: bool = false
+    dead_t: f64 = 0.0
+    melee_hit: bool = false
+    /// a round was left when the shotgun reload began
+    loaded_was: bool = false
+    check_t: f64 = 0.0
+    thrown: bool = false
+    /// yaw, pitch in degrees
+    recoil_aim: [f32; 2] = [0.0, 0.0]
+    recoil_want: [f32; 2] = [0.0, 0.0]
+    pend: [f32; 2] = [0.0, 0.0]
+    r_p: Spring = Spring { w: 20.0, z: 0.6 }
+    r_y: Spring = Spring { w: 20.0, z: 0.6 }
+    r_r: Spring = Spring { w: 16.0, z: 0.6 }
+    r_b: Spring = Spring { w: 24.0, z: 0.62 }
+    r_u: Spring = Spring { w: 22.0, z: 0.6 }
+    /// slide cycle
+    cyc_t: f64 = 9.0
+    cyc_dur: f64 = 0.07
+    /// root space → world
+    root: [f32; 16] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+    muzzle: core.V3 = core.V3 {}
+    fire_q: core.Quat = core.Quat {}
+    origin: core.V3 = core.V3 {}
+    /// indices in engine.lamps
+    light: u32 = 0
+    fill: u32 = 0
+    flash: u32 = 0
+    flash_t: f64 = 9.0
+    smoke_t: f64 = 0.0
+    light_on: f32 = 1.0
+    fall: Fall = Fall {}
+    /// explosions this system pushed itself: the camera has already felt them
+    own_booms: u32 = 0
+    /// zombies the current bullet has met
+    met: Vec<u32> = []
+    loading: Loading = Loading {}
+}
+
+pub fn Weapons.new() -> Weapons {
+    let w = Weapons {}
+    for i in 0u64..4 { w.slots[i] = fresh(i) }
+    w
+}
+const BASE: str = "/assets/weapons/"
+const FILES: [str; 8] = ["casing_pistol.glb", "casing_rifle.glb", "casing_shell.glb", "grenade.glb", "pistol.glb", "shotgun.glb", "smg.glb", "rifle.glb"]
+
+/// call every frame until it is not Working
+pub fn Weapons.load(mut w: Weapons, mut cx: sim.Ctx) -> engine.Progress needs { host.Js } {
+    if !w.loading.started {
+        w.loading.started = true
+        for i in 0u64..8 { w.loading.models[i] = cx.engine.load_model("$BASE${FILES[i]}") }
+        for i in 0u64..4 { w.loading.files[i] = host.Js.fetch("$BASE${core.WEAPONS[i].name()}.json") }
+    }
+    let there: u32 = 0
+    for i in 0u64..8 {
+        let s = cx.engine.models[w.loading.models[i].to_u64()].state
+        // casings and the grenade may be missing, the guns may not
+        if s == host.FAILED && i >= 4 { return engine.Progress.Failed }
+        if s != host.PENDING { there += 1 }
+    }
+    for i in 0u64..4 {
+        if i < w.loading.next { there += 1 } else {
+            let s = host.Js.state(w.loading.files[i])
+            if s == host.FAILED { return engine.Progress.Failed }
+            if s != host.PENDING { there += 1 }
+        }
+    }
+    if there < 12 { return engine.Progress.Working { done: there.to_f32() / 16.0 } }
+    // one gun per frame
+    let k = w.loading.next
+    if k < 4 {
+        w.add_gun(mut cx, w.loading.models[4 + k], host.bytes(w.loading.files[k]))
+        w.loading.next = k + 1
+        return engine.Progress.Working { done: (13 + k).to_f32() / 17.0 }
+    }
+    let props: [Option<u32>; 4] = [.None, .None, .None, .None]
+    for i in 0u64..4 {
+        let id = w.loading.models[i]
+        if cx.engine.models[id.to_u64()].state == host.READY { props[i] = .Some(id) }
+    }
+    w.finish(mut cx, props)
+    engine.Progress.Finished
+}
+/// guns are added in the order of core.WEAPONS; `model` is loaded, `json` the file next to it
+pub fn Weapons.add_gun(mut w: Weapons, mut cx: sim.Ctx, model: u32, json: [u8]) {
+    let inst = cx.engine.add_instance(engine.Instance { model, layer: engine.Layer.Viewmodel, cast_shadow: false, visible: false })
+    let v = ViewModel.new(cx.engine.models[model.to_u64()].data, model, inst, read_meta(core.json_parse(json)))
+    // arms are nearly straight behind a handgun: the shoulder has to come along
+    if w.vms.is_empty() { v.left.lean = core.v3(-0.03, -0.07, -0.17) }
+    cx.engine.instances[inst.to_u64()].pose = v.pose.clone()
+    w.vms.push(move v)
+}
+/// models of the pistol, rifle and shotgun casings and the grenade
+pub fn Weapons.finish(mut w: Weapons, mut cx: sim.Ctx, props: [Option<u32>; 4]) {
+    w.casings.models = [props[0], props[1], props[2]]
+    w.grenade_model = props[3]
+    if props[3] is .Some(g) { w.hand_grenade = .Some(cx.engine.add_instance(engine.Instance { model: g, layer: engine.Layer.Viewmodel, cast_shadow: false, visible: false })) }
+    let front = core.v3(0.0, 0.0, -1.0)
+    w.light = cx.engine.add_light(core.Light { kind: core.LightType.Spot, dir: front, color: core.v3(1.0, 0.965, 0.9), intensity: LIGHT_CD, range: LIGHT_RANGE, inner: LIGHT_INNER * core.DEG, outer: LIGHT_OUTER * core.DEG, shadow: core.Shadow.Dynamic, volumetric: 1.0 })
+    w.fill = cx.engine.add_light(core.Light { color: core.v3(1.0, 0.95, 0.86), intensity: FILL_CD, range: 1.3 })
+    w.flash = cx.engine.add_light(core.Light { color: core.v3(1.0, 0.66, 0.34), intensity: FLASH_CD, range: 11.0, volumetric: 0.6 })
+    w.lamps_off(mut cx)
+    w.slots[0].seen = true
+    w.go(State.Ready)
+    w.tell(mut cx)
+}
+fn Weapons.lamps_off(w: Weapons, mut cx: sim.Ctx) {
+    cx.engine.lamps[w.light.to_u64()].enabled = false
+    cx.engine.lamps[w.fill.to_u64()].enabled = false
+    cx.engine.lamps[w.flash.to_u64()].enabled = false
+}
+@inline fn Weapons.up(w: Weapons) -> bool { w.vms.len() == 4 }
+
+/// what the others see
+fn Weapons.tell(w: Weapons, mut cx: sim.Ctx) {
+    let i = w.current.index()
+    cx.arms = sim.Arms {
+        current: w.current, owned: w.owned, mag: at_least0(w.slots[i].mag), mag_size: at_least0(DEFS[i].mag)
+        reserve: if w.mods.infinite_ammo { 999 } else { at_least0(w.slots[i].reserve) }, grenades: w.grenades
+    }
+}
+fn at_least0(n: i32) -> u32 { if n > 0 { n.to_u32() } else { 0 } }
+
+pub fn Weapons.on_event(mut w: Weapons, mut cx: sim.Ctx, e: core.Event) {
+    match e {
+        .Step { sprint, foot, .. } => {
+            w.body.step_seen = cx.time.t
+            w.body.step(cx.player, foot, sprint)
+        }
+        .Land { speed, .. } => w.body.land(mut cx.rng, speed)
+        .Explosion { pos, .. } => { if w.own_booms > 0 { w.own_booms -= 1 } else { w.body.boom(mut cx.rng, pos) } }
+        .PlayerHit { damage, dir, .. } => w.body.hurt(dir, damage)
+        _ => {}
+    }
+}
+pub fn Weapons.give(mut w: Weapons, mut cx: sim.Ctx, k: core.Weapon) {
+    let i = k.index()
+    if !w.owned[i] {
+        w.owned[i] = true
+        w.slots[i] = fresh(i)
+        cx.push(core.Event.WeaponGiven { weapon: k })
+        w.start_switch(mut cx, k)
+    } else { w.refill(i, DEFS[i].mag * 2) }
+    w.tell(mut cx)
+}
+fn Weapons.refill(mut w: Weapons, i: u64, n: i32) {
+    let most = DEFS[i].max_reserve
+    let r = w.slots[i].reserve + n
+    w.slots[i].reserve = if r > most { most } else { r }
+}
+/// `n` None = the usual box
+pub fn Weapons.add_ammo(mut w: Weapons, mut cx: sim.Ctx, k: core.Weapon, n: Option<u32>) {
+    let i = k.index()
+    w.refill(i, if n is .Some(x) { x.to_i32() } else { DEFS[i].max_reserve })
+    w.tell(mut cx)
+}
+pub fn Weapons.add_ammo_all(mut w: Weapons, mut cx: sim.Ctx) {
+    for i in 0u64..4 {
+        if w.owned[i] { w.refill(i, DEFS[i].max_reserve) }
+    }
+    w.grenades = if w.grenades + 2 > NADE_MAX { NADE_MAX } else { w.grenades + 2 }
+    w.tell(mut cx)
+}
+pub fn Weapons.select(mut w: Weapons, mut cx: sim.Ctx, k: core.Weapon) { w.start_switch(mut cx, k) }
+pub fn Weapons.reset(mut w: Weapons, mut cx: sim.Ctx) {
+    w.revive(mut cx)
+    for i in 0u64..4 { w.slots[i] = fresh(i) }
+    for i in 0..w.vms.len() {
+        cx.engine.instances[w.vms[i].inst.to_u64()].visible = false
+        w.vms[i].left.w = 0.0
+    }
+    w.casings.clear(mut cx)
+    for b in w.mags { cx.engine.remove_instance(b.inst) }
+    w.mags.clear()
+    w.mag_n = 0
+    for b in w.nades { cx.engine.remove_instance(b.inst) }
+    w.nades.clear()
+    w.owned = [true, false, false, false]
+    w.current = core.Weapon.Pistol
+    w.grenades = 2
+    w.mods = Mods {}
+    w.recoil_aim = [0.0, 0.0]
+    w.recoil_want = [0.0, 0.0]
+    w.next = .None
+    w.need_pump = false
+    w.cool = 0.0
+    w.bloom = 0.0
+    w.shots_in_row = 0
+    w.body.reset()
+    if w.up() { w.equip(mut cx, core.Weapon.Pistol) }
+    w.tell(mut cx)
+}
+
+/// frame-by-frame comparison with the TypeScript game (parity/weapons): state, clip, clip time, bloom, sprint, aim
+pub fn Weapons.probe(w: Weapons) -> [f32; 6] {
+    let v = w.vms[w.current.index()]
+    let s: f32 = match w.state { .Ready => 0.0, .Reload => 1.0, .Shell => 2.0, .Pump => 3.0, .Hide => 4.0, .Draw => 5.0, .Melee => 6.0, .Throw => 7.0, .Check => 8.0 }
+    [s, v.clip.index().to_f32(), v.t.to_f32(), w.bloom, w.body.sprint_t, w.body.ads]
+}
+/// name of what the hands are doing, for tests and the debug page
+pub fn Weapons.state_name(w: Weapons) -> str {
+    match w.state { .Ready => "ready", .Reload => "reload", .Shell => "shell", .Pump => "pump", .Hide => "hide", .Draw => "draw", .Melee => "melee", .Throw => "throw", .Check => "check" }
+}
+/// the gun's instance in engine.instances
+pub fn Weapons.instance(w: Weapons) -> u32 { if w.up() { w.vms[w.current.index()].inst } else { 0 } }

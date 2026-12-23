@@ -1,0 +1,302 @@
+/// End of the line: receipt prints upward out of the slot, rank flips in, name goes on the ticket. Port of src/ui/screens/results.ts.
+namespace ui
+
+const NAME_MIN: u64 = 3
+const NAME_MAX: u64 = 8
+
+@derive(Copy, Eq)
+enum Desk { Print, Name, Send, Gone }
+@derive(Copy)
+struct Line { h: u32, total: bool, rule: bool }
+
+struct Results {
+    el: u32 = 0
+    paper: u32 = 0
+    column: u32 = 0
+    cells: Vec<El> = []
+    box_: u32 = 0
+    hint: El = El {}
+    rank_n: El = El {}
+    rank_g: u32 = 0
+    station: El = El {}
+    sign: u32 = 0
+    sign_t: El = El {}
+    sign_off: i32 = -1
+    side: El = El {}
+    name: str = ""
+    /// the name comes from last time: typing replaces it
+    fresh: bool = true
+    stats: core.RunStats = core.RunStats {}
+    rank: u32 = 0
+    lines: Vec<Line> = []
+    stamp: u32 = 0
+    li: u64 = 0
+    lt: f32 = 0.0
+    total: f64 = 0.0
+    printed: bool = false
+    state: Desk = Desk.Print
+    /// the pointer went down on a button, not on the paper
+    on_button: bool = false
+}
+
+fn Results.init(mut r: Results) needs { host.Js } {
+    r.el = host.Js.dom_template("<section class='screen veil results'><div class='rc-col'><div class='rc-win'><div class='receipt'></div></div><div class='slot'><i></i></div></div>\n    <div class='rs-col'><p class='rs-k'>Terminus</p><h2 class='rs-st'></h2><div class='rk'><span class='rk-l'>Rang<small>Rank</small></span><b class='rk-n'></b><span class='rk-g'></span></div>\n    <div class='nm'><p class='nm-l'>Type your name for the board</p><div class='nm-c' role='textbox' aria-label='Name, 3 to 8 letters' tabindex='0'>${"<b></b>".repeat(NAME_MAX)}</div><p class='nm-h'></p></div>\n    <footer class='acts'><button type='button' class='btn pri sv'><kbd>Enter</kbd><span>Sign</span></button><button type='button' class='btn rp'><kbd>Tab</kbd>Rejouer</button><button type='button' class='btn sk'><kbd>Esc</kbd>Skip</button></footer></div></section>")
+    r.paper = host.Js.dom_query(r.el, ".receipt")
+    r.column = host.Js.dom_query(r.el, ".rc-col")
+    r.box_ = host.Js.dom_query(r.el, ".nm-c")
+    for i in 0..NAME_MAX { r.cells.push(at(r.box_, "b:nth-child(${i + 1})")) }
+    r.hint = at(r.el, ".nm-h")
+    r.rank_n = at(r.el, ".rk-n")
+    r.rank_g = host.Js.dom_query(r.el, ".rk-g")
+    r.station = at(r.el, ".rs-st")
+    r.side = at(r.el, ".rs-col")
+    r.sign = host.Js.dom_query(r.el, ".sv")
+    r.sign_t = at(r.sign, "span")
+    host.Js.listen(r.sign, "click", TAG_SIGN, 0)
+    host.Js.listen(r.sign, "pointerdown", TAG_PAPER_BUTTON, 0)
+    let rp = host.Js.dom_query(r.el, ".rp")
+    host.Js.listen(rp, "click", TAG_AGAIN, 0)
+    host.Js.listen(rp, "pointerdown", TAG_PAPER_BUTTON, 0)
+    host.Js.drop(rp)
+    let sk = host.Js.dom_query(r.el, ".sk")
+    host.Js.listen(sk, "click", TAG_SKIP, 0)
+    host.Js.listen(sk, "pointerdown", TAG_PAPER_BUTTON, 0)
+    host.Js.drop(sk)
+    host.Js.listen(r.el, "pointerdown", TAG_PAPER, 0)
+}
+
+fn last_name() -> str needs { host.Js } {
+    let out = ""
+    for c: u32 in (host.store_get("da.name") ?? "").chars() { if c >= 65 && c <= 90 && out.len() < NAME_MAX { std.text.push_scalar(mut out, c) } }
+    out
+}
+
+/// `pop` = the letter that has just changed, NAME_MAX for none
+fn Results.draw(mut r: Results, k: Kit, pop: u64) needs { host.Js } {
+    let n = r.name.len()
+    for i in 0..NAME_MAX {
+        let ch = if i < n { r.name[i..i + 1].clone() } else { "" }
+        r.cells[i].text(ch)
+        r.cells[i].flag(0, "cur", i == (if n < NAME_MAX - 1 { n } else { NAME_MAX - 1 }) && r.state != Desk.Send)
+        r.cells[i].flag(1, "opt", i >= NAME_MIN)
+        if i == pop { k.anim(r.cells[i].h, "[{\"transform\":\"rotateX(-88deg)\"},{\"transform\":\"rotateX(14deg)\",\"offset\":0.7},{\"transform\":\"none\"}]", Opt { dur: 150.0 }) }
+    }
+    let short = n < NAME_MIN
+    let off: i32 = if short { 1 } else { 0 }
+    if r.sign_off != off {
+        r.sign_off = off
+        host.Js.set(r.sign, "disabled", "$short")
+    }
+    let missing = if short { NAME_MIN - n } else { 0 }
+    r.hint.text(if short { "$missing more letter${if missing > 1 { "s" } else { "" }}" } else { if r.fresh { "Enter to sign, or type a new name" } else { "3 to 8 letters" } })
+}
+
+fn receipt_line(a: str, b: str, cls: str) -> str { "<div class='ln $cls'><span>$a</span><i></i><b>$b</b></div>" }
+fn share(a: u32, b: u32) -> str { "${if b > 0 { round(a.to_f64() / b.to_f64() * 100.0).to_i64() } else { 0i64 }} %" }
+
+/// the bar code: widths follow from the score
+fn bars(score: u32) -> str {
+    let x: f64 = 0.0
+    // the product is rounded to a double there as well
+    let q = ((score.to_f64() * 2654435761.0 + 7.0).to_u64()) & 0xffffffff
+    let m = "<svg class='bars' viewBox='0 0 300 46' preserveAspectRatio='none'>"
+    while x < 298.0 {
+        q = (q * 1664525 + 1013904223) & 0xffffffff
+        let w = 1.0 + (q >> 29).to_f64() * 0.7
+        let gap = 1.4 + ((q >> 24) & 7).to_f64() * 0.5
+        m.push("<rect x='${fixed(x, 1)}' width='${fixed(w, 1)}' height='46'/>")
+        x += w + gap
+    }
+    m.push("</svg>")
+    m
+}
+
+fn Results.open(mut r: Results, k: Kit, s: core.RunStats, rank: u32) needs { host.Js } {
+    r.stats = s
+    r.rank = rank
+    r.state = Desk.Print
+    r.printed = false
+    r.li = 0
+    r.lt = 0.25
+    r.name = last_name()
+    r.fresh = true
+    r.side.flag(0, "in", false)
+    r.sign_t.text("Sign")
+    r.station.text(station(s.wave))
+    let g = grade(s.score)
+    host.Js.dom_clear(r.rank_g)
+    add(r.rank_g, "b", "", GRADES[g].fr)
+    add(r.rank_g, "small", "", if rank == 1 { "${GRADES[g].en} · new best run" } else { GRADES[g].en.clone() })
+    for l in r.lines { host.Js.drop(l.h) }
+    r.lines.clear()
+    host.Js.dom_clear(r.paper)
+    if r.stamp != 0 { host.Js.drop(r.stamp) }
+    let when = "${k.date()} · ${k.hhmm()}"
+    let heads = "${fmt(s.headshots.to_i64())} · ${share(s.headshots, s.kills)}"
+    let markup: [str; 14] = [
+        "<div class='rc-h'><b>Ligne 0</b><span>Croix-Noire → Au-delà</span></div>", "<div class='rc-s'>Aller simple · $when</div>", "<hr>"
+        receipt_line("Station reached", "${s.wave}", ""), receipt_line("Kills", fmt(s.kills.to_i64()), ""), receipt_line("Headshots", heads, "")
+        receipt_line("Accuracy", share(s.hits, s.shots), ""), receipt_line("Longest chain", "×${js32(s.best_combo).replace(".", ",")}", ""), receipt_line("Best multi-kill", fmt(s.best_multikill.to_i64()), "")
+        receipt_line("Time underground", mmss(s.time_sec.to_f64()), ""), "<hr>", receipt_line("Total", fmt(s.score.to_i64()), "tot")
+        "<div class='bw'>${bars(s.score)}</div>", "<div class='rc-s'>Titre non remboursable. À conserver.</div>"
+    ]
+    for i in 0..markup.len() { r.lines.push(Line { h: build(r.paper, markup[i]), total: i == 11, rule: i == 2 || i == 10 }) }
+    r.stamp = build(r.paper, "<div class='rc-stamp' style='visibility:hidden'><b>${GRADES[g].fr}</b><span>$when</span></div>")
+}
+fn Results.enter(mut r: Results, mut k: Kit) needs { host.Js } {
+    r.total = host.Js.num(r.paper, "offsetHeight")
+    host.Js.dom_style(r.paper, "transition", "none")
+    host.Js.dom_style(r.paper, "transform", "translate3d(0,${js(r.total + 10.0)}px,0)")
+    // makes the browser take the position before the transition comes back
+    let _ = host.Js.num(r.paper, "offsetHeight")
+    host.Js.dom_style(r.paper, "transition", "")
+    r.draw(k, NAME_MAX)
+    if k.reduced {
+        r.finish_print(mut k)
+        r.reveal(mut k)
+    }
+}
+fn Results.finish_print(mut r: Results, mut k: Kit) needs { host.Js } {
+    if r.printed { return }
+    r.printed = true
+    r.li = r.lines.len()
+    host.Js.dom_style(r.paper, "transform", "none")
+    k.anim(r.stamp, "[{\"transform\":\"rotate(-12deg) scale(2.4)\",\"opacity\":0},{\"transform\":\"rotate(-12deg) scale(.94)\",\"opacity\":1,\"offset\":0.6},{\"transform\":\"rotate(-12deg) scale(1)\",\"opacity\":0.88}]", Opt { dur: 190.0, easing: "ease-in", fill: "backwards" })
+    host.Js.dom_style(r.stamp, "visibility", "visible")
+    k.sfx("stamp", 3.0)
+    k.anim(r.column, "[{\"transform\":\"none\"},{\"transform\":\"translate3d(2px,5px,0)\"},{\"transform\":\"none\"}]", Opt { dur: 140.0 })
+}
+fn Results.reveal(mut r: Results, mut k: Kit) needs { host.Js } {
+    r.state = Desk.Name
+    r.side.flag(0, "in", true)
+    r.rank_n.text(if r.rank > 0 { "${r.rank}" } else { "—" })
+    k.anim(r.rank_n.h, "[{\"transform\":\"rotateX(-90deg)\",\"opacity\":0},{\"transform\":\"rotateX(24deg)\",\"opacity\":1,\"offset\":0.55},{\"transform\":\"rotateX(-8deg)\",\"offset\":0.8},{\"transform\":\"none\"}]", Opt { dur: 480.0 })
+    k.sfx("flap", 1.0)
+    r.draw(k, NAME_MAX)
+    focus(r.box_)
+}
+fn Results.send(mut r: Results, mut k: Kit) -> Go needs { host.Js } {
+    if r.state != Desk.Name || r.name.len() < NAME_MIN { return Go.Stay }
+    r.state = Desk.Send
+    host.Js.store_set("da.name", r.name)
+    r.sign_t.text("Signing")
+    k.sfx("stamp", 2.0)
+    for i in 0..NAME_MAX { k.anim(r.cells[i].h, "[{\"transform\":\"none\"},{\"transform\":\"translate3d(0,5px,0)\"},{\"transform\":\"none\"}]", Opt { dur: 130.0, delay: i.to_f64() * 18.0 }) }
+    Go.Submit
+}
+fn Results.send_failed(mut r: Results) needs { host.Js } {
+    r.state = Desk.Name
+    r.sign_t.text("Sign")
+    r.hint.text("Could not save the run. Press Enter to try again.")
+}
+fn Results.update(mut r: Results, mut k: Kit, dt: f32) needs { host.Js } {
+    if r.state != Desk.Print { return }
+    r.lt = r.lt - dt
+    if r.lt > 0.0 { return }
+    if r.li < r.lines.len() {
+        let l = r.lines[r.li]
+        r.li = r.li + 1
+        let y = std.f64.max(0.0, r.total - host.Js.num(l.h, "offsetTop") - host.Js.num(l.h, "offsetHeight") - 14.0)
+        host.Js.dom_style(r.paper, "transform", "translate3d(0,${js(y)}px,0)")
+        r.lt = if l.total { 0.3 } else { if l.rule { 0.05 } else { 0.115 } }
+        k.sfx("print", r.li.to_f32())
+        return
+    }
+    if !r.printed {
+        r.lt = 0.28
+        r.finish_print(mut k)
+        return
+    }
+    r.reveal(mut k)
+}
+fn Results.pointer(mut r: Results, mut k: Kit) needs { host.Js } {
+    let b = r.on_button
+    r.on_button = false
+    if r.state == Desk.Print && !b { r.finish_print(mut k) }
+}
+fn Results.again(mut r: Results, mut k: Kit) -> Go {
+    k.sfx("click", 0.0)
+    r.state = Desk.Gone
+    Go.Restart
+}
+
+/// first letter of what a key types, without its accent, as a capital A to Z; 0 when it is none
+fn typed_letter(key: str) -> u8 needs { host.Js } {
+    let n: u64 = 0
+    let c: u32 = 0
+    for u: u32 in key.chars() {
+        c = u
+        n += 1
+    }
+    if n != 1 || c > 0xffff { return 0 }
+    if c >= 128 {
+        let s = host.Js.call(host.WINDOW, "String", "[${core.jquote(key)}]")
+        let d = host.Js.call(s, "normalize", "[\"NFD\"]")
+        let l = host.Js.call(d, "split", "[\"\"]")
+        let base = host.text(host.Js.str(l, "0"))
+        host.Js.drop(l)
+        host.Js.drop(d)
+        host.Js.drop(s)
+        for u: u32 in base.chars() { c = u }
+    }
+    let u = upper_char(c)
+    if u >= 65 && u <= 90 { u.to_u8() } else { 0 }
+}
+
+/// None = not a key of this screen
+fn Results.key(mut r: Results, mut k: Kit, code: str, key: str, chord: bool) -> Option<Go> needs { host.Js } {
+    if r.state == Desk.Gone { return .None }
+    if code == "Tab" || (r.state != Desk.Name && code == "KeyR") { return .Some(r.again(mut k)) }
+    if r.state == Desk.Print {
+        if code != "Enter" && code != "Space" && code != "Escape" { return .None }
+        r.finish_print(mut k)
+        r.lt = 0.1
+        return .Some(Go.Stay)
+    }
+    if r.state == Desk.Send { return .Some(Go.Stay) }
+    if code == "Escape" {
+        r.state = Desk.Gone
+        return .Some(Go.Skip)
+    }
+    if code == "Enter" {
+        if focus_in(".rp,.sk") { return .None }
+        return .Some(r.send(mut k))
+    }
+    let n = r.name.len()
+    if code == "Backspace" {
+        r.name = if r.fresh || n == 0 { "" } else { r.name[0..n - 1].clone() }
+        r.fresh = false
+        k.sfx("flap", 0.2)
+        r.draw(k, NAME_MAX)
+        return .Some(Go.Stay)
+    }
+    if code == "ArrowUp" || code == "ArrowDown" {
+        r.fresh = false
+        if n == 0 { r.name = "A" } else {
+            let c = r.name.byte(n - 1).to_u32() - 65
+            let name = r.name[0..n - 1].clone()
+            std.text.push_scalar(mut name, 65 + (c + (if code == "ArrowUp" { 1u32 } else { 25u32 })) % 26)
+            r.name = name
+        }
+        k.sfx("flap", 0.2)
+        r.draw(k, r.name.len() - 1)
+        return .Some(Go.Stay)
+    }
+    if code == "ArrowRight" && n < NAME_MAX {
+        r.fresh = false
+        r.name.push("A")
+        r.draw(k, r.name.len() - 1)
+        return .Some(Go.Stay)
+    }
+    if chord { return .None }
+    let c = typed_letter(key)
+    if c == 0 { return .None }
+    if r.fresh { r.name = "" }
+    r.fresh = false
+    if r.name.len() < NAME_MAX {
+        std.text.push_scalar(mut r.name, c.to_u32())
+        k.sfx("flap", 0.3)
+        r.draw(k, r.name.len() - 1)
+    }
+    .Some(Go.Stay)
+}

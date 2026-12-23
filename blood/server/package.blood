@@ -1,0 +1,14 @@
+/// The local game server: static files with ranges, gzip and caching, plus the leaderboard, on 127.0.0.1 only.
+Package {
+    name: "server"
+    src: "."
+    entry: "server.main"
+    deps: [
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+    grants: [
+        Grant { via: ["http", "schedule"], caps: [.Clock] }
+        Grant { via: ["http", "tls"], caps: [.Fs] }
+        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+    ]
+}

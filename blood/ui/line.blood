@@ -1,0 +1,54 @@
+/// Ligne 0: invented stations and the network's colour code. Port of src/ui/line.ts.
+namespace ui
+
+const STATIONS: [str; 24] = [
+    "Croix-Noire", "Porte-Dormante", "Fosse-aux-Innocents", "Val-Sans-Retour", "Quai-des-Absents", "Saint-Oubli", "Derniers-Pas", "Fontaine-Rouge",
+    "Quatre-Veuves", "Place-de-la-Cendre", "Mire-Loup", "Pont-aux-Murmures", "Abbaye-Basse", "Chemin-Perdu", "Hôpital-des-Fous", "Grande-Fosse",
+    "Notre-Dame-des-Caves", "Barrière-du-Soufre", "Malenuit", "Carrefour-des-Pendus", "Fond-de-Seine", "Les Ossements", "Porte-d’Ivoire", "Dernier-Souffle"
+]
+fn station(wave: u32) -> str {
+    if wave < 1 { return STATIONS[0].clone() }
+    if wave <= 24 { return STATIONS[wave.to_u64() - 1].clone() }
+    if wave == 25 { return "Au-delà" }
+    "Au-delà +${wave - 25}"
+}
+fn is_interchange(wave: u32) -> bool { wave > 0 && wave % 5 == 0 }
+
+struct Tone { bg: str, fg: str }
+/// Combo tiers climb the network's colours: cool lines first, hot lines last, gold beyond.
+const TIERS: [Tone; 12] = [
+    Tone { bg: "#d9d6c8", fg: "#12151b" }, Tone { bg: "#7cbf9c", fg: "#0b1a14" }, Tone { bg: "#3f8fd2", fg: "#ffffff" }, Tone { bg: "#a78bd0", fg: "#140d20" }
+    Tone { bg: "#e488ab", fg: "#220a14" }, Tone { bg: "#ee8a2c", fg: "#1d0e00" }, Tone { bg: "#ee8a2c", fg: "#1d0e00" }, Tone { bg: "#d93a2b", fg: "#ffffff" }
+    Tone { bg: "#d93a2b", fg: "#ffffff" }, Tone { bg: "#f2c230", fg: "#17120a" }, Tone { bg: "#17120a", fg: "#f2c230" }, Tone { bg: "#f6f2e4", fg: "#c4281a" }
+]
+fn tier_of(mult: f32) -> u64 {
+    if mult >= 20.0 { return 11 }
+    if mult >= 15.0 { return 10 }
+    clamp((mult.to_f64() + 0.5).floor() - 1.0, 0.0, 9.0).to_u64()
+}
+
+struct Stub { code: str, fr: str, en: str, bg: str, fg: str, sym: bool }
+const POWER: [Stub; 6] = [
+    Stub { code: "†", fr: "Coup unique", en: "One hit kills", bg: "#d93a2b", fg: "#fff", sym: true }
+    Stub { code: "×2", fr: "Double tarif", en: "Double points", bg: "#f2c230", fg: "#17120a", sym: false }
+    Stub { code: "M", fr: "Munitions", en: "All weapons refilled", bg: "#3f8fd2", fg: "#fff", sym: false }
+    Stub { code: "T", fr: "Évacuation", en: "Everybody out", bg: "#ee8a2c", fg: "#1d0e00", sym: false }
+    Stub { code: "+", fr: "Secours", en: "Full health", bg: "#7cbf9c", fg: "#0b1a14", sym: true }
+    Stub { code: "»", fr: "Cadence express", en: "Fast fire, fast reload", bg: "#a78bd0", fg: "#140d20", sym: true }
+]
+fn power_index(p: core.Powerup) -> u64 { match p { .Instakill => 0, .Double => 1, .Maxammo => 2, .Nuke => 3, .Medkit => 4, .Rapid => 5 } }
+
+const WEAPON_FR: [str; 4] = ["Pistolet", "Fusil à pompe", "Pistolet-mitrailleur", "Fusil d’assaut"]
+
+struct Grade { from: u32, fr: str, en: str }
+/// End-of-run title, by score.
+const GRADES: [Grade; 7] = [
+    Grade { from: 0, fr: "Passager clandestin", en: "Stowaway" }, Grade { from: 20000, fr: "Voyageur", en: "Passenger" }, Grade { from: 60000, fr: "Habitué", en: "Regular" }
+    Grade { from: 150000, fr: "Poinçonneur", en: "Ticket puncher" }, Grade { from: 400000, fr: "Contrôleur", en: "Inspector" }, Grade { from: 900000, fr: "Chef de station", en: "Stationmaster" }
+    Grade { from: 2500000, fr: "Dernier conducteur", en: "Last driver" }
+]
+fn grade(score: u32) -> u64 {
+    let g: u64 = 0
+    for i in 0..GRADES.len() { if score >= GRADES[i].from { g = i } }
+    g
+}

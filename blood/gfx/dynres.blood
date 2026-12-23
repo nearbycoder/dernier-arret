@@ -1,0 +1,168 @@
+/// Dynamic render resolution. Port of src/engine/dynres.ts. Targets are allocated once at the preset's size; only the drawn part changes.
+///
+/// The signal is missed frames, not GPU milliseconds: laptop GPUs clock down until a frame just fits its slot.
+namespace gfx
+
+/// px grid of the internal size: every mip of linZ then covers exactly the drawn area
+pub const GRID: u32 = 16
+/// frames looked at
+const WIN: u64 = 45
+/// ms; a frame later than this missed 60 Hz / 120 Hz
+const LATE: f64 = 22.5
+const LATE_FAST: f64 = 11.8
+/// frames between two looks at the display's pace
+const PACE: i32 = 90
+
+pub struct DynRes {
+    pub enabled: bool = true
+    /// current linear factor on the preset's internal size, floor..1
+    pub f: f64 = 1.0
+    pub floor: f64 = 0.87
+    pub changes: u32 = 0
+    /// late frames blamed on the GPU in the window
+    pub late: i32 = 0
+    ring: [i32; 45] = [0; 45]
+    n: u64 = 0
+    skip: i32 = 60
+    calm: i32 = 0
+    wait: i32 = 150
+    since_up: i32 = 1000000000
+    seq: i64 = -1
+    gpu: f64 = 0.0
+    /// the display shows more than ~100 frames a second: aim at 120 instead of 60
+    pub fast: bool = false
+    /// a 60 Hz display, but the GPU cannot keep up: save work the same way, before any resolution is given up, until there is room again
+    pub strained: bool = false
+    /// strained and still late again and again at the usual smallest size: a smaller one is allowed
+    pub deep: bool = false
+    hard: i32 = 0
+    /// may become strained; off to compare with the TypeScript
+    pub spare: bool = true
+    easy: i32 = 0
+    w_avg: f64 = 0.0
+    c_avg: f64 = 0.0
+    easy_wait: i32 = 1800
+    /// 0 = watch the display, else the rate to aim at whatever it does (`?hz=120`)
+    pub force: i32 = 0
+    /// `f` while not enabled
+    pub fixed: f64 = 1.0
+    odd: i32 = 0
+    seen: i32 = 0
+}
+/// save work: things that only converge over time are done every other frame
+pub fn DynRes.lean(d: DynRes) -> bool { d.fast || d.strained }
+/// Learns the display's rate from the browser's frame times, which fall on the display's ticks. At 60 Hz they are 16.7 ms apart, or 33, or 50;
+/// an odd number of half-ticks (8.3, 25, 42) happens only on a faster display, and there all the time, also when the GPU cannot keep up.
+/// No such step for a long while, with time to spare: the window moved to a slower screen.
+fn DynRes.watch(mut d: DynRes, tick: f64) {
+    if d.force > 0 {
+        d.fast = d.force > 90
+        return
+    }
+    if tick < 2.0 || tick > 95.0 { return }
+    let half = tick / 16.6667
+    let off = half - half.floor() - 0.5
+    if tick < 11.6 || off.abs() < 0.12 { d.odd += 1 }
+    d.seen += 1
+    if d.seen < PACE { return }
+    if d.odd >= 8 { d.fast = true }
+    if d.odd == 0 && d.gpu < 7.0 { d.fast = false }
+    d.seen = 0
+    d.odd = 0
+}
+/// for a log line
+pub fn DynRes.report(d: DynRes) -> str { "f ${d.f} floor ${d.floor} fast ${d.fast} strained ${d.strained} deep ${d.deep} late ${d.late} gpu ${d.gpu} skip ${d.skip} calm ${d.calm} wait ${d.wait} wall ${d.w_avg} cpu ${d.c_avg}" }
+/// ignore what is being measured now (tab hidden, camera cut, loading, resize). The TypeScript default is 20 frames
+pub fn DynRes.pause(mut d: DynRes, frames: i32) {
+    d.ring = [0; 45]
+    d.late = 0
+    if frames > d.skip { d.skip = frames }
+    d.calm = 0
+}
+fn DynRes.set(mut d: DynRes, to: f64) {
+    let f = if to < d.floor { d.floor } else { to }
+    if f > 1.0 { f = 1.0 }
+    if (f - d.f).abs() < 0.0001 { return }
+    d.f = f
+    d.changes += 1
+    d.ring = [0; 45]
+    d.late = 0
+    d.skip = 6
+    d.calm = 0
+}
+/// once per frame. `gpu` = ms of the latest measured frame (`seq` tells them apart), < 0 without timestamp queries;
+/// `wall` = ms since the last frame; `cpu` = main-thread ms of the last frame; `tick` = ms between the browser's last two frame times
+pub fn DynRes.update(mut d: DynRes, gpu: f64, seq: u32, wall: f64, cpu: f64, tick: f64) {
+    let was = d.fast
+    d.watch(tick)
+    if d.fast != was { d.pause(30) }
+    d.w_avg = d.w_avg * 0.95 + wall * 0.05
+    d.c_avg = d.c_avg * 0.95 + cpu * 0.05
+    if !d.enabled {
+        d.f = d.fixed
+        return
+    }
+    if d.since_up < 2000000000 { d.since_up += 1 }
+    if wall > 200.0 {
+        d.pause(30)
+        return
+    }
+    if gpu >= 0.0 && seq.to_i64() != d.seq {
+        d.seq = seq.to_i64()
+        d.gpu = d.gpu + (gpu - d.gpu) * 0.25
+    }
+    if d.skip > 0 {
+        d.skip -= 1
+        return
+    }
+    // late, and neither our own main thread nor an idle GPU explains it
+    let slot: f64 = if d.fast { LATE_FAST } else { LATE }
+    let late: i32 = if wall > slot && cpu < slot * 0.49 && (gpu < 0.0 || d.gpu > slot * 0.467) { 1 } else { 0 }
+    let i = d.n % WIN
+    d.n += 1
+    d.late = d.late + late - d.ring[i]
+    d.ring[i] = late
+    if d.late >= 4 {
+        // the last step up was a mistake: try again later
+        if d.since_up < 240 { d.wait = if d.wait * 2 > 1800 { 1800 } else { d.wait * 2 } }
+        d.easy = 0
+        if d.spare && !d.lean() {
+            // already tried without: the next try waits longer
+            d.strained = true
+            d.hard = 0
+            d.easy_wait = if d.easy_wait * 2 > 14400 { 14400 } else { d.easy_wait * 2 }
+            d.pause(6)
+            return
+        }
+        if d.strained && !d.fast && !d.deep && d.f <= d.floor + 0.001 {
+            d.hard += 1
+            d.deep = d.hard >= 4
+            d.pause(6)
+            return
+        }
+        d.set(d.f * 0.95)
+        return
+    }
+    if d.late > 1 {
+        d.calm = 0
+        return
+    }
+    if d.f >= 1.0 {
+        d.easy += 1
+        if d.strained && d.easy > d.easy_wait {
+            d.strained = false
+            d.deep = false
+            d.pause(6)
+        }
+        return
+    }
+    d.calm += 1
+    if d.calm > d.wait {
+        d.since_up = 0
+        d.hard = 0
+        if d.f > d.floor * 1.16 { d.deep = false }
+        d.set(d.f + 0.026)
+    } else {
+        if d.since_up > 3600 { d.wait = 150 }
+    }
+}

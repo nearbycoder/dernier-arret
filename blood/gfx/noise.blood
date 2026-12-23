@@ -1,0 +1,288 @@
+/// The procedural textures, same numbers as src/engine/textures.ts: 3D noise, blue noise, micro-detail.
+/// The `*_pixels` functions are pure: every mip one after the other, rgba8.
+namespace gfx
+
+/// mulberry32 at full precision (core.Rng keeps 24 bits)
+struct Mulberry { seed: u32 }
+@overflow(wrap)
+fn Mulberry.next(mut r: Mulberry) -> f64 {
+    r.seed = r.seed + 0x6d2b79f5
+    let s = r.seed
+    let t = (s ^ (s >> 15)) * (1 | s)
+    t = (t + (t ^ (t >> 7)) * (61 | t)) ^ t
+    (t ^ (t >> 14)).to_f64() / 4294967296.0
+}
+
+/// 32³ random values
+fn lattice(seed: u32) -> Vec<f64> {
+    let r = Mulberry { seed }
+    let g: Vec<f64> = Vec.with_capacity(32768)
+    for _ in 0u64..32768 { g.push(r.next().to_f32().to_f64()) }
+    g
+}
+/// value noise that repeats every `p` cells; x, y, z ≥ 0
+@inline fn tile_noise(g: [f64], x: f64, y: f64, z: f64, p: u32) -> f64 {
+    let xi = x.to_u32_sat()
+    let yi = y.to_u32_sat()
+    let zi = z.to_u32_sat()
+    let fx = x - xi.to_f64()
+    let fy = y - yi.to_f64()
+    let fz = z - zi.to_f64()
+    fx = fx * fx * (3.0 - 2.0 * fx)
+    fy = fy * fy * (3.0 - 2.0 * fy)
+    fz = fz * fz * (3.0 - 2.0 * fz)
+    let x0 = (xi % p & 31).to_u64()
+    let x1 = ((xi + 1) % p & 31).to_u64()
+    let y0 = (yi % p & 31).to_u64() * 32
+    let y1 = ((yi + 1) % p & 31).to_u64() * 32
+    let z0 = (zi % p & 31).to_u64() * 1024
+    let z1 = ((zi + 1) % p & 31).to_u64() * 1024
+    mix(
+        mix(mix(g[x0 + y0 + z0], g[x1 + y0 + z0], fx), mix(g[x0 + y1 + z0], g[x1 + y1 + z0], fx), fy),
+        mix(mix(g[x0 + y0 + z1], g[x1 + y0 + z1], fx), mix(g[x0 + y1 + z1], g[x1 + y1 + z1], fx), fy),
+        fz
+    )
+}
+@inline fn mix(a: f64, b: f64, t: f64) -> f64 { a + (b - a) * t }
+@inline fn sat(x: f64) -> f64 { if x < 0.0 { 0.0 } else { if x > 1.0 { 1.0 } else { x } } }
+@inline fn to_byte(x: f32) -> u8 { (x.to_f64() * 255.0 + 0.5).to_u32_sat().to_u8() }
+
+pub const N3: u64 = 64
+/// Builds the 3D noise a few slices at a time.
+pub struct Noise3d { z: u64 = 0, grid: Vec<f64> = [], pts: Vec<f64> = [], cur: Vec<f32> = [] }
+pub fn Noise3d.new() -> Noise3d {
+    let n = Noise3d { grid: lattice(7), cur: Vec.with_capacity(N3 * N3 * N3 * 4) }
+    let r = Mulberry { seed: 99 }
+    for _ in 0u64..648 { n.pts.push(r.next()) }
+    n
+}
+/// `slices` more of the 64; true when all are there
+pub fn Noise3d.step(mut n: Noise3d, slices: u64) -> bool {
+    let end = if n.z + slices > N3 { N3 } else { n.z + slices }
+    while n.z < end {
+        n.slice(n.z)
+        n.z += 1
+    }
+    n.z == N3
+}
+fn Noise3d.slice(mut n: Noise3d, z: u64) {
+    let w = z.to_f64() / 64.0
+    for y in 0..N3 {
+        let v = y.to_f64() / 64.0
+        for x in 0..N3 {
+            let u = x.to_f64() / 64.0
+            let f: f64 = 0.0
+            let a: f64 = 0.5
+            let r: f64 = 0.0
+            let p: u32 = 4
+            for _ in 0u64..4 {
+                let s = p.to_f64()
+                f = f + a * tile_noise(n.grid, u * s, v * s, w * s, p)
+                r = r + a * (1.0 - (2.0 * tile_noise(n.grid, u * s + 0.37, v * s + 11.1, w * s + 5.3, p) - 1.0).abs())
+                a = a * 0.5
+                p = p * 2
+            }
+            let d = worley(n.pts, u * 6.0, v * 6.0, w * 6.0)
+            n.cur.push(sat((f / 0.9375 - 0.5) * 1.7 + 0.5).to_f32())
+            n.cur.push((if d < 1.0 { d } else { 1.0 }).to_f32())
+            n.cur.push((r / 0.9375).to_f32())
+            n.cur.push(tile_noise(n.grid, u * 32.0, v * 32.0, w * 32.0, 32).to_f32())
+        }
+    }
+}
+/// distance to the nearest of 6³ jittered points, repeating
+fn worley(pts: [f64], x: f64, y: f64, z: f64) -> f64 {
+    let cx = x.to_u32_sat().to_u64()
+    let cy = y.to_u32_sat().to_u64()
+    let cz = z.to_u32_sat().to_u64()
+    let d: f64 = 81.0
+    // cell c - 1 + k, written without going below 0
+    for k in 0u64..3 {
+        for j in 0u64..3 {
+            for l in 0u64..3 {
+                let o = ((cx + 5 + l) % 6 + 6 * ((cy + 5 + j) % 6 + 6 * ((cz + 5 + k) % 6))) * 3
+                let a = (cx + l).to_f64() - 1.0 + pts[o] - x
+                let b = (cy + j).to_f64() - 1.0 + pts[o + 1] - y
+                let c = (cz + k).to_f64() - 1.0 + pts[o + 2] - z
+                let q = a * a + b * b + c * c
+                if q < d { d = q }
+            }
+        }
+    }
+    d.sqrt()
+}
+/// 6 mips: 64³, 32³ … 2³
+pub fn Noise3d.pixels(mut n: Noise3d) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(1200000)
+    let s = N3
+    for m in 0u64..6 {
+        for i in 0..s * s * s * 4 { out.push(to_byte(n.cur[i])) }
+        if m == 5 { break }
+        let h = s / 2
+        let nx: Vec<f32> = Vec.with_capacity(h * h * h * 4)
+        for z in 0..h {
+            for y in 0..h {
+                for x in 0..h {
+                    for c in 0u64..4 {
+                        let q: f64 = 0.0
+                        for k in 0u64..8 { q = q + n.cur[((x * 2 + (k & 1)) + s * ((y * 2 + ((k >> 1) & 1)) + s * (z * 2 + (k >> 2)))) * 4 + c].to_f64() }
+                        nx.push((q / 8.0).to_f32())
+                    }
+                }
+            }
+        }
+        n.cur = nx
+        s = h
+    }
+    out
+}
+
+/// rank of each of 64² pixels: void-and-cluster style blue noise
+fn blue_rank(seed: u32) -> Vec<u32> {
+    let r = Mulberry { seed }
+    let e: Vec<f32> = Vec.with_capacity(4096)
+    let kern: Vec<f32> = Vec.with_capacity(4096)
+    let rank: Vec<u32> = Vec.filled(4096, 0)
+    for y in 0u64..64 {
+        for x in 0u64..64 {
+            let dx = (if x < 64 - x { x } else { 64 - x }).to_f64()
+            let dy = (if y < 64 - y { y } else { 64 - y }).to_f64()
+            kern.push(((0.0 - (dx * dx + dy * dy)) / (2.0 * 1.9 * 1.9)).exp().to_f32())
+        }
+    }
+    for _ in 0u64..4096 { e.push((r.next() * 0.001).to_f32()) }
+    for n in 0u32..4096 {
+        // emptiest pixel; taken ones are infinite
+        let lo = std.simd.f32x4.load_slice(e, 0)
+        let i: u64 = 4
+        while i < 4096 {
+            lo = std.simd.f32x4.min(lo, std.simd.f32x4.load_slice(e, i))
+            i += 4
+        }
+        let v = std.simd.f32x4.reduce_min(lo)
+        let b: u64 = 0
+        while e[b] != v { b += 1 }
+        rank[b] = n
+        e[b] = std.f32.INFINITY
+        let bx = b & 63
+        let by = b >> 6
+        for dy in 0u64..17 {
+            let ky = ((dy + 56) & 63) << 6
+            let ey = ((by + dy + 56) & 63) << 6
+            for dx in 0u64..17 {
+                let q = ((bx + dx + 56) & 63) + ey
+                e[q] = e[q] + kern[((dx + 56) & 63) + ky]
+            }
+        }
+    }
+    rank
+}
+/// 64², one mip: two patterns and two shifted copies
+pub fn blue_noise_pixels() -> Vec<u8> {
+    let a = blue_rank(1)
+    let b = blue_rank(2)
+    let out: Vec<u8> = Vec.with_capacity(16384)
+    for i in 0u64..4096 {
+        let x = i & 63
+        let y = i >> 6
+        out.push((a[i] >> 4).to_u8())
+        out.push((b[i] >> 4).to_u8())
+        out.push((a[((x + 29) & 63) + (((y + 17) & 63) << 6)] >> 4).to_u8())
+        out.push((b[((x + 13) & 63) + (((y + 37) & 63) << 6)] >> 4).to_u8())
+    }
+    out
+}
+
+/// 256² with 9 mips: rg normal, b height, a cavity
+pub fn detail_pixels() -> Vec<u8> {
+    let g = lattice(21)
+    let hs: Vec<f64> = Vec.with_capacity(65536)
+    for y in 0u64..256 {
+        for x in 0u64..256 {
+            let u = x.to_f64() / 256.0
+            let v = y.to_f64() / 256.0
+            let f: f64 = 0.0
+            let a: f64 = 1.0
+            for p in [16u32, 32u32, 64u32, 128u32] {
+                let s = p.to_f64()
+                f = f + a * tile_noise(g, u * s, v * s, s * 0.31, p)
+                a = a * 0.62
+            }
+            let c = tile_noise(g, u * 48.0, v * 48.0, 3.7, 48)
+            hs.push((f / 2.3 - (if c > 0.8 { (c - 0.8) * 2.4 } else { 0.0 })).to_f32().to_f64())
+        }
+    }
+    let cur: Vec<f32> = Vec.with_capacity(262144)
+    for y in 0u64..256 {
+        for x in 0u64..256 {
+            // offsets modulo 256
+            let dx = (at256(hs, x + 1, y) - at256(hs, x + 255, y)) * 2.6
+            let dy = (at256(hs, x, y + 1) - at256(hs, x, y + 255)) * 2.6
+            let l = 1.0 / (dx * dx + dy * dy + 1.0).sqrt()
+            let h = at256(hs, x, y)
+            cur.push(((0.0 - dx) * l * 0.5 + 0.5).to_f32())
+            cur.push((dy * l * 0.5 + 0.5).to_f32())
+            cur.push(sat(h).to_f32())
+            cur.push(sat(1.0 - (0.25 * (at256(hs, x + 3, y) + at256(hs, x + 253, y) + at256(hs, x, y + 3) + at256(hs, x, y + 253)) - h) * 3.0).to_f32())
+        }
+    }
+    let out: Vec<u8> = Vec.with_capacity(350000)
+    let s: u64 = 256
+    for m in 0u64..9 {
+        for v in cur { out.push(to_byte(v)) }
+        if m == 8 { break }
+        let h = s / 2
+        let nx: Vec<f32> = Vec.with_capacity(h * h * 4)
+        for y in 0..h {
+            for x in 0..h {
+                let o = (x * 2 + y * 2 * s) * 4
+                for c in 0u64..4 { nx.push(((cur[o + c].to_f64() + cur[o + 4 + c].to_f64() + cur[o + s * 4 + c].to_f64() + cur[o + s * 4 + 4 + c].to_f64()) / 4.0).to_f32()) }
+            }
+        }
+        cur = nx
+        s = h
+    }
+    out
+}
+@inline fn at256(h: [f64], x: u64, y: u64) -> f64 { h[(x & 255) + ((y & 255) << 8)] }
+
+/// uploads mips laid out one after the other
+fn upload_mips(t: Tex, px: [u8]) needs { host.Js } {
+    let off: u64 = 0
+    for m in 0..t.mips {
+        let w = half_down(t.w, m)
+        let h = half_down(t.h, m)
+        let d = if t.d > 1 { half_down(t.d, m) } else { 1 }
+        let n = (w * h * d * 4).to_u64()
+        host.Js.gpu_write_tex(t.tex, [m, 0, 0, 0, w, h, d, w * 4, h], px[off..off + n])
+        off += n
+    }
+}
+/// size of mip `m`
+@inline fn half_down(x: u32, m: u32) -> u32 { if x >> m > 1 { x >> m } else { 1 } }
+
+/// 64³ rgba8, 6 mips: value fbm, worley, ridged fbm, fine value noise. `n` has finished its steps
+pub fn Noise3d.upload(mut n: Noise3d, mut g: Gpu) -> Tex needs { host.Js } {
+    let t = host.Js.gpu_make(host.MK_TEXTURE, "{\"label\":\"noise3d\",\"dimension\":\"3d\",\"size\":[64,64,64],\"format\":\"rgba8unorm\",\"mipLevelCount\":6,\"usage\":${host.T_BIND | host.T_COPY_DST | host.T_COPY_SRC}}")
+    g.vram_tex = g.vram_tex + 1198368.0
+    let x = Tex { tex: t, view: host.Js.gpu_view(t, "{}"), w: 64, h: 64, d: 64, mips: 6 }
+    upload_mips(x, n.pixels())
+    x
+}
+/// the same in one go
+pub fn make_noise3d(mut g: Gpu) -> Tex needs { host.Js } {
+    let n = Noise3d.new()
+    let _ = n.step(N3)
+    n.upload(mut g)
+}
+/// 64² rgba8, 4 channels
+pub fn make_blue_noise(mut g: Gpu) -> Tex needs { host.Js } {
+    let t = g.texture("blueNoise", 64, 64, 1, 1, "rgba8unorm", host.T_BIND | host.T_COPY_DST | host.T_COPY_SRC)
+    upload_mips(t, blue_noise_pixels())
+    t
+}
+fn make_detail(mut g: Gpu) -> Tex needs { host.Js } {
+    let t = g.texture("detail", 256, 256, 1, 9, "rgba8unorm", host.T_BIND | host.T_COPY_DST | host.T_COPY_SRC)
+    upload_mips(t, detail_pixels())
+    t
+}

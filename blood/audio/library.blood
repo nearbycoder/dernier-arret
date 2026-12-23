@@ -1,0 +1,169 @@
+/// Sound banks. Port of src/audio/loader.ts.
+/// .pak = 'DAPK' | u32 json length | json | blobs. Banks are fetched together, clips decoded when wanted (hot groups first, the rest while idle).
+/// A promise of the TypeScript is here a `state` that `Library.poll` moves along once per frame.
+namespace audio
+
+const COLD: u32 = 0
+const DECODING: u32 = 1
+const DECODED: u32 = 2
+/// seconds of circular pre- and post-roll baked into looped files
+const LOOP_PAD: f64 = 0.1
+
+struct Clip {
+    off: u32
+    len: u32
+    /// length written in the bank, without the pads of a loop
+    secs: f64
+    state: u32 = COLD
+    /// AudioBuffer (or, while decoding, the promise)
+    buf: u32 = 0
+    /// length of the decoded buffer
+    dur: f64 = 0.0
+}
+struct Group {
+    key: str
+    /// measured loudness
+    lu: f64
+    blob: u32
+    clips: Vec<Clip>
+    /// shuffle-bag of `Voices.pick`; empty = never used
+    bag: Vec<i32> = []
+    /// when a voice of this group last started
+    last: Option<f64> = .None
+}
+@derive(Copy)
+struct Slot { g: u64, c: u64 }
+
+struct Library {
+    groups: Vec<Group> = []
+    index: Map<str, u64> = Map.new<str, u64>()
+    decoding: Vec<Slot> = []
+    decoded: u32 = 0
+    decoded_secs: f64 = 0.0
+    eighth: f64 = 0.0
+    bar: f64 = 0.0
+}
+
+fn Library.find(l: Library, key: str) -> Option<u64> {
+    if l.index.get_view_str(key) is .Some(i) { .Some(i.to_owned()) } else { .None }
+}
+
+/// takes over the blob: the clips are cut out of it for as long as the game runs
+fn Library.add_bank(mut l: Library, blob: u32) -> bool needs { host.Js } {
+    let head: [u32; 2] = [0, 0]
+    if host.Js.blob_read_u32(blob, 0, mut head) < 2 { return false }
+    let n = head[1]
+    let text: Vec<u8> = Vec.filled(n.to_u64(), 0)
+    let _ = host.Js.blob_read(blob, 8, mut text)
+    let j = core.json_parse(text)
+    match j {
+        .Object { keys, values } => {
+            for i in 0..keys.len() {
+                let v = values[i]
+                let g = Group { key: keys[i].clone(), lu: jf64(v, "lu"), blob, clips: [] }
+                if v.get_view("clips") is .Some(cs) {
+                    for k in 0..cs.len() {
+                        if cs.at_view(k) is .Some(c) { g.clips.push(Clip { off: 8 + n + jn(c, 0).to_u32(), len: jn(c, 1).to_u32(), secs: jn(c, 2) }) }
+                    }
+                }
+                l.index.insert(keys[i].clone(), l.groups.len())
+                l.groups.push(move g)
+            }
+            true
+        }
+        _ => false
+    }
+}
+fn jf64(v: std.json.Value, key: str) -> f64 { if v.get_view(key) is .Some(x) { x.as_f64() ?? 0.0 } else { 0.0 } }
+fn jn(v: std.json.Value, i: u64) -> f64 { if v.at_view(i) is .Some(x) { x.as_f64() ?? 0.0 } else { 0.0 } }
+
+fn Library.want(mut l: Library, g: u64, c: u64) needs { host.Js } {
+    if c >= l.groups[g].clips.len() || l.groups[g].clips[c].state != COLD { return }
+    l.groups[g].clips[c].buf = host.Js.au_decode(l.groups[g].blob, l.groups[g].clips[c].off, l.groups[g].clips[c].len)
+    l.groups[g].clips[c].state = DECODING
+    l.decoding.push(Slot { g, c })
+}
+fn Library.want_group(mut l: Library, g: u64) needs { host.Js } {
+    for c in 0..l.groups[g].clips.len() { l.want(g, c) }
+}
+/// the decoded buffer, 0 while there is none; asks for it
+fn Library.get(mut l: Library, g: u64, c: u64) -> u32 needs { host.Js } {
+    if l.groups[g].clips[c].state == DECODED { return l.groups[g].clips[c].buf }
+    l.want(g, c)
+    0
+}
+/// collects finished decodes. A clip that would not decode is cold again, so the next request retries it.
+fn Library.poll(mut l: Library) needs { host.Js } {
+    let i: u64 = 0
+    while i < l.decoding.len() {
+        let s = l.decoding[i]
+        let h = l.groups[s.g].clips[s.c].buf
+        let st = host.Js.state(h)
+        if st == host.PENDING {
+            i += 1
+        } else {
+            if st == host.READY {
+                let d = host.Js.num(h, "duration")
+                l.groups[s.g].clips[s.c].dur = d
+                l.groups[s.g].clips[s.c].state = DECODED
+                l.decoded += 1
+                l.decoded_secs = l.decoded_secs + d
+            } else {
+                host.warn("audio decode ${l.groups[s.g].key} ${s.c}: ${host.text(host.Js.error(h))}")
+                host.Js.drop(h)
+                l.groups[s.g].clips[s.c].buf = 0
+                l.groups[s.g].clips[s.c].state = COLD
+            }
+            // the order of what is left matters to nobody
+            l.decoding[i] = l.decoding[l.decoding.len() - 1]
+            let _ = l.decoding.try_pop()
+        }
+    }
+}
+fn Library.settled(l: Library, g: u64) -> bool {
+    for c in l.groups[g].clips { if c.state == DECODING { return false } }
+    true
+}
+/// end of the loop in seconds; it starts at LOOP_PAD
+fn Library.loop_end(l: Library, g: u64, c: u64) -> f64 { LOOP_PAD + l.groups[g].clips[c].secs }
+
+/// decodes a list, `width` clips at a time
+struct Warm { todo: Vec<Slot> = [], next: u64 = 0, active: Vec<Slot> = [], width: u64 = 3 }
+fn Warm.step(mut w: Warm, mut l: Library) -> bool needs { host.Js } {
+    let i: u64 = 0
+    while i < w.active.len() {
+        let s = w.active[i]
+        if l.groups[s.g].clips[s.c].state == DECODING { i += 1 } else {
+            w.active[i] = w.active[w.active.len() - 1]
+            let _ = w.active.try_pop()
+        }
+    }
+    while w.active.len() < w.width && w.next < w.todo.len() {
+        let s = w.todo[w.next]
+        w.next += 1
+        if l.groups[s.g].clips[s.c].state != DECODED {
+            l.want(s.g, s.c)
+            w.active.push(s)
+        }
+    }
+    w.active.is_empty()
+}
+/// `pick`: 0 what you hear first, 1 everything but music and zombies, 2 zombies
+fn Warm.of(l: Library, pick: u32, width: u64) -> Warm {
+    let w = Warm { width }
+    for g in 0..l.groups.len() {
+        let k = l.groups[g].key.clone()
+        let yes = match pick { 0 => is_hot(k), 1 => !k.starts_with("mus_") && !k.starts_with("z_"), _ => k.starts_with("z_") }
+        if yes {
+            for c in 0..l.groups[g].clips.len() {
+                if l.groups[g].clips[c].state != DECODED { w.todo.push(Slot { g, c }) }
+            }
+        }
+    }
+    w
+}
+priv const HOT: [str; 13] = ["shot", "tail", "imp_flesh", "imp_concrete", "imp_tile", "imp_metal", "ding", "hit", "step_", "flap", "click", "hover", "punch"]
+fn is_hot(k: str) -> bool {
+    for h in HOT { if k.starts_with(h) { return true } }
+    false
+}

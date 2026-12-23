@@ -1,0 +1,144 @@
+/// Volumetric fog: froxel inject (all volumetric lights, shadows, probes) → temporal blend → integrate → composite.
+/// Port of src/engine/passes/fog.ts.
+namespace fx
+
+const FOG_NEAR: f64 = 0.25
+const FOG_FAR: f64 = 90.0
+const FOG_HISTORY: f32 = 0.94
+const FOG_FORWARD: f32 = 0.62
+const FOG_BACK: f32 = -0.18
+const FOG_FORWARD_SHARE: f32 = 0.72
+const FOG_HERO: f32 = 0.13
+const FOG_WISPS: f32 = 0.62
+const FOG_SHAFT: f32 = 6.0
+
+struct Fog {
+    inject: u32 = 0
+    integrate: u32 = 0
+    composite: u32 = 0
+    vol_bgl: u32 = 0
+    comp_bgl: u32 = 0
+    ub: u32 = 0
+    u: Vec<f32>
+    dims: [u32; 3] = [160, 90, 64]
+    hist: [gfx.Tex; 2] = [gfx.Tex {}; 2]
+    out: gfx.Tex = gfx.Tex {}
+    bg_inject: [u32; 2] = [0; 2]
+    bg_integrate: [u32; 2] = [0; 2]
+    bg_comp: u32 = 0
+    /// composite onto R_HDR, onto R_HDR2
+    desc: [u32; 2] = [0; 2]
+    ping: u64 = 0
+    valid: bool = false
+    wind: [f64; 3] = [0.0; 3]
+    /// view-projection of the frame that made the current volume; frames it has served since
+    made: [f32; 16] = [0.0; 16]
+    age: u32 = 0
+}
+fn Fog.new() -> Fog { Fog { u: Vec.filled(120, 0.0) } }
+
+fn Fog.start(mut f: Fog, mut g: gfx.Gpu, c: gfx.PassCtx) needs { host.Js } {
+    let m = g.shader("fog", "fog", [])
+    f.ub = uniform(mut g, "fogParams", 480)
+    let l = gfx.Layout {}
+    l.buf(0, host.S_COMPUTE, "uniform")
+    l.tex(1, host.S_COMPUTE, "float", "3d")
+    l.store(2, host.S_COMPUTE, HALF4, "3d")
+    l.tex(4, host.S_COMPUTE, "depth", "2d")
+    f.vol_bgl = l.make("fog.volume")
+    let k = gfx.Layout {}
+    k.buf(0, host.S_FRAGMENT, "uniform")
+    k.tex(1, host.S_FRAGMENT, "float", "3d")
+    k.tex(3, host.S_FRAGMENT, "depth", "2d")
+    f.comp_bgl = k.make("fog.composite")
+    let lay = gfx.pipeline_layout([c.scene_bgl, f.vol_bgl])
+    f.inject = gfx.compute_pipeline("fog.inject", lay, m, "inject")
+    f.integrate = gfx.compute_pipeline("fog.integrate", lay, m, "integrate")
+    f.composite = screen_pipeline("fog.composite", [c.scene_bgl, f.comp_bgl], m, "fs", "{\"format\":\"rgba16float\",\"writeMask\":7,\"blend\":{\"color\":{\"srcFactor\":\"one\",\"dstFactor\":\"src-alpha\",\"operation\":\"add\"},\"alpha\":{\"srcFactor\":\"zero\",\"dstFactor\":\"one\",\"operation\":\"add\"}}}")
+    host.Js.drop(lay)
+    host.Js.drop(m)
+}
+fn Fog.volume_group(f: Fog, c: gfx.PassCtx, a: u32, b: u32) -> u32 needs { host.Js } {
+    let g = gfx.Group {}
+    g.buf(0, f.ub)
+    g.res(1, a)
+    g.res(2, b)
+    g.res(4, c.res.t[gfx.R_DEPTH].view)
+    g.make("fog.volume", f.vol_bgl)
+}
+fn Fog.resize(mut f: Fog, mut g: gfx.Gpu, c: gfx.PassCtx) needs { host.Js } {
+    f.dims = match c.quality { .Low => [96, 60, 48], .Medium => [128, 80, 56], .High => [144, 90, 60], .Ultra => [192, 120, 80] }
+    drop_all(mut f.bg_inject)
+    drop_all(mut f.bg_integrate)
+    drop_all(mut f.desc)
+    host.release(mut f.bg_comp)
+    for i in 0u64..2 { g.drop_texture(mut f.hist[i], HALF4) }
+    g.drop_texture(mut f.out, HALF4)
+    let usage = host.T_BIND | host.T_STORAGE
+    f.hist[0] = g.texture3d("fogA", f.dims[0], f.dims[1], f.dims[2], HALF4, usage)
+    f.hist[1] = g.texture3d("fogB", f.dims[0], f.dims[1], f.dims[2], HALF4, usage)
+    f.out = g.texture3d("fogIntegrated", f.dims[0], f.dims[1], f.dims[2], HALF4, usage)
+    f.valid = false
+    f.bg_inject = [f.volume_group(c, f.hist[1].view, f.hist[0].view), f.volume_group(c, f.hist[0].view, f.hist[1].view)]
+    f.bg_integrate = [f.volume_group(c, f.hist[0].view, f.out.view), f.volume_group(c, f.hist[1].view, f.out.view)]
+    let k = gfx.Group {}
+    k.buf(0, f.ub)
+    k.res(1, f.out.view)
+    k.res(3, c.res.t[gfx.R_DEPTH].view)
+    f.bg_comp = k.make("fog.composite", f.comp_bgl)
+    f.desc = [pass_desc("fog.composite", c.res.t[gfx.R_HDR].view, "load"), pass_desc("fog.composite", c.res.t[gfx.R_HDR2].view, "load")]
+}
+fn fract01(n: u32, a: f64) -> f32 {
+    let x = 0.5 + n.to_f64() * a
+    (x - x.floor()).to_f32()
+}
+/// the uniform buffer of this frame
+fn Fog.fill(mut f: Fog, s: Sim, fr: gfx.Frame, reuse: bool) {
+    let dt = fr.dt.to_f64()
+    f.wind[0] = f.wind[0] + dt * 0.0075
+    f.wind[1] = f.wind[1] + dt * 0.0022
+    f.wind[2] = f.wind[2] + dt * 0.0115
+    let n = fr.index % 1024
+    let head: [f32; 20] = [
+        f.dims[0].to_f32(), f.dims[1].to_f32(), f.dims[2].to_f32(), (1.0 / (FOG_FAR / FOG_NEAR).ln()).to_f32()
+        FOG_NEAR.to_f32(), FOG_FAR.to_f32(), if reuse { 2.0 } else { if f.valid && !fr.camera_cut { 1.0 } else { 0.0 } }, s.n_puffs.to_f32()
+        fract01(n, 0.8191725), fract01(n, 0.6710436), fract01(n, 0.5497005), FOG_HISTORY
+        FOG_FORWARD, FOG_BACK, FOG_FORWARD_SHARE, FOG_HERO
+        f.wind[0].to_f32(), f.wind[1].to_f32(), f.wind[2].to_f32(), FOG_WISPS
+    ]
+    for i in 0u64..20 { f.u[i] = head[i] }
+    for i in 0u64..80 { f.u[20 + i] = s.fog_puffs[i] }
+    f.u[100] = FOG_SHAFT
+    for i in 0u64..16 { f.u[104 + i] = f.made[i] }
+}
+fn Fog.volume(mut f: Fog, mut g: gfx.Gpu, enc: u32, fr: gfx.Frame) needs { host.Js } {
+    f.ping = 1 - f.ping
+    f.made = fr.camera.view_proj
+    let c = host.Js.begin_compute(enc, "fog", g.timer.query_set, g.timer.pass("fog"))
+    host.Js.pass_group(c, 0, fr.scene)
+    host.Js.pass_pipeline(c, f.inject)
+    host.Js.pass_group(c, 1, f.bg_inject[f.ping])
+    host.Js.pass_dispatch(c, div_up(f.dims[0], 4), div_up(f.dims[1], 4), div_up(f.dims[2], 4))
+    host.Js.pass_pipeline(c, f.integrate)
+    host.Js.pass_group(c, 1, f.bg_integrate[f.ping])
+    host.Js.pass_dispatch(c, div_up(f.dims[0], 8), div_up(f.dims[1], 8), 1)
+    host.Js.pass_end(c)
+}
+fn Fog.encode(mut f: Fog, s: Sim, mut g: gfx.Gpu, enc: u32, mut fr: gfx.Frame) needs { host.Js } {
+    // on a fast display a volume serves two frames; the torch's shadow map is drawn in the other ones
+    let reuse = fr.fast && f.valid && !fr.camera_cut && f.age == 0 && fr.index & 1 == 0
+    f.fill(s, fr, reuse)
+    host.Js.gpu_write_f32(f.ub, 0, f.u)
+    f.age = if reuse { 1 } else { 0 }
+    if !reuse { f.volume(mut g, enc, fr) }
+    let p = host.Js.begin_render(enc, f.desc[fr.color - gfx.R_HDR], g.timer.query_set, g.timer.pass("fog"))
+    host.Js.pass_viewport(p, 0.0, 0.0, fr.w.to_f32(), fr.h.to_f32())
+    host.Js.pass_pipeline(p, f.composite)
+    host.Js.pass_group(p, 0, fr.scene)
+    host.Js.pass_group(p, 1, f.bg_comp)
+    host.Js.pass_draw(p, 3, 1, 0, 0)
+    host.Js.pass_end(p)
+    f.valid = true
+    fr.fog_volume = f.out.view
+    fr.fog_params = f.ub
+}

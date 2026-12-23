@@ -1,0 +1,69 @@
+/// Short spellings the passes share, and the loader of effect textures.
+namespace fx
+
+const HALF4: str = "rgba16float"
+const RG11: str = "rg11b10ufloat"
+
+fn uniform(mut g: gfx.Gpu, label: str, size: u32) -> u32 needs { host.Js } { g.buffer(label, size, host.B_UNIFORM) }
+/// full-screen triangle pipeline (`vs` + `entry`); `layouts` = group layouts; `target` = JSON of its colour target. Asynchronous.
+fn screen_pipeline(label: str, layouts: [u32], module: u32, entry: str, target: str) -> u32 needs { host.Js } {
+    let l = gfx.pipeline_layout(layouts)
+    let p = host.Js.gpu_make(host.MK_RENDER_PIPELINE_ASYNC, "{\"label\":\"$label\",\"layout\":\"@$l\",\"vertex\":{\"module\":\"@$module\",\"entryPoint\":\"vs\"},\"fragment\":{\"module\":\"@$module\",\"entryPoint\":\"$entry\",\"targets\":[$target]}}")
+    host.Js.drop(l)
+    p
+}
+/// render pass descriptor with one colour attachment; `load` = "load" or "clear"
+fn pass_desc(label: str, view: u32, load: str) -> u32 needs { host.Js } {
+    host.Js.desc("{\"label\":\"$label\",\"colorAttachments\":[{\"view\":\"@$view\",\"loadOp\":\"$load\",\"storeOp\":\"store\"}]}")
+}
+fn drop_all(mut hs: [u32]) needs { host.Js } {
+    for i in 0..hs.len() { host.release(mut hs[i]) }
+}
+fn div_up(a: u32, b: u32) -> u32 { (a + b - 1) / b }
+
+/// Loads .bct files (same format and size) as the layers of one 2D array texture, one layer per `poll`.
+struct Layers {
+    label: str
+    files: Vec<gfx.BctFetch> = []
+    done: Vec<bool> = []
+    left: u32 = 0
+    tex: gfx.Tex = gfx.Tex {}
+    /// the 2d-array view
+    view: u32 = 0
+}
+fn Layers.fetch(label: str, names: [str]) -> Layers needs { host.Js } {
+    let l = Layers { label: label.clone() }
+    for n in names {
+        l.files.push(gfx.BctFetch.start("/assets/fx/$n.bct", gfx.NO_CAP))
+        l.done.push(false)
+        l.left += 1
+    }
+    l
+}
+fn Layers.poll(mut l: Layers, mut g: gfx.Gpu) -> u32 needs { host.Js } {
+    for i in 0..l.files.len() {
+        if l.done[i] { continue }
+        let s = l.files[i].poll()
+        if s == host.FAILED { return s }
+        if s == host.PENDING { continue }
+        let b = l.files[i].bct
+        if l.tex.tex == 0 {
+            // down to 4 px
+            let small = if b.w < b.h { b.w } else { b.h }
+            let mips: u32 = 0
+            while small >= 4 {
+                mips += 1
+                small = small / 2
+            }
+            if b.mips < mips { mips = b.mips }
+            l.tex = g.texture(l.label, b.w, b.h, l.files.len().to_u32(), mips, gfx.format_of(b.kind), host.T_BIND | host.T_COPY_DST)
+            l.view = host.Js.gpu_view(l.tex.tex, "{\"dimension\":\"2d-array\"}")
+        }
+        let _ = gfx.write_bct(l.tex.tex, b, i.to_u32(), l.tex.mips, 0)
+        l.files[i].free()
+        l.done[i] = true
+        l.left -= 1
+        break
+    }
+    if l.left == 0 { host.READY } else { host.PENDING }
+}

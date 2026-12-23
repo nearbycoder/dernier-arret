@@ -1,0 +1,185 @@
+/// Exports for parity/fx: the whole of `fx` driven from outside, by run.mjs (node, recorded GPU calls) and by the page (real GPU).
+namespace parity_fx
+
+struct FBox { f: fx.Fx, g: gfx.Gpu, w: physics.World, decals: Vec<core.Decal> = [] }
+const FX: [core.Fx; 20] = [
+    core.Fx.Muzzle, core.Fx.MuzzleSmoke, core.Fx.Tracer, core.Fx.ImpactConcrete, core.Fx.ImpactTile, core.Fx.ImpactMetal, core.Fx.ImpactGlass, core.Fx.ImpactWood, core.Fx.ImpactWater, core.Fx.ImpactDirt
+    core.Fx.BloodSpray, core.Fx.BloodMist, core.Fx.GibBurst, core.Fx.HeadPop, core.Fx.Explosion, core.Fx.SparksBurst, core.Fx.DustFall, core.Fx.Splash, core.Fx.PowerupBurst, core.Fx.ElectricArc
+]
+
+/// `info`: blob of host.Js.gpu_init
+@export("pf_new")
+pub fn pf_new(info: u32, stamps: u32) -> u64 needs { host.Js } {
+    let g = gfx.Gpu.new(core.json_parse(host.bytes(info)))
+    g.timer.start(stamps != 0 && g.timestamps)
+    std.hot.box_new<FBox>(FBox { f: fx.Fx.new(), g: move g, w: physics.World {} })
+}
+@export("pf_world")
+pub fn pf_world(h: u64, glb: [u8]) {
+    let .Some(b) = std.hot.try_box_take<FBox>(h) else { return }
+    b.w = physics.build(physics.soup_from_glb(glb, "/collision.glb"))
+    std.hot.box_put<FBox>(h, move b)
+}
+@export("pf_seed")
+pub fn pf_seed(h: u64, seed: u32) {
+    let .Some(b) = std.hot.try_box_take<FBox>(h) else { return }
+    b.f.sim.rng = core.Rng.new(seed)
+    std.hot.box_put<FBox>(h, move b)
+}
+fn quality(i: u32) -> core.Quality { match i { 0 => core.Quality.Low, 1 => core.Quality.Medium, 2 => core.Quality.High, _ => core.Quality.Ultra } }
+fn targets(u: [u32], o: u64, w: u32, h: u32) -> gfx.Targets {
+    let t = gfx.Targets {}
+    for i in 0u64..11 { t.t[i] = gfx.Tex { tex: u[o + i * 2], view: u[o + i * 2 + 1], w, h } }
+    t
+}
+/// u: quality, hdr, w, h, out_w, out_h, scene layout, linear, repeat, point, then tex and view of the 11 targets
+fn ctx_of(u: [u32]) -> gfx.PassCtx { gfx.PassCtx { quality: quality(u[0]), hdr_output: u[1] != 0, width: u[2], height: u[3], out_w: u[4], out_h: u[5], scene_bgl: u[6], s_linear: u[7], s_repeat: u[8], s_point: u[9], res: targets(u, 10, u[2], u[3]) } }
+@export("pf_start")
+pub fn pf_start(h: u64, u: [u32]) -> u32 needs { host.Js } {
+    let .Some(b) = std.hot.try_box_take<FBox>(h) else { return 9 }
+    let r = b.f.start(mut b.g, ctx_of(u))
+    if r == host.FAILED { host.fail_log(b.f.error) }
+    std.hot.box_put<FBox>(h, move b)
+    r
+}
+@export("pf_resize")
+pub fn pf_resize(h: u64, u: [u32]) needs { host.Js } {
+    let .Some(b) = std.hot.try_box_take<FBox>(h) else { return }
+    b.f.resize(mut b.g, ctx_of(u))
+    std.hot.box_put<FBox>(h, move b)
+}
+@export("pf_hdr")
+pub fn pf_hdr(h: u64, on: u32) -> u32 needs { host.Js } {
+    let .Some(b) = std.hot.try_box_take<FBox>(h) else { return 9 }
+    let r = b.f.set_hdr(mut b.g, on != 0)
+    std.hot.box_put<FBox>(h, move b)
+    r
+}
+fn opt3(v: [f32], o: u64) -> Option<core.V3> { if v[o] != 0.0 { .Some(core.v3_from(v, o + 1)) } else { .None } }
+/// v: pos 3, scale, then has + xyz of dir, normal, color, end, velocity, then has + count
+fn opts(v: [f32]) -> core.FxOpts { core.FxOpts { scale: v[3], dir: opt3(v, 4), normal: opt3(v, 8), color: opt3(v, 12), end: opt3(v, 16), velocity: opt3(v, 20), count: if v[24] != 0.0 { .Some(v[25]) } else { .None } } }
+@export("pf_emit")
+pub fn pf_emit(h: u64, kind: u32, v: [f32]) {
+    let .Some(b) = std.hot.try_box_take<FBox>(h) else { return }
+    b.f.emit(FX[kind.to_u64()], core.v3_from(v, 0), opts(v))
+    std.hot.box_put<FBox>(h, move b)
+}
+@export("pf_emitter")
+pub fn pf_emitter(h: u64, name: [u8], v: [f32]) -> i32 {
+    let .Some(b) = std.hot.try_box_take<FBox>(h) else { return -1 }
+    let r: i32 = if core.EmitterKind.parse(std.text.from_utf8_lossy(name)) is .Some(k) { b.f.add_emitter(k, core.v3_from(v, 0), opts(v)).to_i32() } else { -1 }
+    std.hot.box_put<FBox>(h, move b)
+    r
+}
+/// v: pos, dir, gain
+@export("pf_move")
+pub fn pf_move(h: u64, id: u32, v: [f32]) {
+    let .Some(b) = std.hot.try_box_take<FBox>(h) else { return }
+    b.f.move_emitter(id, core.v3_from(v, 0), core.v3_from(v, 3), v[6])
+    std.hot.box_put<FBox>(h, move b)
+}
+@export("pf_remove")
+pub fn pf_remove(h: u64, id: u32) {
+    let .Some(b) = std.hot.try_box_take<FBox>(h) else { return }
+    b.f.remove_emitter(id)
+    std.hot.box_put<FBox>(h, move b)
+}
+@export("pf_clear")
+pub fn pf_clear(h: u64) {
+    let .Some(b) = std.hot.try_box_take<FBox>(h) else { return }
+    b.f.clear()
+    std.hot.box_put<FBox>(h, move b)
+}
+/// `n` steps in a row: more than one only to measure speed
+@export("pf_update")
+pub fn pf_update(h: u64, x: f32, y: f32, z: f32, dt: f32, n: u32) {
+    let .Some(b) = std.hot.try_box_take<FBox>(h) else { return }
+    for _ in 0..n {
+        b.f.update(b.w, gfx.Camera { pos: core.v3(x, y, z) }, dt)
+    }
+    std.hot.box_put<FBox>(h, move b)
+}
+/// 12 per light: pos, color, intensity, range, volumetric, gain, radius, muzzle
+@export("pf_lights")
+pub fn pf_lights(h: u64, mut out: [f32]) -> u32 {
+    let .Some(b) = std.hot.try_box_take<FBox>(h) else { return 0 }
+    let v = b.f.take_lights()
+    for i in 0..v.len() {
+        let l = v[i]
+        let o = i * 12
+        l.light.pos.put(mut out, o)
+        l.light.color.put(mut out, o + 3)
+        out[o + 6] = l.light.intensity
+        out[o + 7] = l.light.range
+        out[o + 8] = l.light.volumetric
+        out[o + 9] = l.gain
+        out[o + 10] = l.radius
+        out[o + 11] = if l.muzzle { 1.0 } else { 0.0 }
+    }
+    std.hot.box_put<FBox>(h, move b)
+    v.len().to_u32()
+}
+/// 12 per decal: drip, pos, normal, width, rot, opacity, grow, life
+@export("pf_decals")
+pub fn pf_decals(h: u64, mut out: [f32]) -> u32 {
+    let .Some(b) = std.hot.try_box_take<FBox>(h) else { return 0 }
+    let v = b.f.take_decals()
+    for i in 0..v.len() {
+        let o = i * 12
+        out[o] = if v[i].kind == "blood_drip" { 1.0 } else { 0.0 }
+        v[i].pos.put(mut out, o + 1)
+        v[i].normal.put(mut out, o + 4)
+        out[o + 7] = v[i].size.x
+        out[o + 8] = v[i].rot ?? -1.0
+        out[o + 9] = v[i].opacity
+        out[o + 10] = v[i].grow_time
+        out[o + 11] = v[i].life
+    }
+    std.hot.box_put<FBox>(h, move b)
+    v.len().to_u32()
+}
+/// u: index, scene group, w, h, cut, passes to skip (bits), then the 11 targets.
+/// f: dt, real_dt, fov_y, exposure_bias, damage, glitch, flash, slowmo, fisheye, grain, chroma, focus_blur, hdr, bodycam, saturation, tint
+@export("pf_encode")
+pub fn pf_encode(h: u64, enc: u32, u: [u32], f: [f32]) needs { host.Js } {
+    let .Some(b) = std.hot.try_box_take<FBox>(h) else { return }
+    let fr = gfx.Frame { index: u[0], dt: f[0], real_dt: f[1], scene: u[1], res: targets(u, 6, u[2], u[3]), w: u[2], h: u[3], camera_cut: u[4] != 0 }
+    fr.camera.fov_y = f[2]
+    fr.post = gfx.Post { exposure_bias: f[3], damage: f[4], glitch: f[5], flash: f[6], slowmo: f[7], fisheye: f[8], grain: f[9], chroma: f[10], focus_blur: f[11], hdr_output: f[12] != 0.0, bodycam: f[13] != 0.0, saturation: f[14], tint: core.v3_from(f, 15) }
+    b.g.timer.begin()
+    if u[5] & 1 == 0 { b.f.fog(mut b.g, enc, mut fr) }
+    if u[5] & 2 == 0 { b.f.particles(mut b.g, enc, mut fr) }
+    b.f.taa(mut b.g, enc, mut fr)
+    if u[5] & 8 == 0 { b.f.exposure(mut b.g, enc, mut fr) }
+    if u[5] & 16 == 0 { b.f.bloom(mut b.g, enc, mut fr) }
+    b.f.lens(mut b.g, enc, mut fr)
+    b.g.timer.resolve(enc)
+    std.hot.box_put<FBox>(h, move b)
+}
+/// after submit; ms of fog, particles, taa, exposure, bloom, lens
+@export("pf_timer")
+pub fn pf_timer(h: u64, mut out: [f32]) needs { host.Js } {
+    let .Some(b) = std.hot.try_box_take<FBox>(h) else { return }
+    b.g.timer.collect()
+    let names: [str; 6] = ["fog", "particles", "taa", "exposure", "bloom", "lens"]
+    for i in 0u64..6 { out[i] = b.g.timer.passes.lookup(names[i]) ?? 0.0 }
+    std.hot.box_put<FBox>(h, move b)
+}
+/// used length of both pools, lambda, and where the lens moves (x, y)
+@export("pf_state")
+pub fn pf_state(h: u64, x: f32, y: f32, mut out: [f32]) {
+    let .Some(b) = std.hot.try_box_take<FBox>(h) else { return }
+    let d = b.f.distort(x, y)
+    out[0] = b.f.sim.n_a.to_f32()
+    out[1] = b.f.sim.n_b.to_f32()
+    out[2] = d.0
+    out[3] = d.1
+    std.hot.box_put<FBox>(h, move b)
+}
+/// forgets the spawn records, as `particles` does after sending them (speed test without a GPU)
+@export("pf_sent")
+pub fn pf_sent(h: u64) {
+    let .Some(b) = std.hot.try_box_take<FBox>(h) else { return }
+    b.f.sim.n_spawn = 0
+    std.hot.box_put<FBox>(h, move b)
+}

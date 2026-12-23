@@ -1,0 +1,26 @@
+namespace zbody
+
+test "rotation vectors survive exp and log" {
+    for v in [core.v3(0.3, -0.7, 0.2), core.v3(0.0, 0.0, 0.0), core.v3(-1.5, 0.4, 2.0)] {
+        let r = q_log(q_exp(v.x, v.y, v.z))
+        assert r.sub(v).length() < 0.00001
+    }
+}
+test "an arc turns one direction onto the other" {
+    let a = core.v3(1.0, 2.0, -0.5).norm()
+    let b = core.v3(-0.3, 0.4, 0.9).norm()
+    assert q_arc(a, b).rot(a).sub(b).length() < 0.00001
+}
+test "gibs come to rest on a floor and are gone after 24 s" {
+    let r = core.Rng.new(3)
+    let g = Gibs.new([GibPart { scale: 1.0, extent: 0.1 }])
+    let fx: Vec<GibFx> = []
+    g.burst(mut r, core.v3(0.0, 1.0, 0.0), core.v3(0.0, 1.0, 0.0), 60, 3.0, 0.8, 1.0, mut fx)
+    assert g.list.len() == 48
+    for i in 0u64..600 {
+        g.update_in(mut r, 1.0 / 60.0, mut fx) { p, rad => if p.y < rad { .Some(physics.Contact { pos: core.v3(p.x, rad, p.z), normal: core.UP, surface: core.Surface.Concrete }) } else { .None } }
+    }
+    for b in g.list { assert b.rest && b.p.y > 0.0 && b.p.y < 0.07 }
+    for i in 0u64..900 { g.update_in(mut r, 1.0 / 60.0, mut fx) { p, rad => .None } }
+    assert g.list.is_empty()
+}

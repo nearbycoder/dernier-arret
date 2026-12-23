@@ -1,0 +1,5 @@
+/// The game. The server is its own package with its own lock file: blood/server.
+Workspace {
+    toolchain: "0.0.19"
+    members: ["host", "core", "model", "physics", "gfx", "fx", "engine", "sim", "zbody", "zombies", "weapons", "game", "audio", "ui", "app"]
+}

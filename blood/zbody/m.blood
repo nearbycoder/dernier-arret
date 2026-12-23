@@ -1,0 +1,55 @@
+/// Bodies of the horde: rig, clips, procedural motion, ragdolls, gibs. No engine, no game rules.
+/// Port of src/zombies/{m,rig,clips,body,ragdoll,gibs}.ts.
+///
+/// Nothing here points at anything else: the caller owns the `Rig`s and the one `ClipSet` and passes them in. A clip is an
+/// index into `ClipSet.all`.
+namespace zbody
+
+@inline pub fn finite3(v: core.V3) -> bool { (v.x + v.y + v.z).is_finite() }
+/// rotation vector → quaternion
+pub fn q_exp(x: f32, y: f32, z: f32) -> core.Quat {
+    let a = (x * x + y * y + z * z).sqrt()
+    if a < 0.00000001 { return core.quat(x * 0.5, y * 0.5, z * 0.5, 1.0) }
+    let s = (a * 0.5).sin() / a
+    core.quat(x * s, y * s, z * s, (a * 0.5).cos())
+}
+/// quaternion → rotation vector (shortest)
+pub fn q_log(q0: core.Quat) -> core.V3 {
+    let q: core.Quat = if q0.w < 0.0 { core.quat(0.0 - q0.x, 0.0 - q0.y, 0.0 - q0.z, 0.0 - q0.w) } else { q0 }
+    let s = (q.x * q.x + q.y * q.y + q.z * q.z).sqrt()
+    let k: f32 = if s < 0.0000001 { 2.0 } else { 2.0 * s.atan2(q.w) / s }
+    core.v3(q.x * k, q.y * k, q.z * k)
+}
+/// shortest arc between two unit vectors
+@inline pub fn q_arc(a: core.V3, b: core.V3) -> core.Quat {
+    let d = a.dot(b)
+    if d < -0.9999 { return q_flip(a) }
+    let c = a.cross(b)
+    let w = 1.0 + d
+    let l = 1.0 / (c.x * c.x + c.y * c.y + c.z * c.z + w * w).sqrt()
+    core.quat(c.x * l, c.y * l, c.z * l, w * l)
+}
+@cold fn q_flip(a: core.V3) -> core.Quat {
+    let v = core.v3(0.0, a.z, 0.0 - a.y)
+    if v.y * v.y + v.z * v.z < 0.0001 { v = core.v3(0.0 - a.z, 0.0, a.x) }
+    v = v.mul(1.0 / v.length())
+    core.quat(v.x, v.y, v.z, 0.0)
+}
+@inline pub fn q_yaw(a: f32) -> core.Quat { core.quat(0.0, (a * 0.5).sin(), 0.0, (a * 0.5).cos()) }
+
+@overflow(wrap)
+fn hash1(i: i32, s: i32) -> f32 {
+    let h: u32 = i.cast_unsigned() * 374761393 + s.cast_unsigned() * 668265263
+    h = (h ^ (h >> 13)) * 1274126177
+    ((h ^ (h >> 16)).to_f64() / 2147483648.0 - 1.0).to_f32()
+}
+/// 1D value noise in [-1, 1], C1 continuous; `s` = seed
+pub fn noise1(t: f64, s: i32) -> f32 {
+    let i = t.floor()
+    let f = (t - i).to_f32()
+    let u = f * f * (3.0 - 2.0 * f)
+    let k = i.to_i32()
+    hash1(k, s) * (1.0 - u) + hash1(k + 1, s) * u
+}
+/// the same angle in [-PI, PI)
+@inline pub fn wrap_pi(a: f32) -> f32 { core.wrap_angle(a) }

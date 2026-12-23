@@ -1,0 +1,80 @@
+/// Sampling and blending animation clips on local poses: 10 numbers per node (translation 3, rotation 4, scale 3).
+namespace model
+
+pub const PS: u64 = 10
+
+pub fn Model.rest_local(m: Model) -> Vec<f32> {
+    let p: Vec<f32> = Vec.with_capacity(m.nodes.len() * PS)
+    for n in m.nodes {
+        let v: [f32; 10] = [n.t.x, n.t.y, n.t.z, n.r.x, n.r.y, n.r.z, n.r.w, n.s.x, n.s.y, n.s.z]
+        for x in v { p.push(x) }
+    }
+    p
+}
+
+@inline fn nlerp_put(a: [f32], ao: u64, b: [f32], bo: u64, f: f32, mut out: [f32], o: u64) {
+    let q = core.q_from(a, ao).nlerp(core.q_from(b, bo), f)
+    out[o] = q.x
+    out[o + 1] = q.y
+    out[o + 2] = q.z
+    out[o + 3] = q.w
+}
+
+/// Overwrites the channels the clip animates; start from a copy of `rest_local`. `t` is clamped, or wrapped when `loops`.
+pub fn sample_clip(clip: Clip, t0: f32, mut out: [f32], loops: bool) {
+    let t: f32 = if loops && clip.duration > 0.0 { t0 - clip.duration * (t0 / clip.duration).floor() } else { core.clamp(t0, 0.0, clip.duration) }
+    for c in clip.channels {
+        let n: u64 = if c.path == Path.R { 4 } else { 3 }
+        let o = c.node.to_u64() * PS + (match c.path { .T => 0, .R => 3, .S => 7 })
+        let last = c.times.len() - 1
+        let lo: u64 = 0
+        let hi = last
+        if t >= c.times[last] { lo = last } else {
+            while hi - lo > 1 {
+                let mid = (lo + hi) / 2
+                if c.times[mid] <= t { lo = mid } else { hi = mid }
+            }
+        }
+        if lo >= last || c.step || t <= c.times[0] {
+            let k: u64 = if t <= c.times[0] { 0 } else { lo }
+            for i in 0..n { out[o + i] = c.values[k * n + i] }
+            continue
+        }
+        let span = c.times[lo + 1] - c.times[lo]
+        let f = (t - c.times[lo]) / (if span > 0.0 { span } else { 1.0 })
+        let a = lo * n
+        if n == 3 {
+            for i in 0u64..3 { out[o + i] = c.values[a + i] + (c.values[a + n + i] - c.values[a + i]) * f }
+        } else { nlerp_put(c.values, a, c.values, a + n, f, mut out, o) }
+    }
+}
+
+/// into = lerp(into, b, w), optionally weighted per node (`mask` empty = all 1)
+pub fn blend_pose(mut into: [f32], b: [f32], w: f32, mask: [f32]) {
+    for i in 0..into.len() / PS {
+        let k: f32 = if mask.len() > 0 { w * mask[i] } else { w }
+        if k == 0.0 { continue }
+        let o = i * PS
+        for q in 0u64..3 {
+            into[o + q] = into[o + q] + (b[o + q] - into[o + q]) * k
+            into[o + 7 + q] = into[o + 7 + q] + (b[o + 7 + q] - into[o + 7 + q]) * k
+        }
+        let r = core.q_from(into, o + 3).nlerp(core.q_from(b, o + 3), k)
+        into[o + 3] = r.x
+        into[o + 4] = r.y
+        into[o + 5] = r.z
+        into[o + 6] = r.w
+    }
+}
+
+/// local pose → model-space matrices (16 numbers per node), ready for `Instance.pose`
+pub fn Model.to_model_space(m: Model, p: [f32], mut out: [f32]) {
+    for n in m.order {
+        let i = n.to_u64()
+        let o = i * PS
+        let l = core.m4_trs(core.v3_from(p, o), core.q_from(p, o + 3), core.v3_from(p, o + 7))
+        let par = m.nodes[i].parent
+        let w: [f32; 16] = if par < 0 { l } else { core.m4_mul(out, par.to_u64() * 16, l, 0) }
+        core.m4_put(w, mut out, i * 16)
+    }
+}

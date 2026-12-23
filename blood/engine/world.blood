@@ -1,0 +1,195 @@
+/// Static level geometry, in one vertex buffer and one index buffer. Port of the drawing half of src/engine/world.ts.
+///  · architecture, trains and rarely repeated props are baked to world space, merged by material and cut into ~4 m cells. Cells of a material are
+///    stored next to each other per LOD, so a run of visible cells is a single draw;
+///  · props repeated often enough to matter for memory stay instanced (one draw per material and LOD);
+///  · shadow maps ignore materials: a second index buffer holds all opaque casters per cell and LOD.
+namespace engine
+
+/// an unseen cell this small (indices) between two seen ones is drawn along: cheaper than a second draw
+const GAP: u32 = 1200
+
+/// what the pipeline cache needs to know about a draw
+@derive(Copy)
+struct Look { mask: bool, page: i32, mat: u32 }
+/// look, first index, index count, first visible slot, instance count
+@derive(Copy)
+struct WDraw { look: u32, first: u32, cnt: u32, vis: u32, n: u32 }
+struct WList { out: Vec<WDraw> = [], masked: Vec<WDraw> = [] }
+
+/// a cell with its bounds and, per level, index range and deviation
+@derive(Copy)
+struct Cell {
+    min: core.V3 = core.V3 {}
+    max: core.V3 = core.V3 {}
+    occ_f: u32 = 0
+    occ: bool = false
+    first: [u32; 6] = [0; 6]
+    cnt: [u32; 6] = [0; 6]
+    err: [f32; 6] = [0.0; 6]
+}
+@derive(Copy)
+struct Run { look: u32, a: u64, e: u64 }
+@derive(Copy)
+struct ProtoPart { look: u32, mask: bool, first: [u32; 6] = [0; 6], cnt: [u32; 6] = [0; 6] }
+@derive(Copy)
+struct Copied { slot: u32, min: core.V3, max: core.V3, scale: f32, cast: bool, occ: bool = false, occ_f: u32 = 0 }
+struct Proto {
+    parts: Vec<ProtoPart> = []
+    err: [f32; 6] = [0.0; 6]
+    min: core.V3 = core.V3 {}
+    max: core.V3 = core.V3 {}
+    /// ranges of the shadow index buffer
+    s_first: [u32; 6] = [0; 6]
+    s_cnt: [u32; 6] = [0; 6]
+    items: Vec<Copied> = []
+}
+
+struct World {
+    ready: bool = false
+    tris: f64 = 0.0
+    pos: u32 = 0
+    attr: u32 = 0
+    idx: u32 = 0
+    sidx: u32 = 0
+    looks: Vec<Look> = []
+    /// slot with an identity transform
+    one: u32 = 0
+    cells: Vec<Cell> = []
+    runs: Vec<Run> = []
+    n_opaque: u64 = 0
+    shadow: Vec<Cell> = []
+    protos: Vec<Proto> = []
+    tmp: Vec<u8> = []
+}
+
+/// -1 = not seen, else the LOD level
+@inline fn pick(mn: core.V3, mx: core.V3, pl: [f32; 20], lv: gfx.LodView, range: f32, err: [f32; 6], scale: f32, min: u64) -> i64 {
+    if !gfx.inside(pl, mn, mx) { return -1 }
+    let d = gfx.box_dist(lv.c, mn, mx)
+    if d > range { return -1 }
+    let px = lv.k / core.maxf(d, 0.05)
+    if lv.tiny(mn, mx, px) { return -1 }
+    let l = min
+    let s = scale * px
+    while l + 1 < LV && err[l + 1] * s < gfx.LOD_PX { l += 1 }
+    l.to_i64()
+}
+
+/// runs of visible cells a..e; `shadow` = cells of the shadow index buffer
+fn runs(mut cells: Vec<Cell>, a: u64, e: u64, min: u64, pl: [f32; 20], lv: gfx.LodView, range: f32, frame: u32, mut occ: gfx.Occlusion, eye: bool, look: u32, vis: u32, mut out: Vec<WDraw>) {
+    let on = false
+    let rl: u64 = 0
+    let rf: u32 = 0
+    let re: u32 = 0
+    for i in a..e {
+        let p = pick(cells[i].min, cells[i].max, pl, lv, range, cells[i].err, 1.0, min)
+        if p < 0 { continue }
+        if eye {
+            if cells[i].occ_f != frame {
+                let h = occ.hidden(cells[i].min, cells[i].max, false)
+                cells[i].occ_f = frame
+                cells[i].occ = h
+            }
+            if cells[i].occ { continue }
+        }
+        let l = p.to_u64()
+        // join: same level (or finer, when that costs next to nothing) and at most a few unseen triangles in between
+        if on {
+            if l > rl && cells[i].cnt[rl] < 600 { l = rl }
+            let f = cells[i].first[l]
+            if l == rl && f <= re + GAP {
+                re = f + cells[i].cnt[l]
+                continue
+            }
+            if re > rf { out.push(WDraw { look, first: rf, cnt: re - rf, vis, n: 1 }) }
+        }
+        on = true
+        rl = l
+        rf = cells[i].first[l]
+        re = rf + cells[i].cnt[l]
+    }
+    if on && re > rf { out.push(WDraw { look, first: rf, cnt: re - rf, vis, n: 1 }) }
+}
+
+fn World.instanced(mut w: World, mut s: Scene, pl: [f32; 20], lv: gfx.LodView, range: f32, mut occ: gfx.Occlusion, eye: bool, shadow: bool, mut o: WList) {
+    let frame = s.frame
+    for pi in 0..w.protos.len() {
+        let used: u32 = 0
+        let n = w.protos[pi].items.len()
+        let err = w.protos[pi].err
+        for i in 0..n {
+            w.tmp[i] = 255
+            let it = w.protos[pi].items[i]
+            if shadow && !it.cast { continue }
+            let l = pick(it.min, it.max, pl, lv, range, err, it.scale, if shadow { 1 } else { 0 })
+            if l < 0 { continue }
+            if eye {
+                let h = it.occ
+                if it.occ_f != frame {
+                    h = occ.hidden(it.min, it.max, false)
+                    w.protos[pi].items[i].occ_f = frame
+                    w.protos[pi].items[i].occ = h
+                }
+                if h { continue }
+            }
+            w.tmp[i] = l.to_u8()
+            used = used | (1u32 << l.to_u32())
+        }
+        if used == 0 { continue }
+        for l in 0..LV {
+            if used & (1u32 << l.to_u32()) == 0 { continue }
+            let v = s.vis_n
+            for i in 0..n {
+                if w.tmp[i].to_u64() == l && s.vis_n < VIS_MAX {
+                    s.vis[s.vis_n] = w.protos[pi].items[i].slot
+                    s.vis_n += 1
+                }
+            }
+            let cnt = (s.vis_n - v).to_u32()
+            let vis = v.to_u32()
+            if shadow && w.protos[pi].s_cnt[l] > 0 { o.out.push(WDraw { look: 0, first: w.protos[pi].s_first[l], cnt: w.protos[pi].s_cnt[l], vis, n: cnt }) }
+            for k in 0..w.protos[pi].parts.len() {
+                let q = w.protos[pi].parts[k]
+                if (shadow && !q.mask) || q.cnt[l] == 0 { continue }
+                let d = WDraw { look: q.look, first: q.first[l], cnt: q.cnt[l], vis, n: cnt }
+                if q.mask { o.masked.push(d) } else { o.out.push(d) }
+            }
+        }
+    }
+}
+
+/// The camera's view. Masked surfaces go to their own list: they are drawn last, so hidden pixels never run them.
+fn World.collect(mut w: World, mut s: Scene, pl: [f32; 20], lv: gfx.LodView, mut occ: gfx.Occlusion, mut o: WList) {
+    o.out.clear()
+    o.masked.clear()
+    if !w.ready || s.vis_n >= VIS_MAX { return }
+    let v = s.vis_n.to_u32()
+    s.vis[s.vis_n] = w.one
+    s.vis_n += 1
+    for i in 0..w.runs.len() {
+        let g = w.runs[i]
+        if i < w.n_opaque { runs(mut w.cells, g.a, g.e, 0, pl, lv, core.BIG, s.frame, mut occ, true, g.look, v, mut o.out) } else { runs(mut w.cells, g.a, g.e, 0, pl, lv, core.BIG, s.frame, mut occ, true, g.look, v, mut o.masked) }
+    }
+    w.instanced(mut s, pl, lv, core.BIG, mut occ, true, false, mut o)
+}
+/// Casters for one shadow view: `out` indexes the shadow index buffer, `masked` the normal one.
+fn World.collect_shadow(mut w: World, mut s: Scene, pl: [f32; 20], lv: gfx.LodView, range: f32, mut occ: gfx.Occlusion, eye: bool, mut o: WList) {
+    o.out.clear()
+    o.masked.clear()
+    if !w.ready || s.vis_n >= VIS_MAX { return }
+    let v = s.vis_n.to_u32()
+    s.vis[s.vis_n] = w.one
+    s.vis_n += 1
+    let n = w.shadow.len()
+    runs(mut w.shadow, 0, n, 1, pl, lv, range, s.frame, mut occ, eye, 0, v, mut o.out)
+    for i in w.n_opaque..w.runs.len() {
+        let g = w.runs[i]
+        runs(mut w.cells, g.a, g.e, 0, pl, lv, range, s.frame, mut occ, false, g.look, v, mut o.masked)
+    }
+    w.instanced(mut s, pl, lv, range, mut occ, eye, true, mut o)
+}
+fn World.bind(w: World, p: u32, shadow: bool) needs { host.Js } {
+    host.Js.pass_vertex(p, 0, w.pos, 0)
+    host.Js.pass_vertex(p, 1, w.attr, 0)
+    host.Js.pass_index(p, if shadow { w.sidx } else { w.idx }, true, 0)
+}

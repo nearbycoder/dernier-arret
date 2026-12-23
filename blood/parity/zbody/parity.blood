@@ -1,0 +1,400 @@
+/// Exports for parity/zbody/run.mjs, which compares rigs, baked clips, poses, ragdolls and gibs with src/zombies on real files.
+namespace parity_zbody
+
+struct Lab { rig: zbody.Rig, cs: zbody.ClipSet, bodies: Vec<zbody.Body>, world: physics.World, solid: bool, gibs: zbody.Gibs, rng: core.Rng, sleepers: Vec<zbody.Collider>, why: str }
+
+fn with(h: u64, f: |mut Lab| -> ()) {
+    let .Some(b) = std.hot.try_box_take<Lab>(h) else { return }
+    f(mut b)
+    std.hot.box_put<Lab>(h, move b)
+}
+fn put(v: Vec<f64>, mut out: [f64]) -> u32 {
+    for i in 0..std.num.min(v.len(), out.len()) { out[i] = v[i] }
+    v.len().to_u32()
+}
+fn add(mut v: Vec<f64>, a: [f32]) {
+    for x in a { v.push(x.to_f64()) }
+}
+fn add3(mut v: Vec<f64>, a: core.V3) {
+    v.push(a.x.to_f64())
+    v.push(a.y.to_f64())
+    v.push(a.z.to_f64())
+}
+
+@export("pz_new")
+pub fn pz_new(glb: [u8]) -> u64 {
+    let m = try { model.parse_glb(glb, "/x.glb")? } catch { _ => model.Model {} }
+    let why = ""
+    let rig = try { zbody.build_rig(m)? } catch { zbody.BadRig { why: w } => { why = w; zbody.Rig {} } }
+    std.hot.box_new<Lab>(Lab { rig: move rig, cs: zbody.ClipSet {}, bodies: [], world: physics.World {}, solid: false, gibs: zbody.Gibs {}, rng: core.Rng.new(7), sleepers: [], why: move why })
+}
+@export("pz_free")
+pub fn pz_free(h: u64) -> bool { std.hot.try_box_drop<Lab>(h) }
+
+@export("pz_rig")
+pub fn pz_rig(h: u64, mut out: [f64]) -> u32 {
+    let v: Vec<f64> = []
+    with(h) { mut l =>
+        let r: view zbody.Rig = l.rig
+        v.push(r.n.to_f64())
+        let a = r.role
+        for x in [a.hips, a.spine1, a.spine2, a.chest, a.neck, a.head, a.clav_l, a.uarm_l, a.farm_l, a.hand_l, a.clav_r, a.uarm_r, a.farm_r, a.hand_r, a.thigh_l, a.shin_l, a.foot_l, a.toe_l, a.thigh_r, a.shin_r, a.foot_r, a.toe_r] { v.push(x.to_f64()) }
+        for x in r.parent { v.push(x.to_f64()) }
+        for x in r.order { v.push(x.to_f64()) }
+        for x in r.bone_body { v.push(x.to_f64()) }
+        for x in r.skin_of { v.push(x.to_f64()) }
+        for x in r.subtree { v.push(x.to_f64()) }
+        add(mut v, r.bind_p)
+        add(mut v, r.bind_q)
+        add(mut v, r.rest_t)
+        add(mut v, r.rest_q)
+        add(mut v, r.gscale)
+        add(mut v, r.upper)
+        add(mut v, r.lower)
+        add3(mut v, r.f)
+        add3(mut v, r.l)
+        add(mut v, [r.fwd_yaw, r.hip_h, r.height, r.leg_len])
+        for b in 0u64..14 {
+            v.push(r.driver[b].to_f64())
+            add3(mut v, r.com[b])
+            add3(mut v, r.ea[b])
+            add3(mut v, r.eb[b])
+            add3(mut v, r.axis[b])
+            add3(mut v, r.anchor[b])
+            add(mut v, [r.rad[b], r.mass[b], r.it[b], r.ia[b], r.len[b]])
+        }
+        for b in 1u64..14 {
+            let j = r.joints[b]
+            add3(mut v, j.ax)
+            add3(mut v, j.cx)
+            add3(mut v, j.px)
+            add3(mut v, j.pa)
+            add(mut v, [j.lo, j.hi, j.cone, j.k, j.c])
+        }
+        for p in r.pts {
+            v.push(p.b.to_f64())
+            add3(mut v, p.o)
+            add(mut v, [p.r])
+        }
+        for c in r.caps {
+            v.push(c.body.to_f64())
+            v.push(c.node.to_f64())
+            add3(mut v, c.a)
+            add3(mut v, c.b)
+            add(mut v, [c.r])
+        }
+        for s in r.surf {
+            v.push(s.node.to_f64())
+            v.push(s.joint.to_f64())
+            v.push(s.pos.len().to_f64())
+        }
+    }
+    put(v, mut out)
+}
+
+/// bakes and classifies; answers the number of clips
+@export("pz_clips")
+pub fn pz_clips(h: u64, glb: [u8], json: [u8]) -> u32 {
+    let m = try { model.parse_glb(glb, "/x.glb")? } catch { _ => model.Model {} }
+    let j = core.json_parse(json)
+    let n: u32 = 0
+    with(h) { mut l =>
+        let all: Vec<zbody.Baked> = []
+        let b = zbody.Baker.new(m, l.rig, 0.0)
+        for c in m.clips {
+            let meta = zbody.ClipMeta {}
+            if j.get_view("clips") is .Some(cs) {
+                if cs.get_view(c.name) is .Some(e) { meta = zbody.clip_meta(e) }
+            }
+            all.push(b.bake(c, m, l.rig, meta))
+        }
+        l.cs = zbody.classify(move all)
+        n = l.cs.all.len().to_u32()
+    }
+    n
+}
+@export("pz_clip")
+pub fn pz_clip(h: u64, i: u32, mut out: [f64]) -> u32 {
+    let v: Vec<f64> = []
+    with(h) { mut l =>
+        let c = l.cs.clip(i)
+        v.push(c.k.to_f64())
+        add(mut v, [c.dur, c.speed, c.head_dir, if c.lying { 1.0 } else { 0.0 }, c.face, c.hip_y, c.peak, c.end_hip_y])
+        for x in c.stance { v.push(x.to_f64()) }
+        add(mut v, c.pace)
+        add(mut v, c.root)
+        add(mut v, c.hip)
+        add(mut v, c.q)
+    }
+    put(v, mut out)
+}
+fn list(mut v: Vec<f64>, a: [u32]) {
+    v.push(-1.0)
+    for x in a { v.push(x.to_f64()) }
+}
+@export("pz_sets")
+pub fn pz_sets(h: u64, mut out: [f64]) -> u32 {
+    let v: Vec<f64> = []
+    with(h) { mut l =>
+        let s: view zbody.ClipSet = l.cs
+        list(mut v, s.idle)
+        list(mut v, s.walk)
+        list(mut v, s.run)
+        list(mut v, s.crawl)
+        list(mut v, s.attack)
+        list(mut v, s.lunge)
+        list(mut v, s.scream)
+        list(mut v, s.up_front)
+        list(mut v, s.up_back)
+        list(mut v, s.climb)
+        list(mut v, s.charge)
+        list(mut v, s.limp)
+        list(mut v, s.stagger)
+        list(mut v, s.crawl_attack)
+        for k in core.ZOMBIE_KINDS {
+            list(mut v, zbody.for_kind(s, s.walk, k))
+            list(mut v, zbody.for_kind(s, s.attack, k))
+            list(mut v, zbody.for_kind(s, s.idle, k))
+        }
+    }
+    put(v, mut out)
+}
+
+// ── scripted bodies ──
+/// the boxes of src/zombies/stub.ts: min xyz, max xyz
+const BOXES: [f32; 42] = [
+    -20.0, -1.0, -20.0, 4.0, 0.0, 20.0, 4.0, -2.15, -20.0, 20.0, -1.15, 20.0, -20.0, 0.0, -6.5, 4.0, 4.0, -6.0,
+    -4.6, 0.0, 1.0, -3.4, 0.17, 3.0, -4.6, 0.0, 1.33, -3.4, 0.34, 3.0, -4.6, 0.0, 1.66, -3.4, 0.51, 3.0, 1.6, 0.0, 2.0, 2.4, 0.45, 4.0
+]
+fn box_collide(p: core.V3, r: f32) -> Option<physics.Contact> {
+    let q: [f64; 3] = [p.x.to_f64(), p.y.to_f64(), p.z.to_f64()]
+    let n = core.UP
+    let hit = false
+    let rad = r.to_f64()
+    for it in 0u64..2 {
+        for b in 0u64..7 {
+            let d: [f64; 3] = [0.0; 3]
+            for k in 0u64..3 {
+                let lo = BOXES[b * 6 + k].to_f64()
+                let hi = BOXES[b * 6 + 3 + k].to_f64()
+                d[k] = q[k] - (if q[k] < lo { lo } else { if q[k] > hi { hi } else { q[k] } })
+            }
+            let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+            if l >= rad { continue }
+            hit = true
+            if l > 0.000001 {
+                for k in 0u64..3 { q[k] = q[k] + d[k] * (rad - l) / l }
+                n = core.v3((d[0] / l).to_f32(), (d[1] / l).to_f32(), (d[2] / l).to_f32())
+                continue
+            }
+            let bd: f64 = 1.0e9
+            let bk: u64 = 1
+            let bs: f64 = 1.0
+            for k in 0u64..3 {
+                let a = q[k] - BOXES[b * 6 + k].to_f64()
+                let e = BOXES[b * 6 + 3 + k].to_f64() - q[k]
+                if e < bd {
+                    bd = e
+                    bk = k
+                    bs = 1.0
+                }
+                if a < bd {
+                    bd = a
+                    bk = k
+                    bs = -1.0
+                }
+            }
+            q[bk] = q[bk] + bs * (bd + rad)
+            let m: [f32; 3] = [0.0; 3]
+            m[bk] = bs.to_f32()
+            n = core.v3(m[0], m[1], m[2])
+        }
+    }
+    if hit { .Some(physics.Contact { pos: core.v3(q[0].to_f32(), q[1].to_f32(), q[2].to_f32()), normal: n, surface: core.Surface.Concrete }) } else { .None }
+}
+
+@export("pz_body")
+pub fn pz_body(h: u64) -> u32 {
+    let n: u32 = 0
+    with(h) { mut l =>
+        l.bodies.push(zbody.Body.new(l.rig))
+        n = (l.bodies.len() - 1).to_u32()
+    }
+    n
+}
+@export("pz_drop")
+pub fn pz_drop(h: u64) {
+    with(h) { mut l => l.bodies.clear() }
+}
+fn v3o(a: [f64], o: u64) -> core.V3 { core.v3(a[o].to_f32(), a[o + 1].to_f32(), a[o + 2].to_f32()) }
+
+/// one command on one body; run.mjs has the same list for the TypeScript class
+@export("pz_do")
+pub fn pz_do(h: u64, i: u32, a: [f64]) {
+    with(h) { mut l => run(mut l, i.to_u64(), a) }
+}
+fn run(mut l: Lab, i: u64, a: [f64]) {
+    let f: [f32; 10] = [0.0; 10]
+    for k in 0..std.num.min(10u64, a.len()) { f[k] = a[k].to_f32() }
+    match a[0].to_u32() {
+        1 => { l.bodies[i].animate(l.rig, l.cs, f[1], zbody.FootGround { on: f[2] > 0.0, gl: f[3], gr: f[4] }, f[5] > 0.0) }
+        2 => { l.bodies[i].play(l.cs, a[1].to_u32(), f[2]) }
+        3 => { l.bodies[i].action(a[1].to_u32(), f[2], f[3], f[4], f[5] > 0.0) }
+        4 => { l.bodies[i].kick(a[1].to_u64(), f[2], f[3], f[4]) }
+        5 => {
+            l.bodies[i].look_w = f[1]
+            l.bodies[i].look = v3o(a, 2)
+        }
+        6 => {
+            l.bodies[i].reach_w = f[1]
+            l.bodies[i].reach = v3o(a, 2)
+        }
+        7 => {
+            l.bodies[i].pos = v3o(a, 1)
+            l.bodies[i].yaw = f[4]
+        }
+        8 => { l.bodies[i].limp_arm = [f[1], f[2]] }
+        9 => {
+            l.bodies[i].lean = f[1]
+            l.bodies[i].roll = f[2]
+            l.bodies[i].jaw = f[3]
+        }
+        10 => {
+            l.bodies[i].seed = a[1].to_i32()
+            l.bodies[i].scale = f[2]
+            l.bodies[i].twitch = f[3]
+        }
+        11 => { l.bodies[i].stop_action(f[1]) }
+        12 => { l.bodies[i].to_ragdoll(l.rig, f[1], a[2].to_u32()) }
+        13 => { settle(mut l, i, f[1], f[2]) }
+        14 => { l.bodies[i].rag.set_tone(f[1]) }
+        15 => { l.bodies[i].rag.impulse(a[1].to_u64(), v3o(a, 2), v3o(a, 5)) }
+        16 => { l.bodies[i].reroot(l.rig, v3o(a, 1), f[4]) }
+        17 => { l.bodies[i].freeze(f[1]) }
+        18 => {
+            l.bodies[i].rag.support = f[1]
+            l.bodies[i].rag.upright = f[2]
+        }
+        19 => {
+            l.bodies[i].rate = f[1]
+            l.bodies[i].phase = f[2]
+        }
+        20 => { l.bodies[i].cut = a[1].to_u32() }
+        21 => { l.bodies[i].bias[a[1].to_u64()] = v3o(a, 2) }
+        22 => { l.bodies[i].off_v = v3o(a, 1) }
+        23 => {
+            let p = l.bodies[i].piece(l.rig, a[1].to_u64())
+            l.bodies.push(move p)
+        }
+        24 => {
+            // a sleeping ragdoll for the others to fall on
+            let c = l.bodies[i].rag.collider(l.rig)
+            l.sleepers.push(c)
+        }
+        25 => { l.sleepers.clear() }
+        26 => { l.solid = f[1] > 0.0 }
+        _ => {}
+    }
+}
+fn settle(mut l: Lab, i: u64, dt: f32, quality: f32) {
+    if l.solid { l.bodies[i].rag.step(l.rig, l.world, dt, l.sleepers, quality) } else { l.bodies[i].rag.step_in(l.rig, dt, l.sleepers, quality) { p, r => box_collide(p, r) } }
+    l.bodies[i].from_ragdoll(l.rig, dt)
+}
+/// the real level
+@export("pz_world")
+pub fn pz_world(h: u64, glb: [u8]) -> u64 {
+    let n: u64 = 0
+    with(h) { mut l =>
+        l.world = physics.build(physics.soup_from_glb(glb, "/assets/level/collision.glb"))
+        n = l.world.tri_count
+    }
+    n
+}
+/// skeleton: gp, gq, pose, then pos, rdx, rdz
+@export("pz_pose")
+pub fn pz_pose(h: u64, i: u32, mut out: [f64]) -> u32 {
+    let v: Vec<f64> = []
+    with(h) { mut l =>
+        let b: view zbody.Body = l.bodies[i.to_u64()]
+        add(mut v, b.gp)
+        add(mut v, b.gq)
+        add(mut v, b.pose)
+        add3(mut v, b.pos)
+        add(mut v, [b.rdx, b.rdz])
+        add(mut v, b.transform())
+    }
+    put(v, mut out)
+}
+/// ragdoll: positions, rotations, velocities, spins of its bodies; then energy, worst joint error, asleep, grounded, impacts
+@export("pz_rag")
+pub fn pz_rag(h: u64, i: u32, mut out: [f64]) -> u32 {
+    let v: Vec<f64> = []
+    with(h) { mut l =>
+        let r: view zbody.Ragdoll = l.bodies[i.to_u64()].rag
+        for b in 0u64..14 { add3(mut v, r.pos(b)) }
+        for b in 0u64..14 {
+            let q = r.rot(b)
+            add(mut v, [q.x, q.y, q.z, q.w])
+        }
+        for b in 0u64..14 { add3(mut v, r.vel(b)) }
+        for b in 0u64..14 { add3(mut v, r.spin(b)) }
+        add(mut v, [r.energy(), r.max_err, if r.asleep { 1.0 } else { 0.0 }, r.grounded.to_f32(), r.impacts.len().to_f32()])
+    }
+    put(v, mut out)
+}
+/// runs a whole list of commands `times` times, for timing: [body, length, op..]*
+@export("pz_batch")
+pub fn pz_batch(h: u64, a: [f64], times: u32) {
+    with(h) { mut l =>
+        for t in 0..times {
+            let o: u64 = 0
+            while o < a.len() {
+                let n = a[o + 1].to_u64()
+                run(mut l, a[o].to_u64(), a[o + 2..o + 2 + n])
+                o = o + 2 + n
+            }
+        }
+    }
+}
+@export("pz_allocs")
+pub fn pz_allocs() -> u64 { std.perf.heap_allocs() }
+/// two bursts at `a` = x y z x y z, then `steps` updates in the world of `h`: every gib, then the effects as numbers
+@export("pz_gibs")
+pub fn pz_gibs(h: u64, seed: u32, steps: u32, a: [f64], mut out: [f64]) -> u32 {
+    let v: Vec<f64> = []
+    let r = core.Rng.new(seed)
+    let g = zbody.Gibs.new([zbody.GibPart { scale: 1.0, extent: 0.12 }, zbody.GibPart { scale: 0.8, extent: 0.2 }, zbody.GibPart { scale: 1.5, extent: 0.03 }])
+    let fx: Vec<zbody.GibFx> = []
+    g.burst(mut r, v3o(a, 0), core.v3(0.3, 0.4, -0.8), 30, 5.0, 0.8, 1.0, mut fx)
+    g.burst(mut r, v3o(a, 3), core.v3(0.0, 1.0, 0.0), 25, 3.0, 0.4, 1.3, mut fx)
+    with(h) { mut l =>
+        for i in 0..steps {
+            if l.solid { g.update(l.world, mut r, 1.0 / 61.0, mut fx) } else { g.update_in(mut r, 1.0 / 61.0, mut fx) { p, rad => box_collide(p, rad) } }
+        }
+    }
+    for b in g.list {
+        add3(mut v, b.p)
+        add3(mut v, b.v)
+        add(mut v, [b.q.x, b.q.y, b.q.z, b.q.w, b.r, b.s, b.hits.to_f32(), if b.rest { 1.0 } else { 0.0 }])
+    }
+    for f in fx {
+        match f {
+            .Gone(_) => { v.push(1.0) }
+            .Splat { first, pos, normal, size, rot } => {
+                v.push(if first { 2.0 } else { 3.0 })
+                add3(mut v, pos)
+                add3(mut v, normal)
+                add(mut v, [size, rot])
+            }
+            .Fall { pos, surface } => {
+                v.push(4.0)
+                add3(mut v, pos)
+            }
+            .Mist { pos } => {
+                v.push(5.0)
+                add3(mut v, pos)
+            }
+        }
+    }
+    put(v, mut out)
+}

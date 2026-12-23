@@ -1,0 +1,157 @@
+/// Casings, magazines, grenades, the dropped gun. Port of src/weapons/rigid.ts.
+namespace weapons
+
+/// whose rule decides when a bounce is heard
+@derive(Copy, Eq)
+enum Clink { Case, Magazine, Nade, Gun }
+
+@derive(Copy)
+struct Bit {
+    inst: u32
+    p: core.V3
+    v: core.V3
+    q: core.Quat
+    w: core.V3
+    r: f32
+    half: f32
+    e: f32
+    mu: f32
+    alive: bool = true
+    rest: f64 = 0.0
+    bounces: u32 = 0
+    age: f64 = 0.0
+    wid: core.Weapon
+    clink: Clink
+    /// seconds left, grenades only
+    fuse: f64 = 0.0
+}
+
+fn Bit.heard(b: Bit, mut cx: sim.Ctx, surface: core.Surface, speed: f32) {
+    let ok: bool = match b.clink {
+        .Case => b.bounces <= 3 && speed > 0.5
+        .Magazine => b.bounces < 4 && speed > 0.6
+        .Nade => b.bounces < 5
+        .Gun => b.bounces < 4
+    }
+    if ok { cx.push(core.Event.Casing { pos: b.p, surface, weapon: if b.clink == Clink.Case { b.wid } else { core.Weapon.Shotgun } }) }
+}
+
+/// writes the pose into the engine's instance
+fn Bit.show(b: Bit, mut cx: sim.Ctx) {
+    let i = b.inst.to_u64()
+    cx.engine.instances[i].transform = core.m4_trs(b.p, b.q, core.ONE)
+    cx.engine.instances[i].moved = true
+}
+
+/// two-sphere capsule: cheap, tumbles, settles lying down
+fn Bit.step(mut b: Bit, mut cx: sim.Ctx, dt: f32) {
+    if !b.alive || b.rest > 0.4 { return }
+    b.age += dt.to_f64()
+    let n = core.clamp((b.v.length() * dt / core.maxf(0.02, b.r * 3.0)).ceil(), 1.0, 4.0).to_u32()
+    let h = dt / n.to_f32()
+    for s in 0u32..n {
+        b.v.y = b.v.y - 9.81 * h
+        b.p = b.p.mad(b.v, h)
+        let wl = b.w.length()
+        if wl > 0.001 { b.q = core.q_axis(b.w.mul(1.0 / wl), wl * h).mul(b.q).norm() }
+        let ax = b.q.rot(core.v3(0.0, 0.0, 1.0))
+        let touched = false
+        let ends: u32 = if b.half > 0.0 { 2 } else { 1 }
+        for k in 0u32..ends {
+            let side: f32 = if b.half > 0.0 { if k == 0 { 1.0 } else { -1.0 } } else { 0.0 }
+            let arm = ax.mul(side * b.half)
+            let c = b.p.add(arm)
+            let .Some(hit) = cx.phys.collide_sphere(c, b.r) else { continue }
+            touched = true
+            b.p = b.p.add(hit.pos.sub(c))
+            let pv = b.v.add(b.w.cross(arm))
+            let vn = pv.dot(hit.normal)
+            if vn >= 0.0 { continue }
+            let inertia = core.maxf(0.000001, b.half * b.half * 0.45 + b.r * b.r * 0.5)
+            let rn = arm.cross(hit.normal)
+            let m = 1.0 + rn.dot(rn) / inertia
+            let soft: f32 = match hit.surface { .Dirt | .Cloth | .Flesh => 0.35, .Water => 0.05, _ => 1.0 }
+            // every hit loses more: two-ended bits must not rattle for ever
+            let bounce: f32 = if vn < -0.35 { b.e * soft * decay(b.bounces) } else { 0.0 }
+            let j = 0.0 - (1.0 + bounce) * vn / m
+            let imp = hit.normal.mul(j)
+            let vt = pv.sub(hit.normal.mul(vn))
+            let lt = vt.length()
+            let f = core.minf(b.mu * j, lt / (1.0 + 1.0 / 0.45))
+            let push: core.V3 = if lt > 0.0001 { imp.mad(vt, 0.0 - f / lt) } else { imp }
+            b.v = b.v.add(push)
+            b.w = b.w.add(arm.cross(push).mul(1.0 / inertia))
+            if vn < -0.45 {
+                b.bounces += 1
+                b.heard(mut cx, hit.surface, 0.0 - vn)
+            }
+        }
+        if touched {
+            let old: f32 = if b.age > 0.9 { 3.0 } else { 1.0 }
+            let drag: f32 = if b.half > 0.01 { 11.0 } else { 5.0 }
+            b.w = b.w.mul((0.0 - drag * old * h).exp())
+            b.v = b.v.mul((0.0 - 1.6 * old * h).exp())
+            // contact chatter never lasts
+            if b.age > 4.0 { b.rest = 1.0 }
+            let energy = b.v.length() + b.w.length() * b.r * 2.0
+            b.rest = if energy < 0.09 { b.rest + h.to_f64() } else { 0.0 }
+        }
+    }
+    if b.p.y < -20.0 {
+        b.alive = false
+        cx.engine.instances[b.inst.to_u64()].visible = false
+    }
+    b.show(mut cx)
+}
+/// 0.8 ^ n
+fn decay(n: u32) -> f32 {
+    let r: f32 = 1.0
+    for i in 0u32..n { r = r * 0.8 }
+    r
+}
+
+/// at most this many casings of one kind lie around
+const PER_KIND: u64 = 28
+
+/// pools appear in the order their first casing is ejected
+struct Pool { kind: CasingKind, bits: Vec<Bit>, next: u64 = 0 }
+struct Casings { pools: Vec<Pool> = [], models: [Option<u32>; 3] = [.None, .None, .None] }
+
+fn CasingKind.index(k: CasingKind) -> u64 { match k { .PistolCase => 0, .RifleCase => 1, .ShellCase => 2 } }
+
+fn Casings.eject(mut c: Casings, mut cx: sim.Ctx, kind: CasingKind, wid: core.Weapon, p: core.V3, q: core.Quat, v: core.V3) {
+    let .Some(model) = c.models[kind.index()] else { return }
+    let at: u64 = c.pools.len()
+    for i in 0..c.pools.len() {
+        if c.pools[i].kind == kind { at = i }
+    }
+    if at == c.pools.len() { c.pools.push(Pool { kind, bits: Vec.with_capacity(PER_KIND) }) }
+    let (r, half): (f32, f32) = match kind { .PistolCase => (0.0049, 0.0055), .RifleCase => (0.005, 0.015), .ShellCase => (0.0102, 0.025) }
+    let slot = c.pools[at].bits.len()
+    let inst: u32 = 0
+    if slot < PER_KIND { inst = cx.engine.add_instance(engine.Instance { model, cast_shadow: false }) } else {
+        slot = (c.pools[at].next + 1) % PER_KIND
+        c.pools[at].next = slot
+        inst = c.pools[at].bits[slot].inst
+    }
+    let wx = (cx.rng.next() - 0.5) * 30.0
+    let wy = (cx.rng.next() - 0.5) * 50.0
+    let wz = (cx.rng.next() - 0.5) * 30.0
+    let b = Bit { inst, p, v, q, w: core.v3(wx, wy, wz), r, half, e: 0.42, mu: 0.35, wid, clink: Clink.Case }
+    cx.engine.instances[inst.to_u64()].visible = true
+    b.show(mut cx)
+    if slot < c.pools[at].bits.len() { c.pools[at].bits[slot] = b } else { c.pools[at].bits.push(b) }
+}
+fn Casings.update(mut c: Casings, mut cx: sim.Ctx, dt: f32) {
+    for i in 0..c.pools.len() {
+        for k in 0..c.pools[i].bits.len() { c.pools[i].bits[k].step(mut cx, dt) }
+    }
+}
+fn Casings.clear(mut c: Casings, mut cx: sim.Ctx) {
+    for i in 0..c.pools.len() {
+        for k in 0..c.pools[i].bits.len() {
+            c.pools[i].bits[k].alive = false
+            cx.engine.instances[c.pools[i].bits[k].inst.to_u64()].visible = false
+        }
+    }
+}

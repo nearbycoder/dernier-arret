@@ -1,0 +1,670 @@
+/// One animated humanoid: clip blending, reaction springs, look / reach / limp aiming, foot IK and locking,
+/// ragdoll ↔ skeleton, limb collapse. Port of src/zombies/body.ts.
+namespace zbody
+
+// spring channels (`C` in the TypeScript game)
+pub const C_HIPS: u64 = 0
+pub const C_SPINE: u64 = 1
+pub const C_CHEST: u64 = 2
+pub const C_NECK: u64 = 3
+pub const C_HEAD: u64 = 4
+pub const C_UARM_L: u64 = 5
+pub const C_UARM_R: u64 = 6
+pub const C_FARM_L: u64 = 7
+pub const C_FARM_R: u64 = 8
+pub const C_THIGH_L: u64 = 9
+pub const C_THIGH_R: u64 = 10
+pub const NC: u64 = 11
+
+/// ground heights (world y) under the feet; `on: false` skips the leg IK
+@derive(Copy)
+pub struct FootGround { pub on: bool = false, pub gl: f32 = 0.0, pub gr: f32 = 0.0 }
+
+pub struct Body {
+    pub n: u64 = 0
+    /// local quaternions and model-space hips: what the clips write
+    pub l: Vec<f32> = []
+    pub hip: core.V3 = core.V3 {}
+    /// model-space rotation (4) and position (3) of every node after all layers
+    pub gq: Vec<f32> = []
+    pub gp: Vec<f32> = []
+    /// n * 16 matrices: copy into `Instance.pose` after `animate`, `from_ragdoll` or `matrices`
+    pub pose: Vec<f32> = []
+    // root
+    pub pos: core.V3 = core.V3 {}
+    pub yaw: f32 = 0.0
+    pub scale: f32 = 1.0
+    // clips
+    pub base: u32 = NO_CLIP
+    pub phase: f32 = 0.0
+    pub rate: f32 = 1.0
+    pub act: u32 = NO_CLIP
+    pub a_phase: f32 = 0.0
+    pub a_rate: f32 = 1.0
+    pub a_hold: bool = false
+    /// world root motion of the running action; the owner moves the body and zeroes it
+    pub rdx: f32 = 0.0
+    pub rdz: f32 = 0.0
+    /// springs: rotation vector and its velocity per channel, world axes; pelvis offset and velocity
+    pub spr: [core.V3; 11] = [core.V3 {}; 11]
+    pub spr_v: [core.V3; 11] = [core.V3 {}; 11]
+    pub off: core.V3 = core.V3 {}
+    pub off_v: core.V3 = core.V3 {}
+    /// constant posture per channel, model axes
+    pub bias: [core.V3; 11] = [core.V3 {}; 11]
+    pub seed: i32 = 0
+    pub twitch: f32 = 1.0
+    // aiming, world-space targets
+    pub look_w: f32 = 0.0
+    pub look: core.V3 = core.V3 {}
+    pub reach_w: f32 = 0.0
+    pub reach: core.V3 = core.V3 {}
+    pub limp_arm: [f32; 2] = [0.0, 0.0]
+    pub lean: f32 = 0.0
+    pub roll: f32 = 0.0
+    pub jaw: f32 = 0.0
+    pub time: f64 = 0.0
+    /// always there; means something once `ragged` (`b.rag` not null)
+    pub rag: Ragdoll = Ragdoll {}
+    pub ragged: bool = false
+    /// bit per ragdoll body that has come off
+    pub cut: u32 = 0
+    /// a severed piece keeps only this body and what hangs from it, -1 for a whole body
+    pub only: i32 = -1
+    /// changes with every new pose
+    pub stamp: u32 = 0
+    fwd_yaw: f32 = 0.0
+    // last frame, for the velocities of a ragdoll
+    gqp: Vec<f32> = []
+    gpp: Vec<f32> = []
+    old: Root = Root {}
+    now: Root = Root {}
+    pdt: f32 = 0.0
+    have: bool = false
+    // clips
+    prev: u32 = NO_CLIP
+    fade_t: f32 = 1.0
+    fade_d: f32 = 0.25
+    p_phase: f32 = 0.0
+    a_w: f32 = 0.0
+    a_in: f32 = 0.12
+    a_out: f32 = 0.25
+    a_upper: bool = false
+    snap: Vec<f32> = []
+    snap_hip: core.V3 = core.V3 {}
+    snap_w: f32 = 0.0
+    snap_r: f32 = 4.0
+    // smoothed look, reach, lean, roll
+    lw: f32 = 0.0
+    rw: f32 = 0.0
+    ln: f32 = 0.0
+    rl: f32 = 0.0
+    // feet
+    lock: [core.V3; 2] = [core.V3 {}; 2]
+    lock_w: [f32; 2] = [0.0, 0.0]
+    locked: [bool; 2] = [false, false]
+    lift: [f32; 2] = [0.0, 0.0]
+    drop: f32 = 0.0
+}
+@derive(Copy)
+struct Root { pos: core.V3 = core.V3 {}, yaw: f32 = 0.0 }
+
+/// natural frequency (rad/s) and damping ratio per channel
+const CW: [f32; 11] = [7.5, 9.0, 10.0, 13.0, 13.0, 9.0, 9.0, 11.0, 11.0, 9.0, 9.0]
+const CZ: [f32; 11] = [0.62, 0.5, 0.42, 0.34, 0.32, 0.32, 0.32, 0.3, 0.3, 0.5, 0.5]
+
+pub fn Body.new(rig: Rig) -> Body {
+    let n = rig.n
+    let id: Vec<f32> = Vec.filled(n * 4, 0.0)
+    for i in 0..n { id[i * 4 + 3] = 1.0 }
+    Body {
+        n, l: rig.rest_q.clone(), hip: core.v3(0.0, rig.hip_h, 0.0), gqp: id.clone(), gq: move id, gp: Vec.filled(n * 3, 0.0), gpp: Vec.filled(n * 3, 0.0)
+        pose: rig.rest_pose.clone(), snap: Vec.filled(n * 4, 0.0), fwd_yaw: rig.fwd_yaw
+    }
+}
+/// the severed piece `bod` of a body as it stands: same place, pose and scale, no ragdoll yet (`sever` in system.ts)
+pub fn Body.piece(b: Body, rig: Rig, bod: u64) -> Body {
+    let p = Body.new(rig)
+    p.l = b.l.clone()
+    p.gq = b.gq.clone()
+    p.gp = b.gp.clone()
+    p.hip = b.hip
+    p.pos = b.pos
+    p.yaw = b.yaw
+    p.scale = b.scale
+    p.seed = b.seed
+    p.cut = b.cut
+    p.only = bod.to_i32()
+    p
+}
+@inline pub fn Body.theta(b: Body) -> f32 { b.yaw + b.fwd_yaw }
+/// model → world
+pub fn Body.to_world(b: Body, m: core.V3) -> core.V3 {
+    let t = b.theta()
+    let c = t.cos()
+    let s = t.sin()
+    core.v3(b.pos.x + (m.x * c + m.z * s) * b.scale, b.pos.y + m.y * b.scale, b.pos.z + (m.z * c - m.x * s) * b.scale)
+}
+pub fn Body.dir_to_model(b: Body, d: core.V3) -> core.V3 {
+    let t = b.theta()
+    let c = t.cos()
+    let s = t.sin()
+    core.v3(d.x * c - d.z * s, d.y, d.x * s + d.z * c)
+}
+pub fn Body.pt_to_model(b: Body, p: core.V3) -> core.V3 { b.dir_to_model(p.sub(b.pos).mul(1.0 / b.scale)) }
+/// world position of a node
+pub fn Body.node(b: Body, i: u64) -> core.V3 { b.to_world(b.gp_at(i)) }
+/// model-space position and rotation of a node
+@inline pub fn Body.gp_at(b: Body, i: u64) -> core.V3 { core.v3_from(b.gp, i * 3) }
+@inline pub fn Body.gq_at(b: Body, i: u64) -> core.Quat { core.q_from(b.gq, i * 4) }
+/// loop clip `c`, faded in over `fade` seconds; nothing happens when it already plays. Set `phase` afterwards to start elsewhere.
+pub fn Body.play(mut b: Body, cs: ClipSet, c: u32, fade: f32) {
+    if b.base == c { return }
+    let sync = b.base != NO_CLIP && cs.clip(b.base).speed > 0.2 && cs.clip(c).speed > 0.2
+    b.prev = b.base
+    b.p_phase = b.phase
+    b.base = c
+    b.fade_t = if b.prev != NO_CLIP { 0.0 } else { 1.0 }
+    b.fade_d = fade
+    if !sync {
+        let p = b.seed.to_f64() * 0.618
+        b.phase = (p - p.trunc()).to_f32()
+    }
+}
+/// one-shot clip over the loop; `upper` = only above the waist
+pub fn Body.action(mut b: Body, c: u32, rate: f32, fade_in: f32, fade_out: f32, upper: bool) {
+    if b.act != NO_CLIP && b.a_w > 0.05 { b.freeze(fade_in) }
+    b.act = c
+    b.a_phase = 0.0
+    b.a_rate = rate
+    b.a_in = fade_in
+    b.a_out = fade_out
+    b.a_upper = upper
+    b.a_w = 0.0
+    b.a_hold = false
+}
+pub fn Body.stop_action(mut b: Body, fade: f32) {
+    if b.act == NO_CLIP { return }
+    b.freeze(fade)
+    b.act = NO_CLIP
+    b.a_w = 0.0
+}
+/// cross-fade from the pose as it is now, over `t` seconds
+pub fn Body.freeze(mut b: Body, t: f32) {
+    copy_f32(b.l, mut b.snap)
+    b.snap_hip = b.hip
+    b.snap_w = 1.0
+    b.snap_r = 1.0 / core.maxf(0.02, t)
+}
+fn copy_f32(a: [f32], mut o: [f32]) {
+    for i in 0..a.len() { o[i] = a[i] }
+}
+/// angular velocity onto a spring channel
+pub fn Body.kick(mut b: Body, c: u64, x: f32, y: f32, z: f32) { b.spr_v[c] = b.spr_v[c].add(core.v3(x, y, z)) }
+
+/// one damped spring: position and velocity after `k` steps of `h`
+@inline fn spring(a0: f32, v0: f32, w2: f32, d: f32, h: f32, k: u32) -> Xz {
+    let a = a0
+    let v = v0
+    for s in 0..k {
+        v = v + (0.0 - w2 * a - d * v) * h
+        a = a + v * h
+    }
+    Xz { x: a, z: v }
+}
+@inline fn joint_spring(a: f32, v: f32, w2: f32, d: f32, h: f32, k: u32) -> Xz {
+    if a * a + v * v < 0.000000001 { return Xz {} }
+    let r = spring(a, v, w2, d, h, k)
+    Xz { x: core.clamp(r.x, -1.15, 1.15), z: core.clamp(r.z, -16.0, 16.0) }
+}
+fn Body.springs(mut b: Body, dt: f32) {
+    let k = std.num.max(1u32, (dt / 0.012).ceil().to_u32())
+    let h = dt / k.to_f32()
+    for c in 0u64..11 {
+        let w2 = CW[c] * CW[c]
+        let d = 2.0 * CZ[c] * CW[c]
+        let a = b.spr[c]
+        let v = b.spr_v[c]
+        let x = joint_spring(a.x, v.x, w2, d, h, k)
+        let y = joint_spring(a.y, v.y, w2, d, h, k)
+        let z = joint_spring(a.z, v.z, w2, d, h, k)
+        b.spr[c] = core.v3(x.x, y.x, z.x)
+        b.spr_v[c] = core.v3(x.z, y.z, z.z)
+    }
+    let x = spring(b.off.x, b.off_v.x, 64.0, 10.0, h, k)
+    let y = spring(b.off.y, b.off_v.y, 64.0, 10.0, h, k)
+    let z = spring(b.off.z, b.off_v.z, 64.0, 10.0, h, k)
+    b.off = core.v3(core.clamp(x.x, -0.22, 0.22), core.clamp(y.x, -0.34, 0.22), core.clamp(z.x, -0.22, 0.22))
+    b.off_v = core.v3(x.z, y.z, z.z)
+}
+@inline fn advance(c: Baked, p0: f32, by: f32) -> f32 {
+    let p = p0 + by / c.dur
+    if c.loops { p - p.floor() } else { core.minf(1.0, p) }
+}
+@inline fn smoother(x: f32) -> f32 { x * x * (3.0 - 2.0 * x) }
+
+/// clips, one-shot action and cross-fade into `l` and `hip`
+fn Body.layers(mut b: Body, rig: Rig, cs: ClipSet, dt: f32) {
+    let n = rig.n
+    let c: view Baked = cs.all[b.base.to_u64()]
+    b.phase = advance(c, b.phase, dt * b.rate)
+    let w: f32 = 1.0
+    if b.prev != NO_CLIP {
+        b.fade_t = b.fade_t + dt / b.fade_d
+        if b.fade_t >= 1.0 { b.prev = NO_CLIP } else {
+            let o: view Baked = cs.all[b.prev.to_u64()]
+            b.p_phase = if c.speed > 0.2 && o.speed > 0.2 { b.phase } else { advance(o, b.p_phase, dt * b.rate) }
+            sample(o, n, b.p_phase, mut b.l, mut b.hip, 1.0, [], 1.0)
+            w = smoother(b.fade_t)
+        }
+    }
+    sample(c, n, b.phase, mut b.l, mut b.hip, w, [], w)
+    if b.act != NO_CLIP {
+        let a: view Baked = cs.all[b.act.to_u64()]
+        let p0 = b.a_phase
+        b.a_phase = core.minf(1.0, p0 + dt * b.a_rate / a.dur)
+        let left: f32 = if b.a_hold { 9.0 } else { (1.0 - b.a_phase) * a.dur / core.maxf(0.01, b.a_rate) }
+        b.a_w = core.minf(core.minf(1.0, left / b.a_out), b.a_w + dt / b.a_in)
+        let s = smoother(b.a_w)
+        if b.a_upper { sample(a, n, b.a_phase, mut b.l, mut b.hip, s, rig.upper, 0.0) } else {
+            sample(a, n, b.a_phase, mut b.l, mut b.hip, s, [], s)
+            if !a.loops {
+                let r0 = root_at(a, p0)
+                let r1 = root_at(a, b.a_phase)
+                let x = r1.x - r0.x
+                let z = r1.z - r0.z
+                let t = b.theta()
+                b.rdx = b.rdx + (x * t.cos() + z * t.sin()) * b.scale
+                b.rdz = b.rdz + (z * t.cos() - x * t.sin()) * b.scale
+            }
+        }
+        if b.a_phase >= 1.0 && !b.a_hold { b.act = NO_CLIP }
+    }
+    if b.snap_w > 0.0 {
+        b.snap_w = core.maxf(0.0, b.snap_w - dt * b.snap_r)
+        let s = smoother(b.snap_w)
+        for i in 0..n { put_q(core.q_from(b.l, i * 4).nlerp(core.q_from(b.snap, i * 4), s), mut b.l, i * 4) }
+        b.hip = b.hip.lerp(b.snap_hip, s)
+    }
+}
+
+/// full animated update
+pub fn Body.animate(mut b: Body, rig: Rig, cs: ClipSet, dt: f32, foot: FootGround, detail: bool) {
+    b.time = b.time + dt.to_f64()
+    b.old = b.now
+    b.now = Root { pos: b.pos, yaw: b.yaw }
+    if b.base == NO_CLIP { return }
+    b.layers(rig, cs, dt)
+    b.springs(dt)
+    if rig.jaw != NO_NODE && b.jaw > 0.01 { put_q(core.q_from(b.l, rig.jaw * 4).mul(q_exp(b.jaw, 0.0, 0.0)), mut b.l, rig.jaw * 4) }
+
+    // springs, posture, lean and twitching as one rotation per channel, model space
+    let th = b.theta()
+    let ct = th.cos()
+    let st = th.sin()
+    let t = b.time
+    let sd = b.seed
+    let tw = b.twitch
+    let f = rig.f
+    let lf = rig.l
+    b.ln = b.ln + (b.lean - b.ln) * core.minf(1.0, dt * 5.0)
+    b.rl = b.rl + (b.roll - b.rl) * core.minf(1.0, dt * 5.0)
+    let qs: [core.Quat; 11] = [core.Quat {}; 11]
+    for c in 0u64..11 {
+        let s = b.spr[c]
+        let v = core.v3(s.x * ct - s.z * st, s.y, s.x * st + s.z * ct).add(b.bias[c])
+        if c == C_SPINE || c == C_CHEST { v = v.add(core.v3(lf.x * b.ln * 0.5 + f.x * b.rl * 0.5, 0.0, lf.z * b.ln * 0.5 + f.z * b.rl * 0.5)) }
+        if detail && tw > 0.0 {
+            // slow sway and rare violent jerks
+            let j = noise1(t * 0.55 + c.to_f64() * 0.31, sd + 91)
+            let k = sd + c.to_i32() * 7
+            let am = tw * (if c == C_NECK || c == C_HEAD { 0.16 } else { if c >= C_UARM_L { 0.1 } else { 0.035 } })
+            let sway = core.v3(noise1(t * 0.9, k), noise1(t * 0.7, k + 1), noise1(t * 0.8, k + 2)).mul(0.5)
+            if j > 0.55 { sway = sway.mad(core.v3(noise1(t * 9.0, k + 3), noise1(t * 8.0, k + 4), noise1(t * 10.0, k + 5)), (j - 0.55) * 2.2) }
+            v = v.mad(sway, am)
+        }
+        qs[c] = q_exp(v.x, v.y, v.z)
+    }
+
+    // forward kinematics with everything on top; last frame's pose becomes the previous one
+    let gq = std.mem.replace(mut b.gqp, std.mem.take(mut b.gq))
+    let gp = std.mem.replace(mut b.gpp, std.mem.take(mut b.gp))
+    b.lw = b.lw + (b.look_w - b.lw) * core.minf(1.0, dt * 4.0)
+    b.rw = b.rw + (b.reach_w - b.rw) * core.minf(1.0, dt * 3.5)
+    let look: core.V3 = if b.lw > 0.02 { b.pt_to_model(b.look) } else { core.ZERO }
+    let reach: core.V3 = if b.rw > 0.02 { b.pt_to_model(b.reach) } else { core.ZERO }
+    let k1 = 1.0 / b.scale
+    let hip = core.v3(b.hip.x + (b.off.x * ct - b.off.z * st) * k1, b.hip.y + b.off.y * k1 + b.drop, b.hip.z + (b.off.x * st + b.off.z * ct) * k1)
+    let rn = rig.role
+    for o in rig.order {
+        let i = o.to_u64()
+        let l = core.q_from(b.l, i * 4)
+        let par = rig.parent[i]
+        let q = l
+        let p = core.v3_from(rig.rest_t, i * 3)
+        if par >= 0 {
+            let u = par.to_u64()
+            let g = core.q_from(gq, u * 4)
+            q = g.mul(l)
+            p = core.v3_from(gp, u * 3).add(g.rot(p.mul(rig.gscale[u])))
+        }
+        if i == rn.hips { p = hip }
+        let ci = rig.chan[i]
+        if ci >= 0 {
+            let c = ci.to_u64()
+            q = qs[c].mul(q)
+            if b.lw > 0.02 && c == C_HEAD { q = aim_fwd(rig, i, q, look.sub(p), 0.75 * b.lw, 0.75) }
+            if b.lw > 0.02 && c == C_NECK { q = aim_fwd(rig, i, q, look.sub(p), 0.4 * b.lw, 0.5) }
+            if c >= C_UARM_L && c <= C_FARM_R {
+                let side = (c - C_UARM_L) & 1
+                let fore = c >= C_FARM_L
+                let child: u64 = if fore { if side == 1 { rn.hand_r } else { rn.hand_l } } else { if side == 1 { rn.farm_r } else { rn.farm_l } }
+                let bone = core.v3_from(rig.rest_t, child * 3).norm()
+                let lim = b.limp_arm[side]
+                if lim > 0.01 {
+                    let sg: f32 = if side == 1 { -0.1 } else { 0.1 }
+                    q = aim(q, q.rot(bone), core.v3(lf.x * sg + f.x * 0.06, -1.0, lf.z * sg + f.z * 0.06).norm(), lim * 0.92, 2.6)
+                    if !fore { q = qs[c].mul(q) }
+                } else {
+                    if b.rw > 0.02 {
+                        let wob = noise1(t * 1.7, sd + side.to_i32() * 17) * 0.16
+                        let d = core.v3(reach.x - p.x + lf.x * wob, reach.y - p.y + (if fore { 0.05 } else { -0.12 }) + wob * 0.6, reach.z - p.z + lf.z * wob)
+                        q = aim(q, q.rot(bone), d.norm(), b.rw * (if fore { 0.62 } else { 0.72 }) * (if side == 1 { 1.0 } else { 0.86 }), 2.6)
+                    }
+                }
+            }
+        }
+        put_q(q, mut gq, i * 4)
+        p.put(mut gp, i * 3)
+    }
+    b.gq = move gq
+    b.gp = move gp
+    if foot.on { b.feet(rig, cs, dt, foot) } else {
+        b.lock_w = [0.0, 0.0]
+        b.locked = [false, false]
+        b.drop = b.drop * (-8.0 * dt).exp()
+    }
+    b.pdt = if b.have { dt } else { 0.0 }
+    b.have = true
+    b.stamp = b.stamp.wrapping_add(1)
+    b.matrices(rig)
+}
+/// `q` turned by the part `w` (at most `max` radians) of the arc from unit `a` to unit `d`
+@inline fn aim(q: core.Quat, a: core.V3, d: core.V3, w: f32, max: f32) -> core.Quat {
+    let r = q_arc(a, d)
+    let an = 2.0 * core.minf(1.0, r.w.abs()).acos()
+    core.Q_IDENT.nlerp(r, if an * w > max { max / an } else { w }).mul(q)
+}
+/// turns the node's forward direction towards `d`, unless that is behind
+@inline fn aim_fwd(rig: Rig, i: u64, q: core.Quat, d: core.V3, w: f32, max: f32) -> core.Quat {
+    let t = d.norm()
+    if t.x * rig.f.x + t.z * rig.f.z < -0.35 { return q }
+    aim(q, q.mul(core.q_from(rig.bind_q, i * 4).conj()).rot(rig.f), t, w, max)
+}
+
+/// feet on the ground: the animated foot is the target; ground height and stance locks move it
+fn Body.feet(mut b: Body, rig: Rig, cs: ClipSet, dt: f32, g: FootGround) {
+    let rn = rig.role
+    let s1 = 1.0 / b.scale
+    let th = b.theta()
+    let c = th.cos()
+    let s = th.sin()
+    let ox = (b.off.x * c - b.off.z * s) * s1
+    let oz = (b.off.x * s + b.off.z * c) * s1
+    let oy = b.off.y * s1 + b.drop
+    let clip: view Baked = cs.all[b.base.to_u64()]
+    let st: u32 = if b.act != NO_CLIP && !b.a_upper { if b.a_w > 0.6 { cs.all[b.act.to_u64()].stance_at(b.a_phase) } else { 0 } } else { if clip.speed > 0.1 { clip.stance_at(b.phase) } else { 3 } }
+    let ankle: [u64; 2] = [rn.foot_l, rn.foot_r]
+    let tgt: [core.V3; 2] = [core.V3 {}; 2]
+    let low: f32 = 0.0
+    for k in 0u64..2 {
+        if b.cut & LEG_CUT[k] != 0 {
+            b.lock_w[k] = 0.0
+            continue
+        }
+        let n = ankle[k]
+        let p = b.gp_at(n).sub(core.v3(ox, oy, oz))
+        let gy = ((if k == 1 { g.gr } else { g.gl }) - b.pos.y) * s1
+        let lf = b.lift[k] + (core.clamp(gy, -0.6, 0.5) - b.lift[k]) * core.minf(1.0, dt * 14.0)
+        b.lift[k] = lf
+        p.y = p.y + lf
+        if lf < low { low = lf }
+        // heel and ball of the foot stay above the ground whatever the clip's foot pitch
+        let q = b.gq_at(n).mul(core.q_from(rig.bind_q, n * 4).conj())
+        let bp = core.v3_from(rig.bind_p, n * 3)
+        let mn = q.rot(core.v3(rig.f.x * -0.05, 0.0 - bp.y, rig.f.z * -0.05)).y
+        let tn = rig.toes[k]
+        if tn != NO_NODE { mn = core.minf(mn, q.rot(core.v3(rig.bind_p[tn * 3] - bp.x, 0.0 - bp.y, rig.bind_p[tn * 3 + 2] - bp.z)).y) }
+        if p.y + mn < lf { p.y = lf - mn }
+        let planted = (st >> k.to_u32()) & 1 == 1
+        let w = core.v3(b.pos.x + (p.x * c + p.z * s) * b.scale, b.pos.y + p.y * b.scale, b.pos.z + (p.z * c - p.x * s) * b.scale)
+        if planted && !b.locked[k] {
+            b.locked[k] = true
+            b.lock[k] = w
+        } else {
+            if !planted { b.locked[k] = false }
+        }
+        if b.locked[k] && core.hypot2(w.x - b.lock[k].x, w.z - b.lock[k].z) > 0.2 { b.locked[k] = false }
+        let on = b.locked[k]
+        let lw = b.lock_w[k] + ((if on { 1.0 } else { 0.0 }) - b.lock_w[k]) * core.minf(1.0, dt * (if on { 18.0 } else { 11.0 }))
+        b.lock_w[k] = lw
+        if lw > 0.01 {
+            let dx = (b.lock[k].x - b.pos.x) * s1
+            let dz = (b.lock[k].z - b.pos.z) * s1
+            p.x = p.x + (dx * c - dz * s - p.x) * lw
+            p.z = p.z + (dx * s + dz * c - p.z) * lw
+        }
+        tgt[k] = p
+    }
+    b.drop = b.drop + (core.maxf(-0.42, low) - b.drop) * core.minf(1.0, dt * 9.0)
+    if b.cut & LEG_CUT[0] == 0 { b.two_bone(rig, rn.thigh_l, rn.shin_l, rn.foot_l, rig.leg_l, tgt[0]) }
+    if b.cut & LEG_CUT[1] == 0 { b.two_bone(rig, rn.thigh_r, rn.shin_r, rn.foot_r, rig.leg_r, tgt[1]) }
+}
+const LEG_CUT: [u32; 2] = [1792, 14336]
+/// bends thigh and shin so that the ankle reaches `t`; `rest` = what follows them
+fn Body.two_bone(mut b: Body, rig: Rig, hi: u64, kn: u64, an: u64, rest: [u32], t: core.V3) {
+    let h = b.gp_at(hi)
+    let k0 = b.gp_at(kn)
+    let k = k0.sub(h)
+    let s = b.gp_at(an).sub(k0)
+    let la = k.length()
+    let lb = s.length()
+    let d = t.sub(h)
+    let d0 = d.length()
+    if d0 == 0.0 { d0 = 1.0 }
+    d = d.mul(1.0 / d0)
+    let c = core.maxf((la - lb).abs() + 0.02, core.minf((la + lb) * 0.998, d0))
+    // the knee points where it did, a little more forward
+    let m = k.mad(d, 0.0 - k.dot(d)).mad(rig.f, 0.05)
+    m = m.mad(d, 0.0 - m.dot(d)).norm()
+    let co = core.clamp((la * la + c * c - lb * lb) / (2.0 * la * c), -1.0, 1.0)
+    let si = (1.0 - co * co).sqrt()
+    let nk = d.mul(co).mad(m, si).mul(la)
+    let ns = d.mul(c).sub(nk)
+    put_q(q_arc(k.mul(1.0 / la), nk.mul(1.0 / la)).mul(b.gq_at(hi)), mut b.gq, hi * 4)
+    put_q(q_arc(s.mul(1.0 / lb), ns.mul(1.0 / lb)).mul(b.gq_at(kn)), mut b.gq, kn * 4)
+    h.add(nk).put(mut b.gp, kn * 3)
+    h.mad(d, c).put(mut b.gp, an * 3)
+    for o in rest {
+        let i = o.to_u64()
+        let p = rig.parent[i].to_u64()
+        let g = b.gq_at(p)
+        put_q(g.mul(core.q_from(b.l, i * 4)), mut b.gq, i * 4)
+        b.gp_at(p).add(g.rot(core.v3_from(rig.rest_t, i * 3).mul(rig.gscale[p]))).put(mut b.gp, i * 3)
+    }
+}
+
+/// `gq`, `gp` → `pose`, with severed limbs collapsed
+pub fn Body.matrices(mut b: Body, rig: Rig) {
+    for i in 0..b.n { put_trs(b.gp_at(i), b.gq_at(i), rig.gscale[i], mut b.pose, i * 16) }
+    if b.cut == 0 && b.only < 0 { return }
+    for k in 0u64..14 {
+        if (b.cut >> k.to_u32()) & 1 == 0 { continue }
+        if BPARENT[k] >= 0 && (b.cut >> BPARENT[k].to_u32()) & 1 == 1 { continue }
+        let d: u64 = if k == HEAD { rig.role.head } else { rig.driver[k] }
+        for i in 0..b.n {
+            if rig.under(k, i) { b.collapse(i, d) }
+        }
+    }
+    if b.only >= 0 {
+        let k = b.only.to_u64()
+        for i in 0..b.n {
+            if !rig.under(k, i) { b.collapse(i, rig.driver[k]) }
+        }
+    }
+}
+/// shrinks node `i` to a point at node `j`
+fn Body.collapse(mut b: Body, i: u64, j: u64) {
+    let o = i * 16
+    for k in 0u64..11 { b.pose[o + k] = b.pose[o + k] * 0.0015 }
+    b.gp_at(j).put(mut b.pose, o + 12)
+}
+@inline fn put_trs(t: core.V3, q: core.Quat, s: f32, mut o: [f32], at: u64) {
+    let x2 = q.x + q.x
+    let y2 = q.y + q.y
+    let z2 = q.z + q.z
+    let xx = q.x * x2
+    let yy = q.y * y2
+    let zz = q.z * z2
+    let xy = q.x * y2
+    let xz = q.x * z2
+    let yz = q.y * z2
+    let wx = q.w * x2
+    let wy = q.w * y2
+    let wz = q.w * z2
+    std.simd.f32x4.store_slice(std.simd.f32x4.from_array([(1.0 - (yy + zz)) * s, (xy + wz) * s, (xz - wy) * s, 0.0]), mut o, at)
+    std.simd.f32x4.store_slice(std.simd.f32x4.from_array([(xy - wz) * s, (1.0 - (xx + zz)) * s, (yz + wx) * s, 0.0]), mut o, at + 4)
+    std.simd.f32x4.store_slice(std.simd.f32x4.from_array([(xz + wy) * s, (yz - wx) * s, (1.0 - (xx + yy)) * s, 0.0]), mut o, at + 8)
+    std.simd.f32x4.store_slice(std.simd.f32x4.from_array([t.x, t.y, t.z, 1.0]), mut o, at + 12)
+}
+/// `Instance.transform` for where the body is now (`place` in the TypeScript game)
+pub fn Body.transform(b: Body) -> [f32; 16] {
+    let t = b.theta()
+    let c = t.cos() * b.scale
+    let s = t.sin() * b.scale
+    [c, 0.0, 0.0 - s, 0.0, 0.0, b.scale, 0.0, 0.0, s, 0.0, c, 0.0, b.pos.x, b.pos.y, b.pos.z, 1.0]
+}
+
+// ── ragdoll ──
+struct Stand { p: [D3; 14] = [D3 {}; 14], q: [D4; 14] = [D4 {}; 14] }
+/// where the ragdoll's bodies are in a skeleton pose
+fn bodies_from(rig: Rig, scale: f32, gq: [f32], gp: [f32], at: Root) -> Stand {
+    let o = Stand {}
+    let th = (at.yaw + rig.fwd_yaw).to_f64()
+    let k = scale.to_f64()
+    let turn = D4 { x: 0.0, y: (th / 2.0).sin(), z: 0.0, w: (th / 2.0).cos() }
+    for b in 0u64..14 {
+        let d = rig.driver[b]
+        o.q[b] = turn.mul(d4(core.q_from(gq, d * 4)).mulc(d4(core.q_from(rig.bind_q, d * 4))))
+        if b == 0 {
+            let up = o.q[0].rot(d3(rig.com[0]).sub(d3(core.v3_from(rig.bind_p, d * 3))).mul(k))
+            let m = d3(core.v3_from(gp, d * 3))
+            let c = th.cos()
+            let s = th.sin()
+            o.p[0] = d3(at.pos).add(D3 { x: (m.x * c + m.z * s) * k, y: m.y * k, z: (m.z * c - m.x * s) * k }).add(up)
+            continue
+        }
+        let a = BPARENT[b].to_u64()
+        let an = d3(rig.anchor[b])
+        o.p[b] = o.p[a].add(o.q[a].rot(an.sub(d3(rig.com[a])).mul(k))).add(o.q[b].rot(d3(rig.com[b]).sub(an).mul(k)))
+    }
+    o
+}
+/// animated pose and velocities * `vel` → `rag`, which starts with the bodies in `mask` that are not cut
+pub fn Body.to_ragdoll(mut b: Body, rig: Rig, vel: f32, mask: u32) {
+    b.ragged = true
+    let now = bodies_from(rig, b.scale, b.gq, b.gp, Root { pos: b.pos, yaw: b.yaw })
+    b.rag.p = now.p
+    b.rag.q = now.q
+    if b.pdt > 0.0001 {
+        let old = bodies_from(rig, b.scale, b.gqp, b.gpp, b.old)
+        let i = vel.to_f64() / b.pdt.to_f64()
+        for k in 0u64..14 {
+            let v = now.p[k].sub(old.p[k]).mul(i)
+            b.rag.v[k] = D3 { x: dclamp(v.x, -7.0, 7.0), y: dclamp(v.y, -7.0, 7.0), z: dclamp(v.z, -7.0, 7.0) }
+            let q = now.q[k].mulc(old.q[k])
+            let s: f64 = if q.w < 0.0 { -2.0 * i } else { 2.0 * i }
+            b.rag.w[k] = D3 { x: dclamp(q.x * s, -9.0, 9.0), y: dclamp(q.y * s, -9.0, 9.0), z: dclamp(q.z * s, -9.0, 9.0) }
+        }
+    } else {
+        for k in 0u64..14 {
+            b.rag.v[k] = D3 {}
+            b.rag.w[k] = D3 {}
+        }
+    }
+    b.rag.start(rig, b.scale, mask & (ALL_BODIES ^ b.cut))
+}
+/// `rag` → skeleton (the root follows the pelvis; yaw stays). dt 0 = no relaxing of fingers and toes
+pub fn Body.from_ragdoll(mut b: Body, rig: Rig, dt: f32) {
+    let rn = rig.role
+    let whole = b.only < 0
+    let root: u64 = if whole { 0 } else { b.only.to_u64() }
+    let d0 = rig.driver[root]
+    let at = b.rag.pos(root)
+    b.pos = core.v3(at.x, if whole { at.y - 0.3 } else { at.y }, at.z)
+    let back = q_yaw(0.0 - b.theta())
+    let relax = 1.0 - (-5.0 * dt).exp()
+    for o in rig.order {
+        let i = o.to_u64()
+        let par = rig.parent[i]
+        let d = rig.drives[i]
+        let bb = rig.bone_body[i]
+        let q = core.q_from(b.l, i * 4)
+        if d >= 0 && b.rag.has(d.to_u64()) { q = back.mul(b.rag.rot(d.to_u64())).mul(core.q_from(rig.bind_q, i * 4)) } else {
+            if i == rn.neck && b.rag.has(CHEST) && b.rag.has(HEAD) { q = back.mul(b.rag.rot(CHEST).nlerp(b.rag.rot(HEAD), 0.5)).mul(core.q_from(rig.bind_q, i * 4)) } else {
+                if i != rn.chest && i != rn.spine1 && bb == 1 && rig.under(BELLY, i) && b.rag.has(CHEST) { q = back.mul(b.rag.rot(BELLY).nlerp(b.rag.rot(CHEST), 0.5)).mul(core.q_from(rig.bind_q, i * 4)) } else {
+                    if par >= 0 {
+                        if bb >= 3 && dt > 0.0 {
+                            q = q.nlerp(core.q_from(rig.rest_q, i * 4), relax)
+                            put_q(q, mut b.l, i * 4)
+                        }
+                        q = b.gq_at(par.to_u64()).mul(q)
+                    }
+                }
+            }
+        }
+        put_q(q, mut b.gq, i * 4)
+        let p = core.v3_from(rig.rest_t, i * 3)
+        if i == d0 {
+            let v = b.rag.q[root].rot(d3(core.v3_from(rig.bind_p, i * 3)).sub(d3(rig.com[root])).mul(b.scale.to_f64()))
+            p = b.pt_to_model(b.rag.p[root].add(v).v3())
+        } else {
+            if par >= 0 {
+                let u = par.to_u64()
+                p = b.gp_at(u).add(b.gq_at(u).rot(p.mul(rig.gscale[u])))
+            }
+        }
+        p.put(mut b.gp, i * 3)
+    }
+    b.stamp = b.stamp.wrapping_add(1)
+    b.have = false
+    b.matrices(rig)
+}
+/// new root, same world pose; derives locals so that clips can fade in from it
+pub fn Body.reroot(mut b: Body, rig: Rig, pos: core.V3, yaw: f32) {
+    let turn = q_yaw(b.yaw - yaw)
+    let hips = rig.role.hips
+    let wp = b.node(hips)
+    for i in 0..b.n { put_q(turn.mul(b.gq_at(i)), mut b.gq, i * 4) }
+    for i in 0..b.n {
+        if rig.parent[i] < 0 { continue }
+        let p = rig.parent[i].to_u64()
+        if rig.parent[p] < 0 && p != hips {
+            put_q(core.q_from(rig.rest_q, p * 4), mut b.l, p * 4)
+            put_q(core.q_from(rig.bind_q, p * 4).conj().mul(b.gq_at(i)), mut b.l, i * 4)
+        } else { put_q(b.gq_at(p).conj().mul(b.gq_at(i)), mut b.l, i * 4) }
+    }
+    b.pos = pos
+    b.yaw = yaw
+    b.hip = b.pt_to_model(wp)
+    b.have = false
+    b.locked = [false, false]
+    b.lock_w = [0.0, 0.0]
+    b.drop = 0.0
+    b.off = core.ZERO
+    b.off_v = core.ZERO
+    for c in 0u64..11 {
+        b.spr[c] = core.ZERO
+        b.spr_v[c] = core.ZERO
+    }
+}

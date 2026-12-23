@@ -1,0 +1,202 @@
+/// One infected, and what they all share.
+namespace zombies
+
+pub struct Zed {
+    pub id: u32 = 0
+    pub kind: core.ZombieKind = core.ZombieKind.Walker
+    pub def: KindDef = KindDef { hp: 100.0, sp0: 0.72, sp1: 1.12, dmg: 14.0, reach: 1.3, cd0: 0.5, cd1: 1.3, poise: 62.0, scale: 1.0, turn: 2.6, acc: 2.2, run: false }
+    /// index into Assets.bodies
+    pub bd: u64 = 0
+    pub body: zbody.Body = zbody.Body {}
+    /// one engine instance per level of detail, NONE when the body has none; `tier` is the visible one
+    pub inst: [u32; 3] = [NONE, NONE, NONE]
+    pub tier: u64 = 0
+    pub hp: f32 = 100.0
+    pub max_hp: f32 = 100.0
+    pub dmg: f32 = 10.0
+    pub speed: f32 = 1.0
+    pub st: St = St.Spawn
+    /// seconds in this state
+    pub t: f32 = 0.0
+    pub dead: bool = false
+    pub crawl: bool = false
+    pub age: f32 = 0.0
+    pub seed: i32 = 0
+    halt_x: f32 = 0.0
+    halt_z: f32 = 0.0
+    halt_t: f32 = 0.0
+    halt_n: f32 = 0.0
+    ox: f32 = 0.0
+    oz: f32 = 0.0
+    /// last safe spot, and where it all began
+    good: Option<core.V3> = .None
+    from0: core.V3 = core.V3 {}
+    off_t: f32 = 0.0
+    vx: f32 = 0.0
+    vz: f32 = 0.0
+    /// speed now
+    pub sp: f32 = 0.0
+    wv: f32 = 0.0
+    kx: f32 = 0.0
+    kz: f32 = 0.0
+    vy: f32 = 0.0
+    ndx: f32 = 0.0
+    ndz: f32 = 0.0
+    /// metres of path left to the player
+    pub ndist: f32 = 99.0
+    nav_t: f32 = 0.0
+    pub link: Option<physics.Link> = .None
+    /// Ledge = an ordinary climb or drop
+    pub via: physics.Via = physics.Via.Ledge
+    slip: Option<core.V3> = .None
+    from: core.V3 = core.V3 {}
+    to: core.V3 = core.V3 {}
+    pub dur: f32 = 1.0
+    loco: u32 = NONE
+    slow: u32 = NONE
+    idle: u32 = NONE
+    crawl_c: u32 = NONE
+    still_t: f32 = 0.0
+    buff: f32 = 0.0
+    pub poise: f32 = 0.0
+    leg_hp: [f32; 2] = [1.0, 1.0]
+    arm_hp: [f32; 2] = [1.0, 1.0]
+    limp: f32 = 0.0
+    cd: f32 = 0.0
+    hit_done: bool = false
+    lunge_v: f32 = 0.0
+    charge: f32 = 0.0
+    charge_cd: f32 = 4.0
+    scream_cd: f32 = 3.0
+    hit_at: f32 = 0.4
+    aggro: bool = false
+    pub voice_t: f32 = 1.0
+    jaw_t: f32 = 0.0
+    step_k: u32 = 0
+    /// wound spheres in bind space, xyz + radius
+    wounds: [f32; 48] = [0.0; 48]
+    n_w: u64 = 0
+    pub bleed: f32 = 0.0
+    drip_t: f32 = 0.0
+    drip_d: f32 = 0.0
+    lx: f32 = 0.0
+    lz: f32 = 0.0
+    lod_acc: f32 = 0.0
+    gl: f32 = 0.0
+    gr: f32 = 0.0
+    g_t: i32 = 0
+    /// height of the ground the capsule stands on; `body.pos.y` follows smoothly
+    pub gy: f32 = 0.0
+    /// horizontal distance to the player
+    pub dist: f32 = 99.0
+    los: bool = false
+    los_t: f32 = 0.0
+    /// how it dies, see `kill`
+    pub mode: u32 = 0
+    t_at: f32 = 0.0
+    tone0: f32 = 0.0
+    pool_t: f32 = -1.0
+    calm_t: f32 = 0.0
+    tw_t: f32 = 9.0
+    want: [core.Quat; 14] = [core.Quat {}; 14]
+    caps_on: Vec<CapOn> = []
+    /// a lid has just been put on
+    lidded: bool = false
+    emit: Vec<Emit> = []
+    /// lamp of a burning one
+    light: u32 = NONE
+    pub sink: f32 = -1.0
+    burn_t: f32 = 0.0
+    airborne: bool = false
+    pub headless: bool = false
+    reach_k: f32 = 0.6
+    flank: f32 = 0.0
+    spd: f32 = 1.0
+    pend: core.V3 = core.V3 {}
+    pend_t: f64 = 0.0
+    /// the engine instance is out of date (`touch()`), and what it shows
+    touched: bool = false
+    shown: u32 = NONE
+    shown_stamp: u32 = 0
+}
+
+/// a limb that has come off
+pub struct Piece { pub body: zbody.Body, inst: u32, bd: u64, pub t: f32 = 0.0, tr: f32 = 0.0, splat: bool = false, pub root: u64 }
+
+/// a ledge somebody has just used
+@derive(Copy)
+struct Busy { x: i32, z: i32, at: f64 }
+
+/// everything but the infected themselves, so that one of them and this can be written at the same time
+pub struct Env {
+    pub a: Assets = Assets {}
+    pub gibs: zbody.Gibs = zbody.Gibs {}
+    gib_fx: Vec<zbody.GibFx> = []
+    pub pieces: Vec<Piece> = []
+    next_id: u32 = 1
+    pub frame: u64 = 0
+    pub time: f64 = 0.0
+    speed_scale: f32 = 1.0
+    nav_t: f32 = 0.0
+    last_voice: f64 = 0.0
+    tgx: f32 = 1.0e9
+    tgz: f32 = 1.0e9
+    busy: Vec<Busy> = []
+    surf: core.Surface = core.Surface.Concrete
+    wet_y: f32 = 0.0
+    decal_budget: u32 = 0
+    decal_frame: u64 = 0xffffffff
+    colliders: Vec<zbody.Collider> = []
+    /// spatial hash of the living, rebuilt every frame: first and next index, -1 ends a list
+    head: Vec<i32> = []
+    next: [i32; 256] = [-1; 256]
+}
+
+@overflow(wrap)
+@inline fn cell(x: i32, z: i32) -> u64 { (((x.cast_unsigned() * 73856093) ^ (z.cast_unsigned() * 19349663)) & 1023).to_u64() }
+@inline fn grid(x: f32) -> i32 { (x / 1.3).floor().to_i32() }
+
+@inline fn Zed.set(mut z: Zed, s: St) {
+    z.st = s
+    z.t = 0.0
+}
+/// unit vector ahead
+@inline fn Zed.fx(z: Zed) -> f32 { 0.0 - z.body.yaw.sin() }
+@inline fn Zed.fz(z: Zed) -> f32 { 0.0 - z.body.yaw.cos() }
+/// game yaw that looks along (x, z)
+@inline fn yaw_to(x: f32, z: f32) -> f32 { (0.0 - x).atan2(0.0 - z) }
+
+/// is this point under water? leaves the height of the surface in `wet_y`
+fn Env.in_water(mut e: Env, cx: sim.Ctx, x: f32, z: f32, y: f32) -> bool {
+    for w in cx.level.water {
+        if x > w.min_x && x < w.max_x && z > w.min_z && z < w.max_z && y < w.y {
+            e.wet_y = w.y
+            return true
+        }
+    }
+    false
+}
+
+fn Zed.voice(mut z: Zed, mut e: Env, mut cx: sim.Ctx, k: core.Voice, force: bool) {
+    if z.headless && k != core.Voice.Death { return }
+    if !force && e.time - e.last_voice < 0.14 { return }
+    e.last_voice = e.time
+    let p = z.body.node(e.a.bodies[z.bd].rig.role.head)
+    cx.push(core.Event.ZombieVoice { id: z.id, kind: z.kind, voice: k, pos: p })
+    z.voice_t = cx.rng.range(2.5, 7.0) * (if k == core.Voice.Idle { 1.0 } else { 0.8 })
+    if k != core.Voice.Death { z.jaw_t = if k == core.Voice.Scream { 1.9 } else { 0.55 } }
+}
+
+/// element of a list of clips; NONE for an empty list
+fn pick(mut rng: core.Rng, a: [u32]) -> u32 {
+    let i = rng.below(a.len())
+    if a.is_empty() { NONE } else { a[i] }
+}
+@inline fn gore(cx: sim.Ctx) -> bool { cx.settings.gore }
+
+/// a decal on the floor
+fn Env.splat(e: Env, mut cx: sim.Ctx, kind: str, pos: core.V3, size: f32, rot: f32) {
+    cx.engine.spawn_decal(core.Decal { kind: kind.clone(), pos, normal: core.UP, size: decal_size(size), rot: .Some(rot) })
+}
+/// one size: the picture keeps its own proportions (gfx.Decals takes a height of 0 for that)
+@inline fn decal_size(s: f32) -> core.V3 { core.v3(s, 0.0, 0.0) }

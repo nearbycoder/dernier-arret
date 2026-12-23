@@ -1,0 +1,342 @@
+/// The run: phases, time scale, wiring of player, director, scoring and items, menu camera, results. Port of src/game/game.ts.
+///
+/// TypeScript's events were synchronous: a kill was scored before `damage` returned. Here they wait in cx.events until `app`
+/// hands them out. Whatever the game itself causes inside its update is therefore answered at once (`drain`), and `eaten`
+/// keeps `on_event` from answering it twice. What zombies and weapons cause is answered when `app` delivers it.
+namespace game
+
+/// seconds between two slow motions earned by multi-kills
+const SLOW_CD: f64 = 9.0
+/// from death to the results
+const DYING: f64 = 2.9
+/// one menu shot
+const SHOT_SEC: f32 = 14.0
+
+/// what needs the browser: noted by the game, done by `serve`
+struct Wishes {
+    lock: bool = false
+    unlock: bool = false
+    board: Option<str> = .None
+    send: Option<str> = .None
+    settings: Option<core.Settings> = .None
+}
+
+pub struct Game {
+    pub markers: Vec<Marker> = []
+    pub board: Board = Board {}
+    pub submit: Submit = Submit {}
+    /// time stands still for the browser loop; only `step` commands advance (tests)
+    pub manual: bool = false
+    /// debug multiplier on top of the slow motion
+    pub debug_scale: f32 = 1.0
+    pub scoring: Scoring = Scoring {}
+    pub items: Items = Items {}
+    pub body: Body = Body {}
+    pub director: Director
+    pub power: Power = Power {}
+    /// how many events at the front of the queue have been answered already
+    eaten: u64 = 0
+    slow_scale: f64 = 1.0
+    slow_left: f64 = 0.0
+    slow_total: f64 = 0.0
+    slow_cd: f64 = 0.0
+    die_t: f64 = 0.0
+    shot_i: u64 = 0
+    shot_t: f32 = 0.0
+    glitch: f32 = 0.0
+    /// seconds since the wave began during which the combo clock crawls
+    grace: f64 = 0.0
+    inter_t: f64 = 0.0
+    ready: bool = false
+    wish: Wishes = Wishes {}
+    pad: Pad = Pad {}
+    boards: Boards = Boards {}
+    bot: Option<Bot> = .None
+    presses: Vec<Press> = []
+    perf: Perf = Perf {}
+}
+
+fn Game.set_phase(mut g: Game, mut cx: sim.Ctx, phase: core.Phase) {
+    let prev = cx.phase
+    if prev == phase { return }
+    cx.phase = phase
+    cx.push(core.Event.Phase { phase, prev })
+}
+fn Game.slowmo(mut g: Game, mut cx: sim.Ctx, scale: f32, seconds: f32) {
+    g.slow_scale = scale.to_f64()
+    g.slow_left = seconds.to_f64()
+    g.slow_total = seconds.to_f64()
+    g.slow_cd = SLOW_CD
+    cx.push(core.Event.Slowmo { scale, seconds })
+}
+fn Game.next_shot(mut g: Game, cx: sim.Ctx) {
+    let n = cx.level.shots.len()
+    if n > 0 { g.shot_i = (g.shot_i + 1) % n }
+    g.shot_t = 0.0
+}
+/// damage from anybody; the player's own armour and invulnerability are in Body.hurt
+fn Game.hurt(mut g: Game, mut cx: sim.Ctx, mut w: weapons.Weapons, amount: f32, dir: core.V3, from: i32) {
+    let d = g.body.hurt(mut cx, amount, dir, from)
+    if d <= 0.0 { return }
+    g.scoring.hurt(mut cx, from)
+    g.director.hurt(d)
+    g.glitch = core.minf(1.0, g.glitch + 0.25 + d / 60.0)
+    if cx.player.hp > 0.0 { return }
+    cx.player.alive = false
+    cx.push(core.Event.PlayerDeath { pos: cx.player.pos })
+    g.set_phase(mut cx, core.Phase.Dying)
+    g.die_t = 0.0
+    g.slowmo(mut cx, 0.3, 2.9)
+    g.items.end_powerups(mut cx, mut w, mut g.scoring)
+}
+
+pub fn Game.start(mut g: Game, mut cx: sim.Ctx, mut w: weapons.Weapons, mut z: zombies.Zombies) {
+    if !g.ready { return }
+    let at = cx.level.player_pos
+    let yaw = cx.level.player_yaw
+    g.power.reset()
+    g.scoring.reset(mut cx)
+    w.reset(mut cx)
+    g.items.reset(mut cx, mut w, mut g.scoring)
+    g.body.reset(mut cx, at, yaw)
+    cx.engine.clear_dynamic_decals()
+    g.slow_scale = 1.0
+    g.slow_left = 0.0
+    g.slow_total = 0.0
+    g.slow_cd = 0.0
+    g.glitch = 0.0
+    g.submit = Submit {}
+    cx.nav.set_target(cx.player.pos)
+    g.set_phase(mut cx, core.Phase.Playing)
+    g.director.begin(mut cx, mut z)
+    g.wish.lock = true
+    // the results need a fresh board to tell the rank
+    g.boards.refetch = true
+}
+fn Game.pause(mut g: Game, mut cx: sim.Ctx) {
+    if cx.phase != core.Phase.Playing { return }
+    g.set_phase(mut cx, core.Phase.Paused)
+    g.wish.unlock = true
+}
+fn Game.resume(mut g: Game, mut cx: sim.Ctx) {
+    if cx.phase != core.Phase.Paused { return }
+    g.set_phase(mut cx, core.Phase.Playing)
+    g.wish.lock = true
+}
+fn Game.menu(mut g: Game, mut cx: sim.Ctx, mut z: zombies.Zombies) {
+    g.power.reset()
+    g.director.reset(mut cx, mut z)
+    // power-ups end without the weapons at hand: Items.reset puts the modifiers right at the next start
+    for i in 0u64..6 {
+        if g.items.active[i] > 0.0 {
+            g.items.active[i] = 0.0
+            cx.push(core.Event.PowerupEnd { kind: core.POWERUPS[i] })
+        }
+    }
+    g.scoring.double_points = false
+    g.shot_i = if cx.level.shots.is_empty() { 0 } else { cx.level.shots.len() - 1 }
+    g.next_shot(cx)
+    g.wish.unlock = true
+    g.set_phase(mut cx, core.Phase.Menu)
+}
+fn Game.to_results(mut g: Game, mut cx: sim.Ctx, mut z: zombies.Zombies) {
+    g.set_phase(mut cx, core.Phase.Results)
+    g.wish.unlock = true
+    g.submit = Submit {}
+    g.shot_t = 0.0
+    g.director.state = Pace.Idle
+    z.clear(mut cx)
+    cx.horde.clear()
+    g.next_shot(cx)
+    cx.push(core.Event.Results { stats: cx.stats, rank: g.boards.rank_of(cx.stats.score) })
+}
+
+/// the game's own listeners, in the order in which the TypeScript modules registered theirs
+fn Game.handle(mut g: Game, mut cx: sim.Ctx, mut w: weapons.Weapons, mut z: zombies.Zombies, e: core.Event) {
+    match e {
+        .Shot { weapon, pos, dir, mag, .. } => {
+            g.scoring.shot(mut cx, weapon, mag)
+            g.items.shot(cx, z, weapon, pos, dir)
+        }
+        .Reload { stage, .. } => { if stage == core.ReloadStage.Start { g.scoring.reloading() } }
+        .ZombieVoice { id, voice, .. } => {
+            g.scoring.voice(id, voice)
+            if voice == core.Voice.Scream { g.director.scream(mut cx, mut z) }
+        }
+        .ZombieHit { id, zone, weapon, killed, pos, .. } => g.scoring.hit(mut cx, id, zone, weapon, killed, pos)
+        .ZombieKill { id, kind, zone, pos, weapon, distance, dismember, airborne } => {
+            g.scoring.kill(mut cx, Kill { id, kind, zone, pos, weapon, distance, dismember: dismember.is_some(), airborne })
+            let many = g.scoring.multi_hit
+            g.scoring.multi_hit = 0
+            if (many == 4 || many == 8) && g.slow_cd <= 0.0 { g.slowmo(mut cx, 0.35, 0.45) }
+            horde_drop(mut cx, id)
+            let last = g.director.killed(id)
+            if !g.scoring.flat { g.items.kill(mut cx, pos) }
+            g.director.stress = g.director.stress + 0.02
+            if last && cx.phase == core.Phase.Playing {
+                if !g.scoring.flat { g.scoring.reward(mut cx, "terminus", .Some(pos)) }
+                g.slowmo(mut cx, 0.3, 0.55)
+            }
+        }
+        .Explosion { pos, radius } => {
+            g.items.blast(pos, radius)
+            let p = core.v3(cx.player.pos.x, cx.player.pos.y + 0.9, cx.player.pos.z)
+            let d = p.dist(pos)
+            let r = radius * 0.85
+            if d < r && cx.phys.line_of_sight(pos, p) { g.hurt(mut cx, mut w, core.lerp(45.0, 6.0, d / r), p.sub(pos).norm(), -1) }
+        }
+        .LightsFlicker { strength, seconds } => g.power.flicker(strength, seconds)
+        .WaveClear { .. } => g.power.wave_clear()
+        .HurtPlayer { damage, dir, from } => g.hurt(mut cx, mut w, damage, dir, from)
+        .Act(a) => match a {
+            .Start => g.start(mut cx, mut w, mut z)
+            .Restart => g.start(mut cx, mut w, mut z)
+            .Resume => g.resume(mut cx)
+            .Pause => g.pause(mut cx)
+            .Menu => g.menu(mut cx, mut z)
+            .RequestLock => { g.wish.lock = true }
+            .SubmitScore { name } => { g.wish.send = .Some(name.clone()) }
+            .Board { scope } => { g.wish.board = .Some(scope.clone()) }
+            .Settings { settings } => { g.wish.settings = .Some(settings) }
+            .Unlock => {}
+        }
+        _ => {}
+    }
+}
+/// answers everything this update has caused so far
+fn Game.drain(mut g: Game, mut cx: sim.Ctx, mut w: weapons.Weapons, mut z: zombies.Zombies) {
+    while g.eaten < cx.events.queue.len() {
+        let all = std.mem.take(mut cx.events.queue)
+        for i in g.eaten..all.len() { g.handle(mut cx, mut w, mut z, all[i]) }
+        g.eaten = all.len()
+        let more = std.mem.take(mut cx.events.queue)
+        for e in move more { all.push(move e) }
+        cx.events.queue = all
+    }
+}
+
+fn Game.wave_started(mut g: Game, mut cx: sim.Ctx) {
+    g.scoring.wave = WaveTally {}
+    g.grace = 3.0
+    g.scoring.refresh(mut cx)
+}
+fn Game.wave_cleared(mut g: Game, mut cx: sim.Ctx, mut w: weapons.Weapons) {
+    let n = g.director.spec.n
+    let t = g.scoring.wave
+    let acc: f64 = if t.shots > 0 { t.hits.to_f64() / t.shots.to_f64() } else { 0.0 }
+    if acc > 1.0 { acc = 1.0 }
+    let points = ((250 + 150 * n).to_f64() * (0.5 + acc) * (if g.director.spec.special.is_some() { 2.0 } else { 1.0 }) + 0.5).floor().to_u32()
+    let bonus = g.scoring.add(mut cx, points, "VAGUE $n", 2, .None, true)
+    cx.push(core.Event.WaveClear { wave: n, bonus, accuracy: acc.to_f32() })
+    if t.hurt == 0 { g.scoring.reward(mut cx, "flawless", .None) }
+    if acc >= 0.8 && t.shots >= 8 { g.scoring.reward(mut cx, "punctual", .None) }
+    g.scoring.refresh(mut cx)
+    g.items.wave_cleared(mut cx, mut w, n)
+    g.inter_t = 0.0
+    cx.push(core.Event.Intermission { seconds: INTERMISSION.to_u32(), next_wave: n + 1 })
+}
+
+/// slow bodycam drift over the beauty shots
+fn Game.menu_camera(mut g: Game, mut cx: sim.Ctx, dt: f32) {
+    if cx.level.shots.is_empty() { return }
+    g.shot_t = g.shot_t + dt
+    if g.shot_t > SHOT_SEC { g.next_shot(cx) }
+    let k = g.shot_i % cx.level.shots.len()
+    let at = cx.level.shots[k].pos
+    let yaw = cx.level.shots[k].yaw
+    let pitch = cx.level.shots[k].pitch
+    let fov = cx.level.shots[k].fov
+    let t = g.shot_t
+    let u = core.clamp01(t / SHOT_SEC) - 0.5
+    let fx = 0.0 - yaw.sin()
+    let fz = 0.0 - yaw.cos()
+    cx.engine.camera.pos = core.v3(at.x + fx * u * 0.5 - fz * u * 0.35, at.y + (t * 0.9).sin() * 0.008, at.z + fz * u * 0.5 + fx * u * 0.35)
+    cx.engine.camera.quat = core.q_yaw_pitch(yaw - u * 0.05 + (t * 0.37).sin() * 0.006, pitch + (t * 0.53).sin() * 0.005, (t * 0.29).sin() * 0.006)
+    cx.engine.camera.fov_y = if fov > 0.0 { if fov > 6.3 { fov * core.DEG } else { fov } } else { 1.2 }
+}
+
+/// Everything of a frame that needs no browser. cx.input is set.
+pub fn Game.tick(mut g: Game, mut cx: sim.Ctx, mut w: weapons.Weapons, mut z: zombies.Zombies, real_dt: f32) {
+    let rd = real_dt.to_f64()
+    let phase = cx.phase
+    cx.time.frame += 1
+    cx.time.real_dt = real_dt
+    // the slow-motion envelope runs on wall time: 60 ms in, hold, 350 ms out
+    let k: f32 = 1.0
+    if g.slow_left > -0.35 {
+        g.slow_left = g.slow_left - rd
+        let scale = g.slow_scale.to_f32()
+        k = if g.slow_left > 0.0 { core.lerp(1.0, scale, core.smooth(0.0, 0.06, (g.slow_total - g.slow_left).to_f32())) } else { core.lerp(scale, 1.0, core.smooth(0.0, 0.35, (0.0 - g.slow_left).to_f32())) }
+    }
+    g.slow_cd = g.slow_cd - rd
+    let running = phase == core.Phase.Playing || phase == core.Phase.Dying
+    let paused = phase == core.Phase.Paused
+    cx.time.scale = if running { k * g.debug_scale } else { if paused { 0.0 } else { g.debug_scale } }
+    let dt = core.minf(real_dt, 0.05) * cx.time.scale
+    cx.time.dt = dt
+    cx.time.t = cx.time.t + dt.to_f64()
+    if phase == core.Phase.Playing && cx.input.pause {
+        g.pause(mut cx)
+        cx.time.dt = 0.0
+        return
+    }
+    g.power.update(mut cx, dt)
+    if running {
+        g.body.update(mut cx, dt)
+        cx.nav.set_target(cx.player.pos)
+        if phase == core.Phase.Playing { g.play(mut cx, mut w, mut z, dt) }
+        // never stuck
+        if w.current == core.Weapon.Pistol && cx.arms.reserve < 45 { w.add_ammo(mut cx, core.Weapon.Pistol, .Some(60)) }
+        g.items_update(mut cx, mut w, mut z, dt)
+        g.drain(mut cx, mut w, mut z)
+        if phase == core.Phase.Dying {
+            g.die_t = g.die_t + rd
+            if g.die_t > DYING { g.to_results(mut cx, mut z) }
+        }
+    } else {
+        // a paused game keeps its last frame, blurred
+        if g.ready && !paused { g.menu_camera(mut cx, real_dt) }
+    }
+    g.lens(mut cx, phase, k, real_dt)
+    g.items.markers(mut g.markers)
+}
+fn Game.play(mut g: Game, mut cx: sim.Ctx, mut w: weapons.Weapons, mut z: zombies.Zombies, dt: f32) {
+    let d = dt.to_f64()
+    cx.stats.time_sec = cx.stats.time_sec + dt
+    match g.director.update(mut cx, mut z, dt) {
+        .Started => g.wave_started(mut cx)
+        .Cleared => g.wave_cleared(mut cx, mut w)
+        .Nothing => {}
+    }
+    g.drain(mut cx, mut w, mut z)
+    // the combo clock only runs at full speed when there is something to shoot
+    g.grace = g.grace - d
+    let threat = g.director.threat
+    let decay: f32 = if g.director.state != Pace.Active || g.director.frozen { 0.0 } else {
+        if g.grace > 0.0 || threat > 20.0 { 0.12 } else { if threat > 11.0 { 0.45 } else { 1.0 } }
+    }
+    g.scoring.update(mut cx, dt, decay)
+    if g.director.state == Pace.Intermission && g.director.wave > 0 {
+        g.inter_t = g.inter_t + d
+        if g.inter_t >= 1.0 {
+            g.inter_t = g.inter_t - 1.0
+            cx.push(core.Event.Intermission { seconds: core.maxf(0.0, g.director.timer.ceil()).to_u32(), next_wave: g.director.wave + 1 })
+        }
+    }
+}
+/// what the body camera shows of health, slow motion and menus
+fn Game.lens(mut g: Game, mut cx: sim.Ctx, phase: core.Phase, k: f32, real_dt: f32) {
+    let running = phase == core.Phase.Playing || phase == core.Phase.Dying
+    let low = 1.0 - core.clamp01(cx.player.hp / cx.player.max_hp)
+    let hurt = core.maxf(0.0, 1.0 - g.body.since_hurt * 1.6)
+    let dead = !cx.player.alive
+    g.glitch = core.damp(g.glitch, 0.0, 3.2, real_dt)
+    let run = running || phase == core.Phase.Paused
+    let p = cx.engine.post
+    p.damage = core.damp(p.damage, if run { core.clamp01(low * low * 0.9 + hurt * 0.45 + (if dead { 0.5 } else { 0.0 })) } else { 0.0 }, 9.0, real_dt)
+    p.glitch = if run { core.clamp01(g.glitch + (if dead { 0.35 } else { 0.0 })) } else { 0.0 }
+    p.slowmo = core.damp(p.slowmo, if running { 1.0 - k } else { 0.0 }, 14.0, real_dt)
+    let blur: f32 = match phase { .Paused => 0.8, .Results => 0.7, .Menu => 0.12, _ => 0.0 }
+    p.focus_blur = core.damp(p.focus_blur, blur, 8.0, real_dt)
+    cx.engine.post = p
+}

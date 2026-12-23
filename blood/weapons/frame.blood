@@ -1,0 +1,212 @@
+/// One step of the guns, the hands and the camera.
+namespace weapons
+
+/// hands a posed gun to the renderer
+fn Weapons.show(w: Weapons, mut cx: sim.Ctx, i: u64) {
+    let k = w.vms[i].inst.to_u64()
+    for q in 0..w.vms[i].pose.len() { cx.engine.instances[k].pose[q] = w.vms[i].pose[q] }
+    cx.engine.instances[k].transform = w.root
+    cx.engine.instances[k].moved = true
+}
+
+/// Also owns the camera while playing or dying; leaves it alone in menu and results. Ends by rewriting cx.arms.
+pub fn Weapons.update(mut w: Weapons, mut cx: sim.Ctx, mut z: zombies.Zombies, dt: f32) {
+    if w.up() { w.frame(mut cx, mut z, dt) }
+    w.tell(mut cx)
+}
+fn Weapons.frame(mut w: Weapons, mut cx: sim.Ctx, mut z: zombies.Zombies, dt: f32) {
+    if cx.phase != core.Phase.Playing && cx.phase != core.Phase.Dying {
+        for i in 0u64..4 { cx.engine.instances[w.vms[i].inst.to_u64()].visible = false }
+        w.hold_grenade(mut cx, false)
+        w.lamps_off(mut cx)
+        if w.dropped is .Some(b) { cx.engine.instances[b.inst.to_u64()].visible = false }
+        return
+    }
+    w.casings.update(mut cx, dt)
+    for i in 0..w.mags.len() { w.mags[i].step(mut cx, dt) }
+    w.update_nades(mut cx, mut z, dt)
+    if cx.phase == core.Phase.Dying || !cx.player.alive {
+        if !w.dead { w.die(mut cx) }
+        if w.dropped is .Some(b) { cx.engine.instances[b.inst.to_u64()].visible = true }
+        cx.engine.lamps[w.fill.to_u64()].enabled = false
+        w.dying(mut cx, dt)
+        return
+    }
+    if w.dead { w.revive(mut cx) }
+    // the gun of this frame, even when a switch completes half-way through
+    let i = w.current.index()
+    let d = DEFS[i]
+    let t = dt.to_f64()
+    w.state_t = w.state_t + t
+    w.cool = w.cool - t
+    w.last_shot = w.last_shot + t
+    cx.engine.instances[w.vms[i].inst.to_u64()].visible = true
+    w.read_input(mut cx, i, t)
+    // ── recoil springs → a turn about the wrists; permanent climb feeds the aim
+    let rp = w.r_p.snap(dt, d.sp_up, d.sp_w, d.sp_z)
+    let ry = w.r_y.snap(dt, d.sp_up, d.sp_w * 0.95, d.sp_z)
+    let rr = w.r_r.snap(dt, d.sp_up, d.sp_w * 0.8, d.sp_z)
+    let rb = w.r_b.snap(dt, d.sp_push, d.sp_w * 0.9, 0.7)
+    let ru = w.r_u.snap(dt, d.sp_up, d.sp_w, d.sp_z)
+    w.climb(mut cx, dt)
+    cx.player.recoil_yaw = ry * core.DEG
+    cx.player.recoil_pitch = rp * core.DEG
+    w.bloom = core.maxf(0.0, w.bloom - d.bloom_decay * dt * (if w.last_shot > 0.1 { 1.0f32 } else { 0.15f32 }))
+    if w.last_shot > 0.28 { w.shots_in_row = 0 }
+    // ── animation
+    let mantle = cx.player.mantle > 0.0
+    let busy = w.state != State.Ready && w.state != State.Check
+    w.tick(mut cx, i, t)
+    if w.state == State.Throw { w.throw_update(mut cx, i) } else {
+        if mantle && w.can_act() { w.plant_hand(i, cx.player.mantle) } else { w.vms[i].left.w = 0.0 }
+    }
+    if w.state == State.Melee && !w.melee_hit && w.state_t > d.melee_time.to_f64() * 0.2 {
+        w.melee_hit = true
+        w.melee_strike(mut cx, mut z)
+    }
+    w.cyc_t = w.cyc_t + t
+    let cy = (w.cyc_t / w.cyc_dur).to_f32()
+    let open: f32 = if cy < 0.32 { core.smooth(0.0, 0.32, cy) } else { 1.0 - core.smooth(0.45, 1.0, cy) }
+    // slide locks back on empty
+    if w.current == core.Weapon.Pistol && w.slots[i].mag <= 0 && cy > 0.32 && w.state != State.Reload && w.state != State.Hide { open = 1.0 }
+    w.vms[i].open = core.maxf(0.0, open)
+    let pull = cx.input.fire && !busy && !cx.player.sprinting
+    w.vms[i].trigger = core.damp(w.vms[i].trigger, if pull { 1.0 } else { 0.0 }, 38.0, dt)
+    let running = cx.player.sprinting && !busy && w.semi_queue <= 0.0 && !cx.input.aim
+    let ck: f32 = if w.state == State.Check && w.check_t > 0.0 { (core.clamp01((w.check_t / 1.15).to_f32()) * core.PI).sin() } else { 0.0 }
+    let insp = core.smooth(0.0, 0.7, ck)
+    let aim_dir = core.q_yaw_pitch(cx.player.yaw, cx.player.pitch, 0.0).rot(FWD)
+    let eye = if w.body.cam_pos.y != 0.0 { w.body.cam_pos } else { cx.player.eye }
+    let wall: f32 = if cx.phys.raycast(eye, aim_dir, d.retract_len + 0.5) is .Some(h) { h.dist - 0.12 } else { 9.0 }
+    let hands: f32 = match w.state { .Ready | .Check => 0.0, .Pump => 0.3, _ => 1.0 }
+    w.body.update(mut cx, dt, d, Aim { held: cx.input.aim, sprint: running, reload: hands, gun_turn: w.vms[i].gun_turn(), sight: w.vms[i].meta.sight.y, wall, lowered: mantle })
+    let q = q_deg(rp, ry, rr + insp * 24.0)
+    let tp = d.pivot.sub(q.rot(d.pivot)).add(core.v3(insp * -0.02, ru + insp * 0.045, rb + insp * 0.03))
+    w.vms[i].hide_node(w.vms[i].lamp_node, w.light_on < 0.3)
+    w.vms[i].shoulder = d.shoulder_hip.lerp(d.shoulder_ads, cx.player.ads)
+    w.vms[i].solve(cx.engine.models[w.vms[i].model.to_u64()].data, core.m4_trs(tp, q, core.ONE), cx.time.t, 0.55 * cx.settings.motion + 0.25)
+    w.root = core.m4_trs(w.body.root_pos, w.body.root_q, core.ONE)
+    w.vms[i].aim_dot(core.m4_point(core.m4_invert(w.root, 0), 0, w.body.cam_pos), w.state != State.Hide)
+    w.show(mut cx, i)
+    if w.state == State.Throw { w.place_grenade(mut cx, i) }
+    cx.engine.camera.pos = w.body.cam_pos
+    cx.engine.camera.quat = w.body.cam_q
+    cx.engine.camera.fov_y = w.body.fov
+    // ── fire from the real barrel axis; when the gun is tucked (sprint, wall) the shot follows the aim instead so input never feels dropped
+    let hold = core.m4_quat(w.root, 0).mul(w.body.present.conj())
+    let tuck = core.clamp01(w.body.sprint_t * 1.4 + (if wall < d.retract_len { 1.0f32 } else { 0.0f32 }))
+    w.fire_q = hold.mul(q).slerp(w.body.aim_q, tuck)
+    w.muzzle = w.world(i, w.vms[i].muzzle)
+    let fw = w.fire_q.rot(FWD)
+    w.origin = if tuck > 0.5 { w.body.cam_pos } else { w.muzzle.mad(fw, 0.0 - core.maxf(0.0, w.muzzle.sub(w.body.cam_pos).dot(fw))) }
+    if w.semi_queue > 0.0 && w.cool <= 0.0 && !mantle && w.state == State.Ready { w.pull_trigger(mut cx, mut z, i) }
+    if w.need_pump && w.state == State.Ready && w.last_shot > 0.13 {
+        w.go(State.Pump)
+        w.vms[i].play(ClipId.Pump, 1.18 * or1(w.mods.fire_rate).sqrt(), 0.05, 0.0)
+    }
+    if w.slots[i].mag <= 0 && w.state == State.Ready && w.last_shot > 0.32 && w.last_shot < 1.0 && (w.slots[i].reserve > 0 || w.mods.infinite_ammo) { w.start_reload(mut cx) }
+    // ── lights and smoke
+    let beam = hold.mul(core.m4_quat(w.vms[i].pose, w.vms[i].gun * 16)).mul(w.vms[i].meta.rest_q.conj())
+    w.lamps(mut cx, i, dt, beam, fw)
+    let heat = w.slots[i].heat * (-0.45 * dt).exp()
+    w.slots[i].heat = heat
+    w.smoke_t = w.smoke_t - t
+    if heat > 0.3 && w.last_shot > 0.25 && w.smoke_t <= 0.0 {
+        w.smoke_t = core.lerp(0.6, 0.22, heat).to_f64()
+        cx.engine.emit(core.Fx.MuzzleSmoke, w.muzzle, core.FxOpts { dir: .Some(core.UP), scale: 0.25 + heat * 0.6, velocity: .Some(core.v3(0.0, 0.25, 0.0)), count: .Some(1.0) })
+    }
+}
+fn Weapons.read_input(mut w: Weapons, mut cx: sim.Ctx, i: u64, t: f64) {
+    let inp = cx.input
+    let slot = inp.weapon_slot.to_u64()
+    if slot > 0 && slot <= 4 && w.owned[slot - 1] { w.start_switch(mut cx, core.WEAPONS[slot - 1]) } else {
+        if inp.wheel != 0.0 {
+            // the next owned weapon in that direction, going round
+            let at = (w.next ?? w.current).index()
+            let k = at
+            for n in 0u32..4 {
+                k = if inp.wheel > 0.0 { (k + 1) % 4 } else { (k + 3) % 4 }
+                if w.owned[k] { break }
+            }
+            if k != at { w.start_switch(mut cx, core.WEAPONS[k]) }
+        }
+    }
+    if inp.melee { w.start_melee(mut cx) }
+    if inp.grenade { w.start_throw() }
+    if inp.reload { w.start_reload(mut cx) }
+    if inp.fire_pressed {
+        w.semi_queue = 0.16
+        if w.state == State.Shell { w.want_stop = true }
+    } else { w.semi_queue = w.semi_queue - t }
+    if inp.fire && DEFS[i].auto && w.state == State.Ready && w.semi_queue < 0.001 { w.semi_queue = 0.001 }
+    if w.state == State.Check && !w.vms[i].playing {
+        w.check_t = w.check_t - t
+        if w.check_t <= 0.0 { w.go(State.Ready) }
+    }
+    if w.state == State.Check && (w.semi_queue > 0.0 || inp.aim) {
+        w.vms[i].play(ClipId.Idle, 1.0, 0.07, 0.0)
+        w.go(State.Ready)
+        w.check_t = 0.0
+    }
+    if w.state == State.Shell && w.want_stop && w.slots[i].mag > 0 && w.vms[i].clip == ClipId.ShellLoop && w.vms[i].t < 0.1 { w.vms[i].play(ClipId.ShellEnd, 1.5, 0.06, 0.0) }
+    if w.state == State.Draw && (w.semi_queue > 0.0 || inp.aim) && w.state_t > 0.24 {
+        w.vms[i].play(ClipId.Idle, 1.0, 0.12, 0.0)
+        w.go(State.Ready)
+    }
+    if w.state == State.Pump && w.vms[i].clip != ClipId.Pump { w.go(State.Ready) }
+}
+/// recoil that stays: the aim climbs, and the hands bring about 70 % of it back
+fn Weapons.climb(mut w: Weapons, mut cx: sim.Ctx, dt: f32) {
+    let f = 1.0 - (-32.0 * dt).exp()
+    let back = 1.0 - (-5.5 * dt).exp()
+    for k in 0u64..2 {
+        let m = w.recoil_want[k] * f
+        w.recoil_want[k] = w.recoil_want[k] - m
+        w.pend[k] = w.pend[k] + m
+        w.recoil_aim[k] = w.recoil_aim[k] + m
+        if w.last_shot > 0.12 {
+            let r = w.recoil_aim[k] * back
+            w.recoil_aim[k] = w.recoil_aim[k] - r
+            w.pend[k] = w.pend[k] - r * 0.72
+        }
+    }
+    cx.player.yaw = cx.player.yaw + w.pend[0] * core.DEG
+    cx.player.pitch = core.clamp(cx.player.pitch + w.pend[1] * core.DEG, -1.48, 1.48)
+    w.pend = [0.0, 0.0]
+}
+fn Weapons.pull_trigger(mut w: Weapons, mut cx: sim.Ctx, mut z: zombies.Zombies, i: u64) {
+    if w.slots[i].mag > 0 {
+        if w.need_pump { return }
+        w.shoot(mut cx, mut z)
+        if !DEFS[i].auto || !cx.input.fire { w.semi_queue = 0.0 }
+        return
+    }
+    if cx.input.fire_pressed || w.last_shot < 0.25 {
+        cx.push(core.Event.Dryfire { weapon: w.current })
+        w.cool = 0.22
+        w.body.g_pitch.hit(-0.35)
+    }
+    w.semi_queue = 0.0
+    if w.slots[i].reserve > 0 || w.mods.infinite_ammo { w.start_reload(mut cx) }
+}
+fn Weapons.lamps(mut w: Weapons, mut cx: sim.Ctx, i: u64, dt: f32, beam: core.Quat, fw: core.V3) {
+    w.light_on = core.damp(w.light_on, if cx.player.flashlight { 1.0 } else { 0.0 }, 45.0, dt)
+    let on = w.light_on > 0.02
+    // the bulb feels the shot
+    let dip: f32 = if w.last_shot < 0.09 { 1.0 - 0.25 * fbm(cx.time.t * 60.0, 88).abs() } else { 1.0 }
+    let l = w.light.to_u64()
+    cx.engine.lamps[l].enabled = on
+    cx.engine.lamps[l].gain = w.light_on * dip
+    cx.engine.lamps[l].desc.pos = w.world(i, w.vms[i].light)
+    cx.engine.lamps[l].desc.dir = beam.rot(core.v3(0.0, -0.012, -1.0))
+    let f = w.fill.to_u64()
+    cx.engine.lamps[f].enabled = on
+    cx.engine.lamps[f].gain = w.light_on
+    cx.engine.lamps[f].desc.pos = w.body.cam_pos.add(w.body.cam_q.rot(core.v3(-0.34, 0.26, -0.5)))
+    w.flash_t = w.flash_t + dt.to_f64()
+    let k: f32 = if w.flash_t < 0.02 { 1.0 } else { ((w.flash_t - 0.02) * -65.0).exp().to_f32() }
+    let m = w.flash.to_u64()
+    cx.engine.lamps[m].enabled = k > 0.03 && FLASH_CD > 0.0
+    cx.engine.lamps[m].gain = k * DEFS[i].flash * (0.85 + 0.3 * cx.rng.next())
+    cx.engine.lamps[m].desc.pos = w.muzzle.mad(fw, 0.12)
+}

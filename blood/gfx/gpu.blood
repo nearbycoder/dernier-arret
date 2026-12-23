@@ -1,0 +1,239 @@
+/// The device: features, shader library, resources, timers. Port of src/engine/gpu.ts.
+namespace gfx
+
+/// A texture, its default view and its size. `tex` 0 = none.
+@derive(Copy)
+pub struct Tex { pub tex: u32 = 0, pub view: u32 = 0, pub w: u32 = 0, pub h: u32 = 0, pub d: u32 = 1, pub mips: u32 = 1 }
+
+pub struct Gpu {
+    pub f16: bool = false
+    pub subgroups: bool = false
+    pub timestamps: bool = false
+    pub f32_filter: bool = false
+    pub rg11: bool = false
+    /// preferred canvas format
+    pub swap_format: str = "bgra8unorm"
+    /// WGSL files by name
+    pub names: Vec<str> = []
+    pub sources: Vec<str> = []
+    pub timer: Timer = Timer {}
+    /// bytes of live textures and buffers
+    pub vram_tex: f64 = 0.0
+    pub vram_buf: f64 = 0.0
+}
+
+/// `info` is the adapter description `host.Js.gpu_init` answered with.
+pub fn Gpu.new(info: std.json.Value) -> Gpu needs { host.Js } {
+    let g = Gpu { swap_format: core.jstr(info, "format", "bgra8unorm") }
+    if info.get_view("features") is .Some(list) {
+        for i in 0..list.len() {
+            let f = if list.at_view(i) is .Some(x) { x.as_str() ?? "" } else { "" }
+            if f == "shader-f16" { g.f16 = true }
+            if f == "subgroups" { g.subgroups = true }
+            if f == "timestamp-query" { g.timestamps = true }
+            if f == "float32-filterable" { g.f32_filter = true }
+            if f == "rg11b10ufloat-renderable" { g.rg11 = true }
+        }
+    }
+    let n = host.Js.blob_len(host.SHADERS).to_u64()
+    let b: Vec<u8> = Vec.filled(n, 0)
+    let _ = host.Js.blob_read(host.SHADERS, 0, mut b)
+    let all = std.text.from_utf8_lossy(b)
+    for part in all.split("//#file ") {
+        if part.is_empty() { continue }
+        let nl = try { part.find("\n")? } catch { _ => part.len() }
+        g.names.push(part[0..nl].clone())
+        g.sources.push(part[nl..].clone())
+    }
+    g
+}
+
+/// source of web/shaders/NAME.wgsl
+pub fn Gpu.wgsl(g: Gpu, name: str) -> str {
+    for i in 0..g.names.len() {
+        if g.names[i] == name { return g.sources[i].clone() }
+    }
+    ""
+}
+
+/// Splices `#include <name>` (each file once), keeps the branches `defines` selects, lifts `enable` lines to the top.
+pub fn Gpu.preprocess(g: Gpu, code: str, defines: [str]) -> str {
+    let seen: Vec<str> = []
+    let flat: Vec<str> = []
+    include(g, code, mut seen, mut flat)
+    let body = ""
+    let enables = ""
+    let on: Vec<bool> = []
+    for l in flat {
+        let t = l.trim()
+        if t.starts_with("#ifdef ") || t.starts_with("#ifndef ") {
+            let neg = t.starts_with("#ifndef ")
+            let rest: str = if neg { t[8..].clone() } else { t[7..].clone() }
+            let word = first_word(rest)
+            on.push(has(defines, word) != neg)
+            continue
+        }
+        if t.starts_with("#else") {
+            let k = on.len()
+            if k > 0 { on[k - 1] = !on[k - 1] }
+            continue
+        }
+        if t.starts_with("#endif") {
+            let _ = on.try_pop()
+            continue
+        }
+        if !on.contains(false) {
+            if t.starts_with("enable ") {
+                if !(t.contains("f16") || t.contains("subgroups")) {
+                    enables.push(t)
+                    enables.push("\n")
+                }
+                continue
+            }
+            body.push(l)
+            body.push("\n")
+        }
+    }
+    let r = enables
+    if g.f16 { r.push("enable f16;\n") }
+    if g.subgroups { r.push("enable subgroups;\n") }
+    r.push("diagnostic(off, derivative_uniformity);\nconst HAS_F16 = ${g.f16}; const HAS_SUBGROUPS = ${g.subgroups};\n")
+    r.push(if g.f16 { "alias hf = f16; alias hf2 = vec2<f16>; alias hf3 = vec3<f16>; alias hf4 = vec4<f16>;\n" } else { "alias hf = f32; alias hf2 = vec2<f32>; alias hf3 = vec3<f32>; alias hf4 = vec4<f32>;\n" })
+    r.push(body)
+    r
+}
+fn has(list: [str], w: str) -> bool {
+    for x in list {
+        if x == w { return true }
+    }
+    false
+}
+fn first_word(s: str) -> str {
+    let n: u64 = 0
+    let b: [u8] = s
+    while n < b.len() && b[n] != ' ' && b[n] != '\t' && b[n] != '\r' && b[n] != '/' { n += 1 }
+    s[0..n].clone()
+}
+fn include(g: Gpu, code: str, mut seen: Vec<str>, mut out: Vec<str>) {
+    for l in code.split("\n") {
+        let t = l.trim()
+        if t.starts_with("#include") {
+            let a = try { t.find("<")? } catch { _ => 0 }
+            let b = try { t.find(">")? } catch { _ => 0 }
+            if b > a {
+                let n = t[a + 1..b].clone()
+                if !has(seen, n) {
+                    seen.push(n.clone())
+                    include(g, g.wgsl(n), mut seen, mut out)
+                }
+                continue
+            }
+        }
+        out.push(l.clone())
+    }
+}
+
+/// shader module from the library file `name`
+pub fn Gpu.shader(g: Gpu, name: str, label: str, defines: [str]) -> u32 needs { host.Js } {
+    host.Js.gpu_shader(label, g.preprocess(g.wgsl(name), defines))
+}
+
+// ── resources ──
+
+/// `usage` = host.B_* flags; COPY_DST is added. At least 16 bytes, rounded up to 4.
+pub fn Gpu.buffer(mut g: Gpu, label: str, size: u32, usage: u32) -> u32 needs { host.Js } {
+    let s: u32 = if size < 16 { 16 } else { (size + 3) & 0xfffffffc }
+    g.vram_buf = g.vram_buf + s.to_f64()
+    host.Js.gpu_make(host.MK_BUFFER, "{\"label\":\"$label\",\"size\":$s,\"usage\":${usage | host.B_COPY_DST}}")
+}
+/// 2D texture (or array when d > 1) with its default view
+pub fn Gpu.texture(mut g: Gpu, label: str, w: u32, h: u32, d: u32, mips: u32, format: str, usage: u32) -> Tex needs { host.Js } {
+    let t = host.Js.gpu_make(host.MK_TEXTURE, "{\"label\":\"$label\",\"size\":[$w,$h,$d],\"mipLevelCount\":$mips,\"format\":\"$format\",\"usage\":$usage}")
+    g.vram_tex = g.vram_tex + tex_bytes(w, h, d, mips, format)
+    Tex { tex: t, view: host.Js.gpu_view(t, "{}"), w, h, d, mips }
+}
+pub fn Gpu.texture3d(mut g: Gpu, label: str, w: u32, h: u32, d: u32, format: str, usage: u32) -> Tex needs { host.Js } {
+    let t = host.Js.gpu_make(host.MK_TEXTURE, "{\"label\":\"$label\",\"dimension\":\"3d\",\"size\":[$w,$h,$d],\"format\":\"$format\",\"usage\":$usage}")
+    g.vram_tex = g.vram_tex + tex_bytes(w, h, d, 1, format)
+    Tex { tex: t, view: host.Js.gpu_view(t, "{}"), w, h, d, mips: 1 }
+}
+pub fn Gpu.drop_texture(mut g: Gpu, mut t: Tex, format: str) needs { host.Js } {
+    if t.tex == 0 { return }
+    g.vram_tex = g.vram_tex - tex_bytes(t.w, t.h, t.d, t.mips, format)
+    host.Js.drop(t.view)
+    host.Js.gpu_destroy(t.tex)
+    t = Tex {}
+}
+/// bytes per pixel
+pub fn bpp(format: str) -> f64 {
+    if format.starts_with("bc1") || format.starts_with("bc4") { return 0.5 }
+    if format.starts_with("bc") || format == "r8unorm" { return 1.0 }
+    if format == "rgba16float" || format == "rg32float" { return 8.0 }
+    if format == "rgba32float" { return 16.0 }
+    if format == "rg8unorm" || format == "r16float" { return 2.0 }
+    4.0
+}
+fn tex_bytes(w: u32, h: u32, d: u32, mips: u32, format: str) -> f64 {
+    let px: f64 = 0.0
+    for m in 0..mips {
+        let a = if w >> m > 1 { w >> m } else { 1 }
+        let b = if h >> m > 1 { h >> m } else { 1 }
+        px = px + a.to_f64() * b.to_f64()
+    }
+    px * d.to_f64() * bpp(format)
+}
+
+// ── pipelines, groups: short spellings for the common cases ──
+
+/// a bind group layout entry list as JSON, built one entry at a time
+pub struct Layout { json: str = "", n: u32 = 0 }
+pub fn Layout.raw(mut l: Layout, entry: str) {
+    if l.n > 0 { l.json.push(",") }
+    l.json.push(entry)
+    l.n += 1
+}
+/// `kind`: "uniform", "read-only-storage" or "storage"
+pub fn Layout.buf(mut l: Layout, binding: u32, vis: u32, kind: str) { l.raw("{\"binding\":$binding,\"visibility\":$vis,\"buffer\":{\"type\":\"$kind\"}}") }
+/// `sample`: "float", "unfilterable-float", "depth", "uint"; `dim`: "2d", "2d-array", "3d", "cube-array"
+pub fn Layout.tex(mut l: Layout, binding: u32, vis: u32, sample: str, dim: str) { l.raw("{\"binding\":$binding,\"visibility\":$vis,\"texture\":{\"sampleType\":\"$sample\",\"viewDimension\":\"$dim\"}}") }
+pub fn Layout.store(mut l: Layout, binding: u32, vis: u32, format: str, dim: str) { l.raw("{\"binding\":$binding,\"visibility\":$vis,\"storageTexture\":{\"format\":\"$format\",\"viewDimension\":\"$dim\"}}") }
+/// `kind`: "filtering", "non-filtering" or "comparison"
+pub fn Layout.samp(mut l: Layout, binding: u32, vis: u32, kind: str) { l.raw("{\"binding\":$binding,\"visibility\":$vis,\"sampler\":{\"type\":\"$kind\"}}") }
+pub fn Layout.make(l: Layout, label: str) -> u32 needs { host.Js } { host.Js.gpu_make(host.MK_BIND_GROUP_LAYOUT, "{\"label\":\"$label\",\"entries\":[${l.json}]}") }
+
+/// a bind group's entries as JSON
+pub struct Group { json: str = "", n: u32 = 0 }
+fn Group.raw(mut g: Group, entry: str) {
+    if g.n > 0 { g.json.push(",") }
+    g.json.push(entry)
+    g.n += 1
+}
+/// texture view or sampler
+pub fn Group.res(mut g: Group, binding: u32, h: u32) { g.raw("{\"binding\":$binding,\"resource\":\"@$h\"}") }
+pub fn Group.buf(mut g: Group, binding: u32, h: u32) { g.raw("{\"binding\":$binding,\"resource\":{\"buffer\":\"@$h\"}}") }
+pub fn Group.part(mut g: Group, binding: u32, h: u32, offset: u32, size: u32) { g.raw("{\"binding\":$binding,\"resource\":{\"buffer\":\"@$h\",\"offset\":$offset,\"size\":$size}}") }
+pub fn Group.make(g: Group, label: str, layout: u32) -> u32 needs { host.Js } { host.Js.gpu_make(host.MK_BIND_GROUP, "{\"label\":\"$label\",\"layout\":\"@$layout\",\"entries\":[${g.json}]}") }
+
+/// `groups` = bind group layouts, group 0 first
+pub fn pipeline_layout(groups: [u32]) -> u32 needs { host.Js } {
+    let s = ""
+    for i in 0..groups.len() {
+        if i > 0 { s.push(",") }
+        s.push("\"@${groups[i]}\"")
+    }
+    host.Js.gpu_make(host.MK_PIPELINE_LAYOUT, "{\"bindGroupLayouts\":[$s]}")
+}
+/// asynchronous: poll host.Js.state
+pub fn compute_pipeline(label: str, layout: u32, module: u32, entry: str) -> u32 needs { host.Js } {
+    host.Js.gpu_make(host.MK_COMPUTE_PIPELINE_ASYNC, "{\"label\":\"$label\",\"layout\":\"@$layout\",\"compute\":{\"module\":\"@$module\",\"entryPoint\":\"$entry\"}}")
+}
+/// PENDING while any is, FAILED if one failed, else READY
+pub fn all_ready(hs: [u32]) -> u32 needs { host.Js } {
+    let r = host.READY
+    for h in hs {
+        let s = host.Js.state(h)
+        if s == host.FAILED { return s }
+        if s == host.PENDING { r = s }
+    }
+    r
+}

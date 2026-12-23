@@ -1,0 +1,307 @@
+/// First-person body: movement, mantle, health. Writes cx.player; the camera itself belongs to weapons.
+/// Port of src/game/player.ts.
+namespace game
+
+pub const WALK: f32 = 3.7
+pub const SPRINT: f32 = 5.7
+const CROUCH: f32 = 1.9
+const ADS_SPEED: f32 = 0.62
+const BACK: f32 = 0.8
+const STRAFE: f32 = 0.92
+const WATER: f32 = 0.86
+const ACCEL: f32 = 11.0
+const DECEL: f32 = 13.0
+const AIR: f32 = 2.2
+const GRAVITY: f32 = 15.5
+const JUMP: f32 = 4.35
+const RADIUS: f32 = 0.3
+const STAND: f32 = 1.76
+const CROUCH_H: f32 = 1.12
+const EYE_STAND: f32 = 1.64
+const EYE_CROUCH: f32 = 1.02
+const STEP: f32 = 0.38
+const MANTLE_MIN: f32 = 0.4
+const MANTLE_MAX: f32 = 1.45
+pub const SENS: f32 = 0.0021
+pub const ADS_SENS: f32 = 0.62
+const HP_MAX: f32 = 100.0
+const REGEN_DELAY: f32 = 4.2
+const REGEN_RATE: f32 = 24.0
+/// seconds without damage from zombies after a hit
+const IFRAMES: f32 = 0.36
+const MAX_HIT: f32 = 45.0
+const REACHES: [f32; 2] = [0.5, 0.68]
+
+@derive(Copy)
+struct Mantle { from: core.V3, to: core.V3, t: f32, dur: f32 }
+
+pub struct Body {
+    pub god: bool = false
+    /// seconds since the last hit
+    pub since_hurt: f32 = 99.0
+    vy: f32 = 0.0
+    step_smooth: f32 = 0.0
+    eye_h: f32 = 1.64
+    stride: f32 = 0.0
+    foot: u32 = 0
+    air_t: f32 = 0.0
+    fall_v: f32 = 0.0
+    iframe: f32 = 0.0
+    wall_t: f32 = 0.0
+    dead_t: f32 = 0.0
+    regen_acc: f32 = 0.0
+    coyote: f32 = 0.0
+    jump_buf: f32 = 0.0
+    /// last solid ground, to come back to after falling out of the world
+    safe: core.V3 = core.V3 { x: -5.4, y: 0.0, z: 6.0 }
+    mantle: Option<Mantle> = .None
+}
+
+/// inside the lit train
+pub fn in_car(p: core.V3) -> bool { p.x > 0.4 && p.x < 3.0 && p.z > 4.0 && p.z < 19.0 && p.y > -0.3 }
+
+fn surface_here(cx: sim.Ctx) -> core.Surface {
+    let p = cx.player.pos
+    for w in cx.level.water {
+        if p.y < w.y - 0.02 && p.x >= w.min_x && p.x <= w.max_x && p.z >= w.min_z && p.z <= w.max_z { return core.Surface.Water }
+    }
+    cx.player.surface
+}
+
+pub fn Body.reset(mut b: Body, mut cx: sim.Ctx, pos: core.V3, yaw: f32) {
+    b.teleport(mut cx, pos, yaw, 0.0)
+    cx.player.max_hp = HP_MAX
+    cx.player.hp = HP_MAX
+    cx.player.alive = true
+    cx.player.flashlight = true
+    cx.player.ads = 0.0
+    cx.player.recoil_yaw = 0.0
+    cx.player.recoil_pitch = 0.0
+    b.since_hurt = 99.0
+    b.iframe = 0.0
+    b.dead_t = 0.0
+    b.eye_h = EYE_STAND
+}
+pub fn Body.teleport(mut b: Body, mut cx: sim.Ctx, q: core.V3, yaw: f32, pitch: f32) {
+    cx.player.pos = q
+    cx.player.vel = core.ZERO
+    b.vy = 0.0
+    b.step_smooth = 0.0
+    b.mantle = .None
+    cx.player.mantle = 0.0
+    cx.player.yaw = yaw
+    cx.player.pitch = pitch
+    b.safe = q
+    cx.player.eye = core.v3(q.x, q.y + b.eye_h, q.z)
+}
+/// Applies one hit and pushes PlayerHit. Answers the damage that got through, 0 when none did.
+pub fn Body.hurt(mut b: Body, mut cx: sim.Ctx, amount: f32, dir: core.V3, from: i32) -> f32 {
+    if !cx.player.alive || b.god || cx.phase != core.Phase.Playing || !(amount > 0.0) || (from >= 0 && b.iframe > 0.0) { return 0.0 }
+    let damage = core.minf(amount, MAX_HIT)
+    if from >= 0 { b.iframe = IFRAMES }
+    b.since_hurt = 0.0
+    b.regen_acc = 0.0
+    let hp = cx.player.hp
+    // one hit never kills from a healthy bar
+    cx.player.hp = if hp > 30.0 && hp - damage <= 0.0 { 5.0 } else { core.maxf(0.0, hp - damage) }
+    cx.player.vel.x = cx.player.vel.x + dir.x * 1.6
+    cx.player.vel.z = cx.player.vel.z + dir.z * 1.6
+    cx.push(core.Event.PlayerHit { damage, hp: cx.player.hp, dir, from })
+    damage
+}
+pub fn heal(mut cx: sim.Ctx, n: f32) {
+    if !cx.player.alive { return }
+    cx.player.hp = core.minf(cx.player.max_hp, cx.player.hp + n)
+    cx.push(core.Event.PlayerHeal { hp: cx.player.hp })
+}
+
+fn Body.try_mantle(mut b: Body, cx: sim.Ctx, wx: f32, wz: f32) -> bool {
+    let p = cx.player.pos
+    let h: f32 = if cx.player.crouching { CROUCH_H } else { STAND }
+    for reach in REACHES {
+        let .Some(top) = cx.phys.ground_height(p.x + wx * reach, p.z + wz * reach, p.y + MANTLE_MAX + 0.08) else { continue }
+        let dh = top - p.y
+        if dh < MANTLE_MIN || dh > MANTLE_MAX { continue }
+        let to = core.v3(p.x + wx * (reach + 0.12), top, p.z + wz * (reach + 0.12))
+        let .Some(g) = cx.phys.ground_height(to.x, to.z, top + 0.3) else { continue }
+        if (g - top).abs() > 0.3 { continue }
+        to.y = core.maxf(g, top)
+        if !cx.phys.fits(to, RADIUS * 0.95, h, 0.3) || !cx.phys.fits(core.v3(p.x, top + 0.02, p.z), RADIUS * 0.8, h, 0.1) { continue }
+        b.mantle = .Some(Mantle { from: p, to, t: 0.0, dur: 0.3 + 0.24 * core.clamp(dh / 1.15, 0.0, 1.2) })
+        b.vy = 0.0
+        return true
+    }
+    false
+}
+
+pub fn Body.update(mut b: Body, mut cx: sim.Ctx, dt: f32) {
+    if dt <= 0.0 { return }
+    let i = cx.input
+    let alive = cx.player.alive
+    b.iframe = b.iframe - dt
+    b.since_hurt = b.since_hurt + dt
+    // look
+    if alive {
+        let user = if cx.settings.sensitivity == 0.0 { 1.0 } else { cx.settings.sensitivity }
+        let s = SENS * user * (1.0 - (1.0 - ADS_SENS) * cx.player.ads)
+        cx.player.yaw = cx.player.yaw - i.look_x * s
+        cx.player.pitch = core.clamp(cx.player.pitch - i.look_y * s * (if cx.settings.invert_y { -1.0 } else { 1.0 }), -1.48, 1.48)
+        if cx.player.yaw > core.PI { cx.player.yaw = cx.player.yaw - core.TAU } else {
+            if cx.player.yaw < 0.0 - core.PI { cx.player.yaw = cx.player.yaw + core.TAU }
+        }
+    }
+    // health
+    if alive && cx.player.hp < cx.player.max_hp && b.since_hurt > REGEN_DELAY {
+        cx.player.hp = core.minf(cx.player.max_hp, cx.player.hp + REGEN_RATE * dt)
+        b.regen_acc = b.regen_acc + dt
+        if b.regen_acc > 0.25 || cx.player.hp == cx.player.max_hp {
+            b.regen_acc = 0.0
+            cx.push(core.Event.PlayerHeal { hp: cx.player.hp })
+        }
+    }
+    let fx = 0.0 - cx.player.yaw.sin()
+    let fz = 0.0 - cx.player.yaw.cos()
+    let rx = 0.0 - fz
+    let rz = fx
+    let mx: f32 = if alive { i.move_x } else { 0.0 }
+    let my: f32 = if alive { i.move_y } else { 0.0 }
+    // climbing a ledge
+    if b.mantle is .Some(m0) {
+        let m = m0
+        m.t = m.t + dt / m.dur
+        b.mantle = .Some(m)
+        let t = core.clamp01(m.t)
+        let up = core.smooth(0.0, 0.72, t)
+        let fw = core.smooth(0.38, 1.0, t)
+        cx.player.pos = core.v3(m.from.x + (m.to.x - m.from.x) * fw, m.from.y + (m.to.y - m.from.y) * up, m.from.z + (m.to.z - m.from.z) * fw)
+        cx.player.mantle = t
+        cx.player.grounded = false
+        cx.player.sprinting = false
+        cx.player.moving = 0.4
+        if t >= 1.0 {
+            b.mantle = .None
+            cx.player.mantle = 0.0
+            cx.player.grounded = true
+            b.vy = 0.0
+            let p = cx.player.pos
+            if cx.phys.ground_height(p.x, p.z, p.y + 0.4) is .Some(g) {
+                if (g - p.y).abs() < 0.4 { cx.player.pos.y = g }
+            }
+            cx.player.vel = core.v3(fx * my * 2.6 + rx * mx * 2.6, 0.0, fz * my * 2.6 + rz * mx * 2.6)
+            cx.push(core.Event.Step { pos: cx.player.pos, surface: surface_here(cx), sprint: false, foot: b.foot })
+        }
+        b.finish_eye(mut cx, dt)
+        return
+    }
+    // stance
+    if alive && i.crouch { cx.player.crouching = true } else {
+        if cx.player.crouching && cx.phys.headroom(cx.player.pos, RADIUS, CROUCH_H * 0.8) > STAND { cx.player.crouching = false }
+    }
+    let crouching = cx.player.crouching
+    cx.player.sprinting = alive && i.sprint && my > 0.3 && !crouching && cx.player.ads < 0.4 && !i.fire
+    let sprinting = cx.player.sprinting
+    let sp: f32 = if crouching { CROUCH } else { if sprinting { SPRINT } else { WALK * (1.0 - (1.0 - ADS_SPEED) * cx.player.ads) } }
+    let surf = surface_here(cx)
+    if surf == core.Surface.Water { sp = sp * WATER }
+    let ml = core.hypot2(mx, my)
+    let wx: f32 = 0.0
+    let wz: f32 = 0.0
+    if ml > 0.01 {
+        let a = mx * STRAFE
+        let c = my * (if my > 0.0 { 1.0 } else { BACK })
+        wx = (fx * c + rx * a) * sp
+        wz = (fz * c + rz * a) * sp
+    }
+    let rate: f32 = if cx.player.grounded { if ml > 0.01 { ACCEL } else { DECEL } } else { AIR }
+    let k = 1.0 - (0.0 - rate * dt).exp()
+    cx.player.vel.x = cx.player.vel.x + (wx - cx.player.vel.x) * k
+    cx.player.vel.z = cx.player.vel.z + (wz - cx.player.vel.z) * k
+    // jump, mantle
+    b.jump_buf = if alive && i.jump { 0.13 } else { b.jump_buf - dt }
+    b.coyote = if cx.player.grounded { 0.1 } else { b.coyote - dt }
+    let wl = core.hypot2(wx, wz)
+    let dx = if wl > 0.01 { wx / wl } else { fx }
+    let dz = if wl > 0.01 { wz / wl } else { fz }
+    if b.jump_buf > 0.0 && b.try_mantle(cx, dx, dz) {
+        b.jump_buf = 0.0
+        b.finish_eye(mut cx, dt)
+        return
+    }
+    if b.jump_buf > 0.0 && b.coyote > 0.0 {
+        b.vy = JUMP
+        cx.player.grounded = false
+        b.jump_buf = 0.0
+        b.coyote = 0.0
+        cx.push(core.Event.Step { pos: cx.player.pos, surface: surf, sprint: true, foot: b.foot })
+    }
+    b.vy = core.maxf(-14.0, b.vy - GRAVITY * dt)
+    let was_ground = cx.player.grounded
+    let o = cx.player.pos
+    let r = cx.phys.move_capsule(o, RADIUS, if crouching { CROUCH_H } else { STAND }, core.v3(cx.player.vel.x * dt, b.vy * dt, cx.player.vel.z * dt), STEP)
+    let p = r.pos
+    cx.player.pos = p
+    if !r.grounded && b.vy > 0.0 && p.y - o.y < b.vy * dt * 0.5 { b.vy = 0.0 }
+    if r.grounded { cx.player.surface = r.surface }
+    let moved = core.hypot2(p.x - o.x, p.z - o.z)
+    if r.hit_wall {
+        cx.player.vel.x = core.damp(cx.player.vel.x, (p.x - o.x) / dt, 30.0, dt)
+        cx.player.vel.z = core.damp(cx.player.vel.z, (p.z - o.z) / dt, 30.0, dt)
+    }
+    if r.hit_wall && alive && wl > 0.5 && moved < wl * dt * 0.75 {
+        b.wall_t = b.wall_t + dt
+        if b.wall_t > 0.07 && b.try_mantle(cx, dx, dz) {
+            b.wall_t = 0.0
+            b.finish_eye(mut cx, dt)
+            return
+        }
+    } else { b.wall_t = 0.0 }
+    if r.grounded {
+        if !was_ground && b.air_t > 0.12 {
+            cx.push(core.Event.Land { speed: 0.0 - b.fall_v, surface: surface_here(cx) })
+            b.step_smooth = b.step_smooth - core.clamp(0.0 - b.fall_v * 0.03, 0.0, 0.2)
+            cx.player.vel.x = cx.player.vel.x * 0.8
+            cx.player.vel.z = cx.player.vel.z * 0.8
+        } else {
+            if was_ground { b.step_smooth = b.step_smooth - core.clamp(p.y - o.y, -0.4, 0.4) }
+        }
+        b.vy = -1.0
+        b.air_t = 0.0
+        if r.ground_normal.y > 0.8 { b.safe = p }
+    } else {
+        b.air_t = b.air_t + dt
+        if was_ground && b.vy < 0.0 && b.vy > -1.6 { b.vy = core.maxf(b.vy, 0.0 - GRAVITY * dt) }
+    }
+    b.fall_v = b.vy
+    cx.player.grounded = r.grounded
+    cx.player.vel.y = if r.grounded { 0.0 } else { b.vy }
+    if p.y < -8.0 {
+        let q = b.safe
+        let yaw = cx.player.yaw
+        let pitch = cx.player.pitch
+        b.teleport(mut cx, q, yaw, pitch)
+    }
+    // footsteps by distance
+    let v = core.hypot2(cx.player.pos.x - o.x, cx.player.pos.z - o.z) / dt
+    cx.player.moving = core.clamp01(v / SPRINT)
+    if r.grounded && v > 0.4 {
+        b.stride = b.stride + v * dt
+        if b.stride > (if crouching { 0.85 } else { if sprinting { 1.72 } else { 1.38 } }) {
+            b.stride = 0.0
+            b.foot = 1 - b.foot
+            cx.push(core.Event.Step { pos: cx.player.pos, surface: surface_here(cx), sprint: sprinting, foot: b.foot })
+        }
+    } else { if v < 0.2 { b.stride = 0.6 } }
+    b.finish_eye(mut cx, dt)
+}
+fn Body.finish_eye(mut b: Body, mut cx: sim.Ctx, dt: f32) {
+    b.step_smooth = core.clamp(core.damp(b.step_smooth, 0.0, 13.0, dt), -0.45, 0.45)
+    if cx.player.alive {
+        b.dead_t = 0.0
+        b.eye_h = core.damp(b.eye_h, if cx.player.crouching { EYE_CROUCH } else { EYE_STAND }, 11.0, dt)
+    } else {
+        b.dead_t = b.dead_t + dt
+        b.eye_h = core.damp(b.eye_h, 0.22, 1.0 + core.clamp01(b.dead_t / 0.75) * 9.0, dt)
+    }
+    let p = cx.player.pos
+    cx.player.eye = core.v3(p.x, p.y + core.maxf(0.16, b.eye_h + b.step_smooth), p.z)
+}

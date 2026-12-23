@@ -1,0 +1,372 @@
+/// Effect recipes: what every burst spawns. Units: metres, seconds, m/s. Emission is scene radiance (fluorescent-lit wall ≈ 1).
+/// The order of random draws is that of src/engine/fx/effects.ts.
+namespace fx
+
+const C_CONCRETE: core.V3 = core.V3 { x: 0.36, y: 0.345, z: 0.32 }
+const C_TILE: core.V3 = core.V3 { x: 0.62, y: 0.60, z: 0.53 }
+const C_DUST: core.V3 = core.V3 { x: 0.50, y: 0.47, z: 0.42 }
+const C_BLOOD: core.V3 = core.V3 { x: 0.032, y: 0.0010, z: 0.0008 }
+const C_MIST: core.V3 = core.V3 { x: 0.034, y: 0.0012, z: 0.0010 }
+const C_SOOT: core.V3 = core.V3 { x: 0.035, y: 0.033, z: 0.032 }
+const C_GUN: core.V3 = core.V3 { x: 0.42, y: 0.42, z: 0.43 }
+const C_WOOD: core.V3 = core.V3 { x: 0.30, y: 0.19, z: 0.10 }
+const C_DIRT: core.V3 = core.V3 { x: 0.16, y: 0.12, z: 0.085 }
+const C_WATER: core.V3 = core.V3 { x: 0.9, y: 0.97, z: 1.0 }
+const C_ARC: core.V3 = core.V3 { x: 0.62, y: 0.76, z: 1.0 }
+const C_ARC_FLARE: core.V3 = core.V3 { x: 0.6, y: 0.75, z: 1.0 }
+const C_GOLD: core.V3 = core.V3 { x: 1.0, y: 0.75, z: 0.3 }
+const C_TILE_DUST: core.V3 = core.V3 { x: 0.52, y: 0.50, z: 0.45 }
+
+/// options with their defaults filled in
+@derive(Copy)
+struct Opts {
+    dir: core.V3
+    normal: core.V3
+    scale: f32 = 1.0
+    color: Option<core.V3> = .None
+    count: Option<f32> = .None
+    end: Option<core.V3> = .None
+    velocity: Option<core.V3> = .None
+}
+
+/// a cloud of soft sprites
+@derive(Copy)
+struct Cloud {
+    s0: f32
+    s1: f32
+    l0: f32
+    l1: f32
+    col: core.V3
+    a: f32
+    drag: f32 = 5.0
+    rise: f32 = 0.12
+    turb: f32 = 0.5
+    grow: f32 = 0.45
+    /// below 0 = s0
+    r: f32 = -1.0
+}
+fn round(x: f32) -> u32 { (x + 0.5).floor().to_u32() }
+fn floor_of(phys: physics.World, p: core.V3) -> f32 { floor_below(phys, core.v3(p.x, p.y + 0.05, p.z), 8.0) }
+fn reflect(d: core.V3, n: core.V3) -> core.V3 { d.mad(n, -2.0 * d.dot(n)) }
+
+fn Sim.puffs(mut s: Sim, kind: u32, n: u32, p: core.V3, d: core.V3, spread: f32, v0: f32, v1: f32, o: Cloud) {
+    for _ in 0..n {
+        let f = s.u(0.7, 1.3)
+        s.p(kind, s.near(p, if o.r < 0.0 { o.s0 } else { o.r }), s.cone(d, spread).mul(s.u(v0, v1)), P { life: s.u(o.l0, o.l1), s0: o.s0 * f, s1: o.s1 * f * s.u(0.8, 1.2), rot: s.u(0.0, core.TAU), spin: s.u(-0.5, 0.5), col: o.col.mul(s.u(0.85, 1.15)), a: o.a * s.u(0.7, 1.1), drag: o.drag, grav: 0.0 - o.rise, turb: o.turb, grow: o.grow })
+    }
+}
+fn Sim.solids(mut s: Sim, kind: u32, n: u32, p: core.V3, d: core.V3, spread: f32, v0: f32, v1: f32, z0: f32, z1: f32, col: core.V3, fl: f32, gloss: f32) {
+    for _ in 0..n {
+        let q = s.r()
+        s.p(kind, s.near(p, 0.02), s.cone(d, spread).mul(s.u(v0, v1) * (1.2 - q * 0.5)), P { life: s.u(1.4, 3.2), s0: z0 + (z1 - z0) * q * q, rot: s.u(0.0, core.TAU), spin: s.u(-26.0, 26.0), col: col.mul(s.u(0.75, 1.15)), a: 1.0, drag: 0.35, grav: 9.8, gain: gloss, floor: fl + z0 })
+    }
+}
+fn Sim.sparks(mut s: Sim, n: u32, p: core.V3, d: core.V3, spread: f32, v0: f32, v1: f32, gain: f32, fl: f32, life: f32, size: f32) {
+    for _ in 0..n {
+        let q = s.r()
+        s.p(SPARK, p, s.cone(d, spread).mul(v0 + (v1 - v0) * q * q), P { life: s.u(0.25, 1.0) * life, s0: size * s.u(0.7, 1.5), s1: size * 0.5, a: 1.0, drag: 1.6, grav: 9.8, turb: 1.0, gain: gain * s.u(0.4, 1.5), floor: fl })
+    }
+}
+fn Sim.blood_drops(mut s: Sim, n: u32, p: core.V3, d: core.V3, spread: f32, v0: f32, v1: f32, size: f32, fl: f32) {
+    for _ in 0..n {
+        let q = s.r()
+        s.p(DROP, s.near(p, 0.03), s.cone(d, spread).mul(v0 + (v1 - v0) * q * q), P { life: s.u(0.7, 1.6), s0: size * (0.35 + 0.9 * (1.0 - q) * s.r()), col: C_BLOOD, a: 1.0, drag: 0.7, grav: 9.8, floor: fl })
+    }
+}
+fn Sim.carriers(mut s: Sim, n: u32, p: core.V3, d: core.V3, spread: f32, v0: f32, v1: f32, size: f32) {
+    for _ in 0..n { s.carrier(p, s.cone(d, spread).mul(s.u(v0, v1)), size * s.u(0.5, 1.35)) }
+}
+fn Sim.flare(mut s: Sim, p: core.V3, o: P) { s.p(FLARE, p, core.ZERO, o) }
+
+fn Sim.start_burst(mut s: Sim, phys: physics.World, kind: core.Fx, pos: core.V3, o: core.FxOpts) {
+    let n: core.V3 = o.normal ?? (if o.dir is .Some(d) { d.neg() } else { core.UP })
+    s.burst(phys, kind, pos, Opts { dir: o.dir ?? n.neg(), normal: n, scale: o.scale, color: o.color, count: o.count, end: o.end, velocity: o.velocity })
+}
+fn Sim.burst(mut s: Sim, phys: physics.World, kind: core.Fx, p: core.V3, o: Opts) {
+    match kind {
+        .Muzzle => s.muzzle(phys, p, o)
+        .MuzzleSmoke => s.muzzle_smoke(p, o)
+        .Tracer => s.tracer(p, o)
+        .ImpactConcrete => s.impact_concrete(phys, p, o)
+        .ImpactTile => s.impact_tile(phys, p, o)
+        .ImpactMetal => s.impact_metal(phys, p, o)
+        .ImpactGlass => s.impact_glass(phys, p, o)
+        .ImpactWood => s.impact_wood(phys, p, o)
+        .ImpactWater => s.splash(p, Opts { scale: o.scale * 0.75, ..o })
+        .ImpactDirt => s.impact_dirt(phys, p, o)
+        .BloodSpray => s.blood_spray(phys, p, o)
+        .BloodMist => s.blood_mist(phys, p, o)
+        .GibBurst => s.gib_burst(phys, p, o)
+        .HeadPop => s.head_pop(phys, p, o)
+        .Explosion => s.explosion(phys, p, o)
+        .SparksBurst => s.sparks_burst(phys, p, o)
+        .DustFall => s.dust_fall(phys, p, o)
+        .Splash => s.splash(p, o)
+        .PowerupBurst => s.powerup_burst(p, o)
+        .ElectricArc => s.electric_arc(phys, p, o)
+    }
+}
+
+// ── shots ──
+
+fn Sim.muzzle(mut s: Sim, phys: physics.World, p: core.V3, o: Opts) {
+    let d = o.dir.norm()
+    let k = o.scale
+    let pow = s.u(0.75, 1.25)
+    let v: core.V3 = o.velocity ?? core.ZERO
+    s.p(MZ_FRONT, p.mad(d, 0.05 * k), v, P { life: s.u(0.014, 0.026), s0: 0.062 * k * pow, s1: 0.085 * k * pow, rot: s.u(0.0, core.TAU), col: core.v3(1.0, 0.92, 0.78), a: 1.0, gain: 90.0, grow: 1.0 })
+    s.p(MZ_FRONT, p.mad(d, 0.17 * k), v, P { life: s.u(0.012, 0.022), s0: 0.034 * k * s.u(0.6, 1.7), rot: s.u(0.0, core.TAU), col: core.v3(1.0, 0.84, 0.62), a: 0.8, gain: 44.0, grow: 1.0 })
+    s.p(MZ_JET, p, d.mul(0.01), P { life: s.u(0.014, 0.026), s0: 0.17 * k * pow, col: core.v3(1.0, 0.88, 0.70), a: 1.0, gain: 60.0, grow: 1.0 })
+    s.p(GLOW, p.mad(d, 0.08), v, P { life: 0.022, s0: 0.15 * k, col: core.v3(1.0, 0.66, 0.38), a: 1.0, gain: 0.5 })
+    if k > 1.1 && s.r() < 0.25 { s.p(FIREBALL, p.mad(d, 0.24 * k), d.mul(2.0), P { life: 0.05, s0: 0.04 * k, s1: 0.08 * k, rot: s.u(0.0, core.TAU), col: core.v3(1.0, 0.8, 0.6), a: 0.8, gain: 9.0 }) }
+    s.sparks(round(s.u(1.0, 7.0)), p, d, 0.35, 6.0, 26.0, 90.0, DEEP, 0.16, 0.0013)
+    if s.time < s.heat_t { s.heat = 0.0 }
+    s.heat = s.heat * ((s.heat_t - s.time) * 1.6).exp() + 1.0
+    s.heat_t = s.time
+    let thin = 1.0 / (1.0 + 0.7 * (s.heat.to_f32() - 1.0))
+    let n: u32 = if s.heat < 1.6 { 3 } else { if s.r() < 0.55 { 1 } else { 0 } }
+    s.puffs(SMOKE, n, p.mad(d, 0.10), d, 0.30, 0.8, 3.4, Cloud { s0: 0.035 * k, s1: 0.38 * k, l0: 0.5, l1: 1.5, col: C_GUN, a: 0.045 * core.maxf(thin, 0.35), drag: 5.5, rise: 0.25, turb: 0.7, r: 0.03 })
+    // never behind the wall the barrel points at
+    let fwd: f32 = if ray(phys, p, d, 0.75) is .Some(w) { core.clamp(w.dist - 0.18, 0.03, 0.55) } else { 0.55 }
+    s.flash(p.mad(d, fwd), core.v3(1.0, 0.69, 0.40), 46.0 * k * pow, 15.0, 90.0, 0.012, 0.08, 0.25, true)
+    s.puff(p.mad(d, 0.9), 0.9, 0.05 * k * thin, 0.35, 0.25, 0.12)
+}
+fn Sim.muzzle_smoke(mut s: Sim, p: core.V3, o: Opts) {
+    for i in 0u32..3 {
+        s.p(WISP, s.near(p, 0.006), o.dir.mul(0.08).add(core.v3(s.n() * 0.02, 0.12, s.n() * 0.02)), P { life: s.u(0.8, 1.7), s0: 0.035, s1: 0.13, col: C_GUN, a: 0.30, drag: 1.2, grav: -0.12, turb: 0.25, rot: s.n() * 0.3, delay: i.to_f32() * 0.14, grow: 0.8 })
+    }
+}
+fn Sim.tracer(mut s: Sim, p: core.V3, o: Opts) {
+    let e: core.V3 = o.end ?? p.mad(o.dir, 40.0)
+    let l = core.maxf(p.dist(e), 0.5)
+    let d = e.sub(p).norm()
+    s.p(EMBER, p.mad(d, core.minf(1.2, l * 0.2)), d.mul(190.0), P { life: core.minf(0.35, core.maxf(0.02, (l - 1.0) / 190.0)), s0: 0.004, col: o.color ?? core.v3(1.0, 0.86, 0.62), a: 1.0, gain: 9.0 })
+}
+
+// ── impacts ──
+
+fn Sim.impact_concrete(mut s: Sim, phys: physics.World, p: core.V3, o: Opts) {
+    let n = o.normal
+    let k = o.scale
+    let out = n.mad(reflect(o.dir, n), 0.35).norm()
+    let fl = floor_of(phys, p.mad(n, 0.1))
+    let q = p.mad(n, 0.02)
+    s.puffs(DUST, 4, q, out, 0.5, 1.5, 6.0, Cloud { s0: 0.02 * k, s1: 0.25 * k, l0: 0.4, l1: 1.0, col: C_DUST, a: 0.36, drag: 7.0 })
+    s.puffs(SMOKE2, 4, q, out, 0.4, 1.0, 5.0, Cloud { s0: 0.025 * k, s1: 0.34 * k, l0: 0.5, l1: 1.4, col: C_DUST, a: 0.32, drag: 6.5 })
+    s.puffs(SMOKE2, 2, q, n, 0.8, 0.4, 1.6, Cloud { s0: 0.06 * k, s1: 0.55 * k, l0: 1.0, l1: 2.3, col: C_DUST, a: 0.15, drag: 3.5 })
+    s.solids(CHIP, 14, q, out, 0.75, 1.5, 7.5, 0.002, 0.014 * k, C_CONCRETE, fl, 0.3)
+    s.solids(CHIP, 22, q, out, 0.5, 3.0, 12.0, 0.0008, 0.0032, C_CONCRETE, fl, 0.3)
+    if s.r() < 0.4 { s.sparks(5, q, out, 0.6, 4.0, 13.0, 60.0, fl, 0.22, 0.0015) }
+}
+fn Sim.impact_tile(mut s: Sim, phys: physics.World, p: core.V3, o: Opts) {
+    let n = o.normal
+    let k = o.scale
+    let out = n.mad(reflect(o.dir, n), 0.3).norm()
+    let fl = floor_of(phys, p.mad(n, 0.1))
+    let q = p.mad(n, 0.025)
+    s.puffs(DUST, 5, q, out, 0.5, 1.5, 7.0, Cloud { s0: 0.02 * k, s1: 0.26 * k, l0: 0.35, l1: 0.9, col: C_TILE_DUST, a: 0.34, drag: 7.5 })
+    s.puffs(SMOKE2, 4, q, out, 0.4, 1.0, 5.5, Cloud { s0: 0.025 * k, s1: 0.34 * k, l0: 0.5, l1: 1.3, col: C_TILE_DUST, a: 0.30, drag: 7.0 })
+    s.puffs(SMOKE2, 2, q, n, 0.8, 0.4, 1.4, Cloud { s0: 0.06, s1: 0.6 * k, l0: 0.9, l1: 2.2, col: C_TILE, a: 0.13, drag: 3.5 })
+    s.solids(TILE, 16, q, out, 0.85, 1.0, 5.5, 0.009, 0.044 * k, C_TILE, fl, 1.8)
+    s.solids(TILE, 34, q, out, 0.6, 2.0, 10.0, 0.002, 0.010, C_TILE, fl, 1.2)
+    s.solids(CHIP, 12, q, out, 0.6, 1.0, 6.0, 0.001, 0.008, C_CONCRETE, fl, 0.3)
+    if s.r() < 0.25 { s.sparks(4, q, out, 0.6, 4.0, 11.0, 50.0, fl, 0.2, 0.0015) }
+}
+fn Sim.impact_metal(mut s: Sim, phys: physics.World, p: core.V3, o: Opts) {
+    let n = o.normal
+    let out = n.mad(reflect(o.dir, n), 0.8).norm()
+    let fl = floor_of(phys, p.mad(n, 0.1))
+    let q = p.mad(n, 0.015)
+    let k = o.scale
+    s.sparks(round(s.u(22.0, 44.0) * k), q, out, 0.62, 2.0, 19.0, 240.0, fl, 0.6, 0.0022)
+    s.sparks(12, q, n, 1.0, 0.5, 5.0, 140.0, fl, 0.3, 0.0016)
+    s.flare(q, P { life: 0.05, s0: 0.11 * k, s1: 0.04, col: core.v3(1.0, 0.74, 0.42), a: 1.0, gain: 22.0 })
+    s.puffs(SMOKE, 2, q, n, 0.5, 0.3, 1.6, Cloud { s0: 0.02, s1: 0.2 * k, l0: 0.5, l1: 1.1, col: C_GUN, a: 0.2, drag: 5.0 })
+    s.light(p.mad(n, 0.12), core.v3(1.0, 0.66, 0.33), 5.0 * k, 4.0, 22.0, 0.02, 0.2)
+}
+fn Sim.impact_glass(mut s: Sim, phys: physics.World, p: core.V3, o: Opts) {
+    let n = o.normal
+    let fl = floor_of(phys, p.mad(n, 0.1))
+    let q = p.mad(n, 0.01)
+    s.solids(GLASS, 26, q, o.dir.mad(n, 0.2).norm(), 0.9, 0.6, 5.0, 0.003, 0.035 * o.scale, core.ONE, fl, 0.3)
+    s.solids(GLASS, 18, q, n, 0.9, 0.8, 4.5, 0.002, 0.014, core.ONE, fl, 0.3)
+    s.puffs(DUST, 2, q, n, 0.6, 0.5, 2.0, Cloud { s0: 0.02, s1: 0.18, l0: 0.3, l1: 0.7, col: core.v3(0.8, 0.85, 0.85), a: 0.3, drag: 6.0 })
+}
+fn Sim.impact_wood(mut s: Sim, phys: physics.World, p: core.V3, o: Opts) {
+    let n = o.normal
+    let out = n.mad(reflect(o.dir, n), 0.3).norm()
+    let fl = floor_of(phys, p.mad(n, 0.1))
+    let q = p.mad(n, 0.02)
+    s.solids(SPLINTER, 16, q, out, 0.7, 1.2, 7.0, 0.006, 0.034 * o.scale, C_WOOD, fl, 0.3)
+    s.solids(CHIP, 12, q, out, 0.7, 1.0, 6.0, 0.001, 0.005, C_WOOD, fl, 0.3)
+    s.puffs(DUST, 4, q, out, 0.5, 0.8, 3.6, Cloud { s0: 0.02, s1: 0.24, l0: 0.4, l1: 1.0, col: core.v3(0.42, 0.32, 0.22), a: 0.5, drag: 6.0 })
+}
+fn Sim.impact_dirt(mut s: Sim, phys: physics.World, p: core.V3, o: Opts) {
+    let n = o.normal
+    let fl = floor_of(phys, p.mad(n, 0.1))
+    let q = p.mad(n, 0.02)
+    s.solids(CHIP, 26, q, n, 0.6, 1.5, 6.5, 0.002, 0.014 * o.scale, C_DIRT, fl, 0.05)
+    s.puffs(DUST, 6, q, n, 0.45, 1.0, 4.6, Cloud { s0: 0.03, s1: 0.34, l0: 0.5, l1: 1.2, col: core.v3(0.30, 0.24, 0.18), a: 0.75, drag: 5.5 })
+    s.puffs(SMOKE2, 2, q, n, 0.8, 0.3, 1.0, Cloud { s0: 0.08, s1: 0.6, l0: 1.2, l1: 2.2, col: core.v3(0.34, 0.28, 0.22), a: 0.22, drag: 3.0 })
+}
+
+// ── blood ──
+
+fn Sim.blood_spray(mut s: Sim, phys: physics.World, p: core.V3, o: Opts) {
+    let d = o.dir.norm()
+    let k = o.scale
+    let back = o.normal.mad(d, -0.4).norm()
+    let fl = floor_of(phys, p)
+    for _ in 0u32..3 {
+        s.p(SHEET, s.near(p, 0.03), s.cone(d, 0.32).mul(s.u(1.8, 5.2)), P { life: s.u(0.22, 0.42), s0: 0.05 * k, s1: s.u(0.17, 0.33) * k, col: C_BLOOD, a: 1.0, drag: 3.2, grav: 7.0, grow: 0.55 })
+    }
+    s.p(SHEET, p, s.cone(back, 0.4).mul(s.u(1.0, 2.6)), P { life: s.u(0.18, 0.32), s0: 0.035 * k, s1: 0.15 * k, col: C_BLOOD, a: 1.0, drag: 4.0, grav: 6.0, grow: 0.55 })
+    s.p(DROPS, p, d.mul(1.6), P { life: 0.34, s0: 0.05 * k, s1: 0.30 * k, rot: s.u(0.0, core.TAU), col: C_BLOOD, a: 1.0, drag: 4.0, grav: 5.0, grow: 0.5 })
+    s.blood_drops(round(26.0 * k), p, d, 0.42, 1.5, 9.0, 0.0062, fl)
+    s.blood_drops(round(14.0 * k), p, back, 0.6, 0.6, 4.5, 0.005, fl)
+    s.puffs(SMOKE, 3, p, d, 0.4, 0.8, 3.6, Cloud { s0: 0.035 * k, s1: 0.30 * k, l0: 0.28, l1: 0.62, col: C_MIST, a: 0.36, drag: 5.5, rise: -0.3, turb: 0.9 })
+    s.carriers(round(5.0 * k), p, d, 0.38, 2.5, 8.5, 0.16 * k)
+    s.carriers(2, p, back, 0.8, 0.8, 3.0, 0.09 * k)
+}
+fn Sim.blood_mist(mut s: Sim, phys: physics.World, p: core.V3, o: Opts) {
+    let d = o.dir.norm()
+    let k = o.scale
+    s.puffs(SMOKE, 4, p, d, 0.6, 0.4, 2.6, Cloud { s0: 0.05 * k, s1: 0.42 * k, l0: 0.45, l1: 1.0, col: C_MIST, a: 0.36, drag: 4.5, rise: -0.35, turb: 0.8 })
+    s.blood_drops(12, p, d, 0.8, 0.5, 3.5, 0.003, floor_of(phys, p))
+}
+fn Sim.head_pop(mut s: Sim, phys: physics.World, p: core.V3, o: Opts) {
+    let d = o.dir.mul(0.8).add(core.v3(0.0, 0.75, 0.0)).norm()
+    let k = o.scale
+    let fl = floor_of(phys, p)
+    for _ in 0u32..7 {
+        s.p(SHEET, s.near(p, 0.06), s.cone(d, 0.75).mul(s.u(1.5, 5.6)), P { life: s.u(0.26, 0.55), s0: 0.07 * k, s1: s.u(0.22, 0.46) * k, col: C_BLOOD, a: 1.0, drag: 2.8, grav: 8.0, grow: 0.55 })
+    }
+    for _ in 0u32..10 {
+        s.p(GLOB, s.near(p, 0.07), s.cone(d, 0.8).mul(s.u(1.5, 6.0)), P { life: s.u(0.8, 1.4), s0: s.u(0.012, 0.042) * k, col: C_BLOOD.mul(s.u(0.7, 1.2)), a: 1.0, drag: 0.8, grav: 9.8, floor: fl })
+    }
+    s.p(DROPS, p, d.mul(1.4), P { life: 0.5, s0: 0.10 * k, s1: 0.62 * k, rot: s.u(0.0, core.TAU), col: C_BLOOD, a: 1.0, drag: 3.0, grav: 6.0, grow: 0.5 })
+    s.p(DROPS, p, d.mul(2.6), P { life: 0.42, s0: 0.06 * k, s1: 0.42 * k, rot: s.u(0.0, core.TAU), col: C_BLOOD, a: 1.0, drag: 3.0, grav: 6.0, grow: 0.5 })
+    s.blood_drops(round(90.0 * k), p, d, 0.85, 1.0, 9.5, 0.0078, fl)
+    s.solids(CHIP, 12, p, d, 0.8, 1.5, 6.0, 0.003, 0.013, core.v3(0.42, 0.32, 0.27), fl, 0.9)
+    s.puffs(SMOKE, 6, p, d, 0.7, 0.5, 3.6, Cloud { s0: 0.07 * k, s1: 0.52 * k, l0: 0.35, l1: 0.95, col: C_MIST, a: 0.5, drag: 5.0, rise: -0.25, turb: 1.0 })
+    s.carriers(12, p, d, 0.8, 2.0, 7.5, 0.20 * k)
+    s.puff(p, 0.5, 0.06, 1.6, 0.4, 0.12)
+}
+fn Sim.gib_burst(mut s: Sim, phys: physics.World, p: core.V3, o: Opts) {
+    let k = o.scale
+    let fl = floor_of(phys, p)
+    let up = o.dir.mul(0.6).add(core.UP).norm()
+    for _ in 0u32..12 {
+        s.p(SHEET, s.near(p, 0.2 * k), s.cone(up, 1.0).mul(s.u(2.0, 7.5)), P { life: s.u(0.3, 0.65), s0: 0.09 * k, s1: s.u(0.3, 0.62) * k, col: C_BLOOD, a: 1.0, drag: 2.6, grav: 8.5, grow: 0.55 })
+    }
+    for _ in 0u32..26 {
+        s.p(GLOB, s.near(p, 0.22 * k), s.cone(up, 1.0).mul(s.u(2.0, 8.5)), P { life: s.u(1.0, 1.8), s0: s.u(0.014, 0.06) * k, col: C_BLOOD.mul(s.u(0.6, 1.2)), a: 1.0, drag: 0.6, grav: 9.8, floor: fl })
+    }
+    for _ in 0u32..4 {
+        s.p(DROPS, s.near(p, 0.2), s.cone(up, 0.8).mul(2.4), P { life: 0.55, s0: 0.14 * k, s1: 0.8 * k, rot: s.u(0.0, core.TAU), col: C_BLOOD, a: 1.0, drag: 3.0, grav: 6.0, grow: 0.5 })
+    }
+    s.blood_drops(round(170.0 * k), p, up, 1.0, 1.5, 11.0, 0.0095, fl)
+    s.puffs(SMOKE, 9, p, up, 1.0, 0.6, 4.0, Cloud { s0: 0.12 * k, s1: 0.85 * k, l0: 0.5, l1: 1.3, col: C_MIST, a: 0.5, drag: 4.5, rise: -0.2, turb: 1.0 })
+    s.carriers(18, p, up, 1.0, 2.5, 9.0, 0.26 * k)
+    s.puff(p, 0.8, 0.08, 1.4, 0.4, 0.12)
+}
+
+// ── big things and small things ──
+
+fn Sim.explosion(mut s: Sim, phys: physics.World, p: core.V3, o: Opts) {
+    let k = o.scale
+    let g = floor_of(phys, p.add(core.v3(0.0, 0.3, 0.0)))
+    let fl: f32 = if g < -100.0 { p.y - 0.2 } else { g }
+    let c = core.v3(p.x, core.maxf(p.y, fl + 0.25), p.z)
+    let n = core.UP
+    s.p(GLOW, c, core.ZERO, P { life: 0.09, s0: 3.4 * k, s1: 4.2 * k, col: core.v3(1.0, 0.66, 0.36), a: 1.0, gain: 4.0 })
+    s.p(MZ_FRONT, c, core.ZERO, P { life: 0.05, s0: 1.1 * k, s1: 1.7 * k, rot: s.u(0.0, core.TAU), col: core.v3(1.0, 0.85, 0.66), a: 1.0, gain: 90.0, grow: 1.0 })
+    for i in 0u32..2 {
+        let b = i == 1
+        s.p(if b { BLAST_B } else { BLAST }, c.add(core.v3(s.n() * 0.2 * k, (0.45 + 0.2 * i.to_f32()) * k, s.n() * 0.2 * k)), core.v3(s.n() * 0.5, 1.6, s.n() * 0.5), P { life: s.u(1.3, 1.6), s0: 0.75 * k, s1: (if b { 2.0 } else { 2.6 }) * k, rot: s.n() * 0.3, spin: s.n() * 0.1, col: core.v3(0.13, 0.12, 0.115), a: 1.0, drag: 1.4, gain: if b { 5.0 } else { 4.0 }, grow: 0.38 })
+    }
+    for _ in 0u32..9 {
+        s.p(FIREBALL, s.near(c.add(core.v3(0.0, 0.3 * k, 0.0)), 0.4 * k), s.sph().add(core.v3(0.0, 0.5, 0.0)).norm().mul(s.u(3.0, 9.0) * k), P { life: s.u(0.35, 0.85), s0: 0.25 * k, s1: s.u(0.7, 1.3) * k, rot: s.u(0.0, core.TAU), spin: s.n(), col: core.v3(1.0, 0.85, 0.7), a: 1.0, drag: 5.5, gain: 26.0, grow: 0.5 })
+    }
+    s.puffs(SMOKE, 12, c.add(core.v3(0.0, 0.5 * k, 0.0)), n, 1.0, 1.5, 6.5, Cloud { s0: 0.4 * k, s1: 2.3 * k, l0: 3.8, l1: 7.5, col: core.v3(0.055, 0.052, 0.05), a: 0.85, drag: 3.2, rise: 0.4, turb: 0.9, r: 0.5 * k })
+    for i in 0u32..18 {
+        let a = (i.to_f32() + s.r()) / 18.0 * core.TAU
+        let d = core.v3(a.cos(), 0.06, a.sin())
+        s.p(SMOKE2, core.v3(c.x + d.x * 0.4, fl + 0.2, c.z + d.z * 0.4), d.mul(s.u(6.0, 12.0) * k), P { life: s.u(1.4, 3.2), s0: 0.25 * k, s1: s.u(1.1, 1.9) * k, rot: s.u(0.0, core.TAU), spin: s.n() * 0.4, col: C_DUST, a: 0.5, drag: 4.2, grav: -0.1, turb: 0.6, grow: 0.45 })
+    }
+    s.sparks(110, c, n, 1.1, 4.0, 30.0, 320.0, fl, 1.1, 0.0034)
+    s.solids(CHIP, 60, c, n, 1.0, 4.0, 17.0, 0.004, 0.038 * k, C_CONCRETE, fl, 0.3)
+    s.solids(SPLINTER, 14, c, n, 1.0, 4.0, 14.0, 0.01, 0.05, C_WOOD, fl, 0.3)
+    for _ in 0u32..36 {
+        s.p(EMBER, s.near(c, 0.5 * k), s.cone(n, 1.0).mul(s.u(1.0, 6.0)), P { life: s.u(1.5, 4.0), s0: s.u(0.002, 0.005), col: core.v3(1.0, 0.8, 0.6), a: 1.0, drag: 2.2, grav: 0.15, turb: 4.0, gain: 16.0 })
+    }
+    s.p(HEAT, c.add(core.v3(0.0, 0.6, 0.0)), core.v3(0.0, 0.8, 0.0), P { life: 1.6, s0: 1.4 * k, s1: 2.2 * k, a: 1.0 })
+    s.light(c.add(core.v3(0.0, 0.5, 0.0)), core.v3(1.0, 0.62, 0.30), 650.0 * k, 32.0, 9.0, 0.05, 0.5)
+    s.light(c.add(core.v3(0.0, 0.9, 0.0)), core.v3(1.0, 0.40, 0.12), 160.0 * k, 16.0, 2.6, 0.12, 0.5)
+    s.puff(c.add(core.v3(0.0, 0.8, 0.0)), 2.6 * k, 0.55, 0.22, 0.5, 0.12)
+    s.dust_fall(phys, c.add(core.v3(0.0, 4.2, 0.0)), Opts { scale: 2.2, ..o })
+}
+fn Sim.sparks_burst(mut s: Sim, phys: physics.World, p: core.V3, o: Opts) {
+    let fl = floor_of(phys, p)
+    let k = o.scale
+    s.sparks(round((o.count ?? 38.0) * k), p, o.dir, 0.85, 1.0, 8.5, 220.0, fl, 1.0, 0.0023)
+    s.flare(p, P { life: 0.07, s0: 0.16 * k, col: core.v3(0.80, 0.88, 1.0), a: 1.0, gain: 34.0 })
+    s.puffs(SMOKE, 2, p, core.UP, 0.5, 0.2, 0.8, Cloud { s0: 0.04, s1: 0.3, l0: 0.8, l1: 1.6, col: C_GUN, a: 0.25, drag: 3.0 })
+    s.light(p, core.v3(1.0, 0.72, 0.42), 14.0 * k, 7.0, 14.0, 0.03, 0.3)
+}
+fn Sim.dust_fall(mut s: Sim, phys: physics.World, p: core.V3, o: Opts) {
+    let k = o.scale
+    let fl = floor_of(phys, p)
+    for _ in 0..(6.0 * k).ceil().to_u32() {
+        s.p(SMOKE2, p.add(core.v3(s.n() * 0.5 * k, 0.0 - s.r() * 0.3, s.n() * 0.5 * k)), core.v3(s.n() * 0.1, 0.0 - s.u(0.3, 1.4), s.n() * 0.1), P { life: s.u(1.6, 3.4), s0: 0.07, s1: s.u(0.4, 0.85), rot: s.u(0.0, core.TAU), spin: s.n() * 0.3, col: C_DUST, a: 0.24, drag: 1.0, grav: 0.5, turb: 0.4, delay: s.r() * 0.5 })
+    }
+    for _ in 0..(40.0 * k).ceil().to_u32() {
+        s.p(CHIP, p.add(core.v3(s.n() * 0.45 * k, 0.0, s.n() * 0.45 * k)), core.v3(s.n() * 0.2, 0.0 - s.r() * 0.6, s.n() * 0.2), P { life: s.u(1.2, 2.4), s0: 0.0012 + 0.009 * pow4(s.r()), rot: s.u(0.0, core.TAU), spin: s.u(-9.0, 9.0), col: C_CONCRETE, a: 1.0, drag: 0.25, grav: 9.8, delay: s.r() * 0.7, floor: fl })
+    }
+}
+@inline fn pow4(x: f32) -> f32 { x * x * x * x }
+fn Sim.splash(mut s: Sim, p: core.V3, o: Opts) {
+    let k = o.scale
+    let y = p.y
+    for i in 0u32..2 {
+        s.p(CROWN, p.add(core.v3(s.n() * 0.03, 0.0, s.n() * 0.03)), core.ZERO, P { life: s.u(0.35, 0.5) * k.sqrt(), s0: 0.13 * k, s1: 0.22 * k, rot: s.n() * 0.2, col: C_WATER, a: 0.9, delay: i.to_f32() * 0.03 })
+    }
+    for _ in 0..(26.0 * k).ceil().to_u32() {
+        s.p(WATER, s.near(p, 0.03), s.cone(core.UP, 0.55).mul(s.u(1.0, 4.6) * k.sqrt()), P { life: s.u(0.4, 0.95), s0: s.u(0.0012, 0.0045), col: C_WATER, a: 1.0, drag: 0.5, grav: 9.8, floor: y })
+    }
+    for i in 0u32..2 {
+        s.p(RIPPLE, core.v3(p.x, y + 0.006, p.z), core.ZERO, P { life: 0.9 + i.to_f32() * 0.3, s0: 0.06 * k, s1: 0.75 * k, rot: s.u(0.0, core.TAU), col: C_WATER, a: 0.16, delay: i.to_f32() * 0.16, grow: 0.8 })
+    }
+    s.puffs(SMOKE, 1, p, core.UP, 0.4, 0.5, 1.2, Cloud { s0: 0.05, s1: 0.3 * k, l0: 0.3, l1: 0.5, col: core.v3(0.6, 0.65, 0.68), a: 0.18, drag: 4.0 })
+}
+fn Sim.powerup_burst(mut s: Sim, p: core.V3, o: Opts) {
+    let c: core.V3 = o.color ?? C_GOLD
+    for _ in 0u32..46 {
+        s.p(EMBER, s.near(p, 0.1), s.sph().mul(s.u(1.0, 5.0)), P { life: s.u(0.5, 1.3), s0: 0.003, col: c, a: 1.0, drag: 3.2, grav: -0.6, turb: 5.0, gain: 30.0 })
+    }
+    s.flare(p, P { life: 0.22, s0: 0.5, s1: 0.9, col: c, a: 1.0, gain: 4.0 })
+    s.light(p, c, 12.0, 7.0, 5.0, 0.05, 0.4)
+}
+/// one straight piece of a spark's path
+fn Sim.arc_piece(mut s: Sim, a: core.V3, b: core.V3, w: f32, g: f32) {
+    let d = b.sub(a)
+    let l = d.length()
+    s.p(ARC, a.mad(d, 0.5), d.mul(0.001 / core.maxf(l, 0.0001)), P { life: 0.05, s0: l * 0.55, s1: l * 0.55, col: C_ARC, a: w, gain: g })
+}
+fn Sim.electric_arc(mut s: Sim, phys: physics.World, p: core.V3, o: Opts) {
+    let e: core.V3 = if o.end is .Some(x) { x } else { p.mad(s.cone(o.dir, 0.7), s.u(0.2, 0.5) * o.scale) }
+    let l = p.dist(e)
+    let a = p
+    let n = (l / 0.05).ceil().to_u32()
+    if n < 4 { n = 4 }
+    for i in 1..=n {
+        let b: core.V3 = if i == n { e } else { p.lerp(e, i.to_f32() / n.to_f32()).add(s.sph().mul(l * 0.09)) }
+        s.arc_piece(a, b, 1.0, 60.0)
+        if s.r() < 0.22 { s.arc_piece(b, b.add(s.sph().mul(l * 0.22)), 0.6, 30.0) }
+        a = b
+    }
+    s.flare(p, P { life: 0.06, s0: 0.09, col: C_ARC_FLARE, a: 1.0, gain: 40.0 })
+    s.flare(e, P { life: 0.06, s0: 0.07, col: C_ARC_FLARE, a: 1.0, gain: 40.0 })
+    s.sparks(6, e, o.normal, 1.0, 0.6, 4.0, 160.0, floor_of(phys, e), 0.6, 0.0018)
+    s.light(p.lerp(e, 0.5), C_ARC, 22.0, 8.0, 40.0, 0.02, 0.5)
+}

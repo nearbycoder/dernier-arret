@@ -1,0 +1,289 @@
+/// Materials and mesh buffers of loaded models, their LODs. Port of the upload half of src/engine/scene.ts.
+namespace engine
+
+@derive(Copy)
+struct Mat { bg: u32, kind: u32, mask: bool, two_sided: bool, blend: bool, id: u32 }
+/// a material waiting for its textures; NO_TEX = use the default
+struct MatJob { mat: u32, buf: u32, tex: [u32; 5] }
+const NO_TEX: u32 = 0xffffffff
+/// emissive material that follows a lamp or a light map group
+struct Glow { buf: u32, base: core.V3, light: str, lamp: i32, group: u64, last: f32 }
+
+struct Mats {
+    list: Vec<Mat> = []
+    keys: Vec<str> = []
+    by_key: Map<str, u64> = Map.new()
+    waiting: Vec<MatJob> = []
+    glows: Vec<Glow> = []
+    bgl: u32 = 0
+    aniso: u32 = 0
+    /// largest normal map edge; roughness and AO maps get half of it
+    normal_max: u32 = 0x3fffffff
+}
+fn Scene.mats_look(s: Scene, m: u32) -> Mat { s.mats.list[m.to_u64()] }
+
+fn kind_of(name: str, glows: bool) -> u32 {
+    let names: [str; 8] = ["default", "skin", "cloth", "hair", "emissive", "arch", "glass", "water"]
+    for i in 0u64..8 {
+        if names[i] == name { return i.to_u32() }
+    }
+    if glows { K_EMISSIVE } else { 0 }
+}
+/// what JavaScript calls true
+fn truthy(v: std.json.Value, key: str) -> bool {
+    let .Some(x) = v.get_view(key) else { return false }
+    if x.as_bool() is .Some(b) { return b }
+    if x.as_f64() is .Some(n) { return n != 0.0 }
+    if x.as_str() is .Some(t) { return !t.is_empty() }
+    !x.is_null()
+}
+fn minu(a: u32, b: u32) -> u32 { if a < b { a } else { b } }
+fn maxu(a: u32, b: u32) -> u32 { if a > b { a } else { b } }
+
+/// GPU materials of a model; equal ones (same maps, factors and extras) are shared between models
+fn Scene.materials(mut s: Scene, mut g: gfx.Gpu, mut tc: gfx.TextureCache, m: model.Model) -> Vec<u32> needs { host.Js } {
+    let prop = m.url.contains("/props/")
+    let e = m.max.sub(m.min)
+    let size = core.maxf(core.maxf(e.x, core.maxf(e.y, e.z)), 0.01)
+    // a prop shows about size × 1400 texels from 0.7 m away: a can needs 256, a chair 1024. Zombies and trains: full colour, half-size detail maps
+    let cap = tc.max_size
+    if prop {
+        let want = 2.0f32.pow(((size * 1400.0).log2() - 0.25).ceil())
+        cap = minu(tc.max_size >> 1, maxu(256, if want > 65536.0 { 65536 } else { want.to_u32() }))
+    }
+    let half: u32 = if prop || m.url.contains("/zombies/") || m.url.contains("/train/") { 1 } else { 0 }
+    let out: Vec<u32> = []
+    for x in m.materials { out.push(s.material(mut g, mut tc, x, cap, half)) }
+    out
+}
+fn Scene.material(mut s: Scene, mut g: gfx.Gpu, mut tc: gfx.TextureCache, x: model.Material, cap: u32, half: u32) -> u32 needs { host.Js } {
+    let key = "$cap/$half/${x.base_color[0]}/${x.base_color[1]}/${x.base_color[2]}/${x.base_color[3]}/${x.metallic}/${x.roughness}/${x.emissive.x}/${x.emissive.y}/${x.emissive.z}/${x.normal_scale}/${x.occlusion_strength}/${x.uv_scale[0]}/${x.uv_scale[1]}/${x.alpha_cutoff}/${x.double_sided}/${x.alpha == model.Alpha.Mask}/${x.alpha == model.Alpha.Blend}|${x.base_color_tex}|${x.mr_tex}|${x.normal_tex}|${x.occlusion_tex}|${x.emissive_tex}|${x.extras.encode()}"
+    if s.mats.by_key.lookup_str(key) is .Some(k) { return k.to_u32() }
+    let glows = x.emissive.x > 0.0 || x.emissive.y > 0.0 || x.emissive.z > 0.0
+    let nm = s.mats.normal_max
+    let detail_cap = maxu(256, minu(cap >> (1 + half), nm >> 1))
+    let t: [u32; 5] = [NO_TEX; 5]
+    if !x.base_color_tex.is_empty() { t[0] = tc.load(x.base_color_tex, cap, gfx.NO_CAP) }
+    if !x.normal_tex.is_empty() { t[1] = tc.load(x.normal_tex, maxu(256, minu(cap >> half, nm)), gfx.NO_CAP) }
+    if !x.mr_tex.is_empty() { t[2] = tc.load(x.mr_tex, detail_cap, gfx.NO_CAP) }
+    if !x.occlusion_tex.is_empty() && x.occlusion_tex != x.mr_tex { t[3] = tc.load(x.occlusion_tex, detail_cap, gfx.NO_CAP) }
+    if !x.emissive_tex.is_empty() { t[4] = tc.load(x.emissive_tex, cap, gfx.NO_CAP) }
+    let kind = kind_of(core.jstr(x.extras, "kind", ""), glows)
+    let mask = x.alpha == model.Alpha.Mask
+    let packed_ao = !x.occlusion_tex.is_empty() && x.occlusion_tex == x.mr_tex
+    let flags = (if truthy(x.extras, "detail") { 1u32 } else { 0u32 }) | (if x.normal_tex.is_empty() { 0u32 } else { 2u32 }) | (if packed_ao { 4u32 } else { 0u32 }) | (if glows { 8u32 } else { 0u32 })
+    let ds = core.jnum(x.extras, "detailScale", 0.0)
+    let tl = core.jnum(x.extras, "translucency", 0.0)
+    let u: [f32; 20] = [
+        x.base_color[0], x.base_color[1], x.base_color[2], x.base_color[3], x.emissive.x, x.emissive.y, x.emissive.z, x.normal_scale,
+        x.metallic, x.roughness, if x.occlusion_tex.is_empty() { 0.0 } else { x.occlusion_strength }, if mask { x.alpha_cutoff } else { 0.5 }, x.uv_scale[0], x.uv_scale[1], std.f32.from_bits(kind), std.f32.from_bits(flags),
+        core.jnum(x.extras, "wetness", 0.0), core.jnum(x.extras, "grime", 0.0), if ds != 0.0 { ds } else { 14.0 }, if tl != 0.0 { tl } else { if kind == K_SKIN { 0.5 } else { 0.0 } }
+    ]
+    let buf = g.buffer_f32("material", u, host.B_UNIFORM)
+    let light = core.jstr(x.extras, "light", "")
+    if glows && (!light.is_empty() || x.extras.get_view("group").is_some()) {
+        s.mats.glows.push(Glow { buf, base: x.emissive, light, lamp: -1, group: core.jint(x.extras, "group", 0).to_u64(), last: 1.0 })
+    }
+    let id = s.mats.list.len()
+    s.mats.list.push(Mat { bg: 0, kind, mask: mask || kind == K_HAIR, blend: (x.alpha == model.Alpha.Blend && kind != K_HAIR) || kind == K_GLASS, two_sided: x.double_sided, id: s.next_id })
+    s.next_id += 1
+    s.mats.by_key.insert(key, id)
+    s.mats.waiting.push(MatJob { mat: id.to_u32(), buf, tex: t })
+    id.to_u32()
+}
+/// makes the bind groups of materials whose textures have arrived
+fn Scene.poll_materials(mut s: Scene, tc: gfx.TextureCache) needs { host.Js } {
+    let i: u64 = 0
+    while i < s.mats.waiting.len() {
+        let all = true
+        for q in 0u64..5 {
+            let t = s.mats.waiting[i].tex[q]
+            if t != NO_TEX && tc.state(t) == host.PENDING { all = false }
+        }
+        if !all {
+            i += 1
+            continue
+        }
+        let e = gfx.Group {}
+        e.buf(0, s.mats.waiting[i].buf)
+        for q in 0u64..5 {
+            let t = s.mats.waiting[i].tex[q]
+            let v = if t != NO_TEX { tc.tex(t).view } else { if q == 1 { tc.flat.view } else { tc.white.view } }
+            e.res(q.to_u32() + 1, v)
+        }
+        e.res(6, s.mats.aniso)
+        let bg = e.make("material", s.mat_bgl)
+        let k = s.mats.waiting[i].mat.to_u64()
+        s.mats.list[k].bg = bg
+        let last = s.mats.waiting.len() - 1
+        s.mats.waiting.swap(i, last)
+        let _ = s.mats.waiting.try_pop()
+    }
+}
+fn Scene.mats_ready(s: Scene, ids: Vec<u32>) -> bool {
+    for i in ids {
+        if s.mats.list[i.to_u64()].bg == 0 { return false }
+    }
+    true
+}
+
+/// LODs of one model on their way
+struct LodWait { model: u32, ticket: u32, skinned: bool, idx: Vec<u32> }
+
+/// Buffers of a parsed model. The model is drawable once its materials are there (`gm[m].ready`); it is drawn at full detail until its LODs arrive.
+fn Scene.upload(mut s: Scene, mut g: gfx.Gpu, mut pool: gfx.LodPool, m: u64, mut d: model.Model, mats: Vec<u32>, listed: bool) needs { host.Js } {
+    let nv: u64 = 0
+    let ni: u64 = 0
+    let has_skin = false
+    for me in d.meshes {
+        for p in me.primitives {
+            nv += p.verts()
+            ni += p.indices.len()
+            if p.joints.len() > 0 { has_skin = true }
+        }
+    }
+    let pos: Vec<f32> = Vec.filled(nv * 3, 0.0)
+    let attr: Vec<u32> = Vec.filled(nv * AW, 0)
+    let idx: Vec<u32> = Vec.with_capacity(ni)
+    let sk: Vec<u16> = Vec.filled(if has_skin { nv * 8 } else { 0 }, 0)
+    let prims: Vec<Prim> = []
+    let mesh_at: Vec<u32> = []
+    let job = gfx.LodJob.new()
+    let v: u64 = 0
+    for me in d.meshes {
+        mesh_at.push(prims.len().to_u32())
+        for p in me.primitives {
+            let n = p.verts()
+            let first = idx.len()
+            pack_vertices(p, mut pos, mut attr, v, false, core.m4_ident())
+            if has_skin && p.joints.len() > 0 && p.weights.len() > 0 {
+                for i in 0..n {
+                    let o = (v + i) * 8
+                    let sum = p.weights[i * 4] + p.weights[i * 4 + 1] + p.weights[i * 4 + 2] + p.weights[i * 4 + 3]
+                    let k: f32 = 65535.0 / (if sum > 0.0 { sum } else { 1.0 })
+                    for c in 0u64..4 {
+                        sk[o + c] = p.joints[i * 4 + c]
+                        sk[o + 4 + c] = core.clamp(p.weights[i * 4 + c] * k, 0.0, 65535.0).to_u16()
+                    }
+                }
+            }
+            let mat = if p.material.to_u64() < mats.len() { mats[p.material.to_u64()] } else { mats[0] }
+            let prune: u32 = if s.mats_look(mat).mask { 0 } else { gfx.LOD_PRUNE }
+            let cut: Vec<Piece> = if has_skin { [] } else { chunks(p.position, p.indices, p.min, p.max) }
+            if cut.is_empty() {
+                idx.append_copy(p.indices)
+                let l0: [Lod; 6] = [Lod { first: first.to_u32(), count: p.indices.len().to_u32() }; 6]
+                prims.push(Prim { base: v.to_u32(), nv: n.to_u32(), mat, min: p.min, max: p.max, n_lod: 1, lods: l0 })
+                job.add(p.position, p.uv0, 1, p.indices, prune)
+            } else {
+                for c in cut {
+                    let l0: [Lod; 6] = [Lod { first: idx.len().to_u32(), count: c.idx.len().to_u32() }; 6]
+                    idx.append_copy(c.idx)
+                    prims.push(Prim { base: v.to_u32(), nv: n.to_u32(), mat, min: c.min, max: c.max, n_lod: 1, lods: l0 })
+                    job.add(p.position, p.uv0, 1, c.idx, prune | gfx.LOD_LOCK)
+                }
+            }
+            v += n
+        }
+    }
+    mesh_at.push(prims.len().to_u32())
+    // uploaded: only positions, indices and skin weights stay on the CPU (hit volumes read them)
+    for me in mut d.meshes {
+        for p in mut me.primitives {
+            p.normal = []
+            p.tangent = []
+            p.uv0 = []
+            p.uv1 = []
+            p.color = []
+        }
+    }
+    let usage = host.B_VERTEX | (if has_skin { host.B_STORAGE } else { 0 })
+    let pal_n: u64 = 0
+    for k in d.skins { pal_n += k.joints.len() }
+    let np = prims.len()
+    while s.gm.len() <= m { s.gm.push(ModelGpu {}) }
+    s.gm[m] = ModelGpu {
+        listed
+        id: s.next_id
+        pos: g.buffer_f32("model.pos", pos, usage)
+        attr: g.buffer_u32("model.attr", attr, usage)
+        idx: g.buffer_u32("model.index", idx, host.B_INDEX)
+        idx_bytes: idx.len().to_u32() * 4
+        skin: if has_skin { g.buffer_u16("model.skin", sk, host.B_STORAGE) } else { 0 }
+        nv: nv.to_u32()
+        has_skin
+        pal_n: pal_n.to_u32()
+        prims
+        mesh_at
+    }
+    s.next_id += 1
+    if ni > 1500 || (has_skin && np > 1) { s.lod_waits.push(LodWait { model: m.to_u32(), ticket: pool.run(job), skinned: has_skin, idx }) }
+}
+
+/// Takes in finished LODs of models: a longer index buffer, and for skinned models ranges merged for shadow maps.
+fn Scene.poll_lods(mut s: Scene, mut g: gfx.Gpu, mut pool: gfx.LodPool) needs { host.Js } {
+    let i: u64 = 0
+    while i < s.lod_waits.len() {
+        let .Some(r) = pool.take(s.lod_waits[i].ticket) else {
+            i += 1
+            continue
+        }
+        let last = s.lod_waits.len() - 1
+        s.lod_waits.swap(i, last)
+        let .Some(w) = s.lod_waits.try_pop() else { return }
+        s.put_lods(mut g, w, r)
+    }
+}
+/// level `l` of part `i`: the coarsest one with step < l; index list as a range of `r.words`, n = 0 and err 0 for the full mesh
+fn level_of(r: gfx.LodResult, i: u64, l: u64) -> Option<gfx.LodLevel> {
+    let best: Option<gfx.LodLevel> = .None
+    for x in r.parts[i] {
+        if x.step.to_u64() < l { best = .Some(x) }
+    }
+    best
+}
+fn Scene.put_lods(mut s: Scene, mut g: gfx.Gpu, w: LodWait, r: gfx.LodResult) needs { host.Js } {
+    let m = w.model.to_u64()
+    let all = w.idx.clone()
+    let np = s.gm[m].prims.len()
+    if r.parts.len() < np { return }
+    for i in 0..np {
+        for l in r.parts[i] {
+            let k = s.gm[m].prims[i].n_lod
+            if k >= LV { break }
+            s.gm[m].prims[i].lods[k] = Lod { first: all.len().to_u32(), count: l.n.to_u32(), err: l.err }
+            s.gm[m].prims[i].n_lod = k + 1
+            for q in l.at..l.at + l.n { all.push(r.words[q]) }
+        }
+    }
+    if w.skinned {
+        // shadow maps need no materials: the parts are merged per level, hair last
+        for l in 0..LV {
+            let d = Depth { first: all.len().to_u32() }
+            for hair in 0u32..2 {
+                for i in 0..np {
+                    let is_hair = s.mats_look(s.gm[m].prims[i].mat).kind == K_HAIR
+                    if is_hair != (hair == 1) { continue }
+                    let base = s.gm[m].prims[i].base
+                    let n: u32 = 0
+                    if level_of(r, i, l) is .Some(x) {
+                        for q in x.at..x.at + x.n { all.push(r.words[q] + base) }
+                        n = x.n.to_u32()
+                        d.err = core.maxf(d.err, x.err)
+                    } else {
+                        let f = s.gm[m].prims[i].lods[0]
+                        for q in f.first..f.first + f.count { all.push(w.idx[q.to_u64()] + base) }
+                        n = f.count
+                    }
+                    if !is_hair { d.body += n }
+                    d.all += n
+                }
+            }
+            s.gm[m].depth.push(d)
+        }
+    }
+    if all.len() == w.idx.len() { return }
+    g.drop_buffer(mut s.gm[m].idx, s.gm[m].idx_bytes)
+    s.gm[m].idx = g.buffer_u32("model.index", all, host.B_INDEX)
+    s.gm[m].idx_bytes = all.len().to_u32() * 4
+}

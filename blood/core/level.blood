@@ -1,0 +1,204 @@
+/// public/assets/level/level.json, plus the names of effects, emitters and lights the whole game shares.
+namespace core
+
+@derive(Copy, Eq, Show)
+pub enum LightType { Point, Spot, Rect }
+@derive(Copy, Eq, Show)
+pub enum Flicker { Steady, Fluoro, Broken, Fire, Pulse }
+@derive(Copy, Eq, Show)
+pub enum Shadow { NoShadow, Static, Dynamic }
+
+@derive(Copy)
+pub struct Light {
+    pub kind: LightType = LightType.Point
+    pub pos: V3 = V3 {}
+    /// direction the light travels
+    pub dir: V3 = V3 { x: 0.0, y: -1.0, z: 0.0 }
+    pub color: V3 = V3 { x: 1.0, y: 1.0, z: 1.0 }
+    /// candela (point, spot); about nits (rect)
+    pub intensity: f32 = 0.0
+    pub range: f32 = 1.0
+    /// cone half-angles
+    pub inner: f32 = 0.0
+    pub outer: f32 = 0.0
+    pub size_x: f32 = 0.0
+    pub size_y: f32 = 0.0
+    pub right: V3 = V3 { x: 1.0, y: 0.0, z: 0.0 }
+    pub shadow: Shadow = Shadow.NoShadow
+    /// 0..1 contribution to the fog
+    pub volumetric: f32 = 0.0
+    pub flicker: Flicker = Flicker.Steady
+    pub flicker_seed: f32 = 0.0
+    /// 0 stable, 1 flicker, 2 emergency red, 3 fire
+    pub group: u32 = 0
+}
+
+@derive(Copy, Eq, Show)
+pub enum Fx {
+    Muzzle, MuzzleSmoke, Tracer, ImpactConcrete, ImpactTile, ImpactMetal, ImpactGlass, ImpactWood, ImpactWater, ImpactDirt
+    BloodSpray, BloodMist, GibBurst, HeadPop, Explosion, SparksBurst, DustFall, Splash, PowerupBurst, ElectricArc
+}
+@derive(Copy, Eq, Show)
+pub enum EmitterKind { Fire, FireSmall, FireOil, Embers, SmokeColumn, Steam, Drip, RainShaft, DustMotes, SparksBroken, BloodJet, PaperDrift, Flies, PowerupGlow }
+priv const EMITTER_NAMES: [str; 14] = ["fire", "fire_small", "fire_oil", "embers", "smoke_column", "steam", "drip", "rain_shaft", "dust_motes", "sparks_broken", "blood_jet", "paper_drift", "flies", "powerup_glow"]
+priv const EMITTER_KINDS: [EmitterKind; 14] = [EmitterKind.Fire, EmitterKind.FireSmall, EmitterKind.FireOil, EmitterKind.Embers, EmitterKind.SmokeColumn, EmitterKind.Steam, EmitterKind.Drip, EmitterKind.RainShaft, EmitterKind.DustMotes, EmitterKind.SparksBroken, EmitterKind.BloodJet, EmitterKind.PaperDrift, EmitterKind.Flies, EmitterKind.PowerupGlow]
+pub fn EmitterKind.parse(s: str) -> Option<EmitterKind> {
+    for i in 0u64..14 {
+        if EMITTER_NAMES[i] == s { return .Some(EMITTER_KINDS[i]) }
+    }
+    .None
+}
+/// an absent option in the TypeScript game is `.None` here
+@derive(Copy)
+pub struct FxOpts {
+    pub dir: Option<V3> = .None
+    pub normal: Option<V3> = .None
+    pub scale: f32 = 1.0
+    pub color: Option<V3> = .None
+    pub count: Option<f32> = .None
+    pub end: Option<V3> = .None
+    pub velocity: Option<V3> = .None
+}
+
+pub struct Decal {
+    /// a name of decals/atlas.json, or a family such as "bullet_tile", "blood_splat"
+    pub kind: str
+    pub pos: V3
+    pub normal: V3
+    /// width, height, depth
+    pub size: V3
+    pub rot: Option<f32> = .None
+    /// seconds, 0 = stays
+    pub life: f32 = 0.0
+    pub color: Option<V3> = .None
+    pub opacity: f32 = 1.0
+    pub grow_time: f32 = 0.0
+}
+
+pub struct StaticMesh { pub glb: str, pub page: i32 }
+pub struct Lightmap { pub page: i32, pub group: u32, pub url: str, pub scale: f32 }
+pub struct LevelInstance { pub glb: str, pub pos: V3, pub rot: Quat, pub scale: V3, pub cast_shadow: bool, pub surface: str, pub name: str }
+pub struct LevelLight { pub name: str, pub light: Light, pub realtime: bool }
+pub struct LevelEmitter { pub kind: EmitterKind, pub pos: V3, pub dir: Option<V3>, pub scale: f32 }
+pub struct Probes { pub url: str = "", pub origin: V3 = V3 {}, pub spacing: V3 = V3 {}, pub dims: [u32; 3] = [0, 0, 0], pub groups: u32 = 0 }
+pub struct Reflection { pub url: str, pub pos: V3, pub box_min: V3, pub box_max: V3 }
+@derive(Copy)
+pub struct Water { pub y: f32, pub min_x: f32, pub min_z: f32, pub max_x: f32, pub max_z: f32 }
+@derive(Copy)
+pub struct Fog { pub density: f32 = 0.0, pub color: V3 = V3 {}, pub height_falloff: f32 = 0.0, pub base_y: f32 = 0.0 }
+@derive(Copy, Eq, Show)
+pub enum SpawnKind { Tunnel, Corridor, Climb, Window, Floor, Train }
+pub struct Spawn { pub id: str, pub pos: V3, pub yaw: f32, pub kind: SpawnKind, pub zone: str }
+pub struct Pickup { pub pos: V3, pub yaw: f32, pub kind: str }
+/// a beauty camera: menu background and picture tests. `fov` as written in the file (degrees or radians, 0 = default)
+pub struct Shot { pub name: str, pub pos: V3, pub yaw: f32, pub pitch: f32, pub fov: f32 }
+
+pub struct Level {
+    pub name: str = ""
+    pub sky: [f32; 3] = [0.0, 0.0, 0.0]
+    pub statics: Vec<StaticMesh> = []
+    pub lightmaps: Vec<Lightmap> = []
+    pub instances: Vec<LevelInstance> = []
+    pub lights: Vec<LevelLight> = []
+    pub decals: Vec<Decal> = []
+    pub emitters: Vec<LevelEmitter> = []
+    pub probes: Probes = Probes {}
+    pub reflections: Vec<Reflection> = []
+    pub water: Vec<Water> = []
+    pub fog: Fog = Fog {}
+    pub collision: str = ""
+    pub nav: str = ""
+    pub spawns: Vec<Spawn> = []
+    pub player_pos: V3 = V3 { x: -5.4, y: 0.0, z: 6.0 }
+    pub player_yaw: f32 = -0.6
+    pub pickups: Vec<Pickup> = []
+    pub shots: Vec<Shot> = []
+}
+
+fn opt_v3(v: std.json.Value, key: str) -> Option<V3> { if v.get_view(key) is .Some(_) { .Some(jv3(v, key, ZERO)) } else { .None } }
+/// a number or [x, y, z]
+fn scale_of(v: std.json.Value, key: str) -> V3 {
+    if v.get_view(key) is .Some(x) {
+        if x.is_array() { return jv3_of(x, ONE) }
+        let k = (x.as_f64() ?? 1.0).to_f32()
+        return v3(k, k, k)
+    }
+    ONE
+}
+
+pub fn parse_light(v: std.json.Value) -> Light {
+    let kind = jstr(v, "type", "point")
+    let fl = jstr(v, "flicker", "none")
+    let sh = jstr(v, "shadow", "none")
+    let sz = jnums(v, "size")
+    Light {
+        kind: if kind == "spot" { LightType.Spot } else { if kind == "rect" { LightType.Rect } else { LightType.Point } }
+        pos: jv3(v, "pos", ZERO)
+        dir: jv3(v, "dir", v3(0.0, -1.0, 0.0))
+        color: jv3(v, "color", ONE)
+        intensity: jnum(v, "intensity", 0.0)
+        range: jnum(v, "range", 1.0)
+        inner: jnum(v, "inner", 0.0)
+        outer: jnum(v, "outer", 0.0)
+        size_x: if sz.len() == 2 { sz[0] } else { 0.0 }
+        size_y: if sz.len() == 2 { sz[1] } else { 0.0 }
+        right: jv3(v, "right", v3(1.0, 0.0, 0.0))
+        shadow: if sh == "static" { Shadow.Static } else { if sh == "dynamic" { Shadow.Dynamic } else { Shadow.NoShadow } }
+        volumetric: jnum(v, "volumetric", if kind == "rect" { 0.6 } else { 1.0 })
+        flicker: if fl == "fluoro" { Flicker.Fluoro } else { if fl == "broken" { Flicker.Broken } else { if fl == "fire" { Flicker.Fire } else { if fl == "pulse" { Flicker.Pulse } else { Flicker.Steady } } } }
+        flicker_seed: jnum(v, "flickerSeed", 0.0)
+        group: jint(v, "group", 0).to_u32()
+    }
+}
+fn spawn_kind(s: str) -> SpawnKind {
+    if s == "corridor" { return SpawnKind.Corridor }
+    if s == "climb" { return SpawnKind.Climb }
+    if s == "window" { return SpawnKind.Window }
+    if s == "floor" { return SpawnKind.Floor }
+    if s == "train" { return SpawnKind.Train }
+    SpawnKind.Tunnel
+}
+fn each(j: std.json.Value, key: str, f: std.json.Value -> ()) {
+    if j.get_view(key) is .Some(list) {
+        for i in 0..list.len() {
+            if list.at_view(i) is .Some(x) { f(x) }
+        }
+    }
+}
+
+pub fn parse_level(bytes: [u8]) -> Level {
+    let j = json_parse(bytes)
+    let l = Level { name: jstr(j, "name", ""), collision: jstr(j, "collision", ""), nav: jstr(j, "nav", "") }
+    let sky = jv3(j, "sky", ZERO)
+    l.sky = [sky.x, sky.y, sky.z]
+    each(j, "statics") { x => l.statics.push(StaticMesh { glb: jstr(x, "glb", ""), page: jint(x, "page", -1).to_i32() }) }
+    each(j, "lightmaps") { x => l.lightmaps.push(Lightmap { page: jint(x, "page", 0).to_i32(), group: jint(x, "group", 0).to_u32(), url: jstr(x, "url", ""), scale: jnum(x, "scale", 1.0) }) }
+    each(j, "instances") { x =>
+        let r = jnums(x, "rot")
+        l.instances.push(LevelInstance { glb: jstr(x, "glb", ""), pos: jv3(x, "pos", ZERO), rot: if r.len() == 4 { q_from(r, 0) } else { Q_IDENT }, scale: scale_of(x, "scale"), cast_shadow: jbool(x, "castShadow", true), surface: jstr(x, "surface", ""), name: jstr(x, "name", "") })
+    }
+    each(j, "lights") { x => l.lights.push(LevelLight { name: jstr(x, "name", ""), light: parse_light(x), realtime: jbool(x, "realtime", false) }) }
+    each(j, "decals") { x => l.decals.push(Decal { kind: jstr(x, "kind", ""), pos: jv3(x, "pos", ZERO), normal: jv3(x, "normal", UP), size: scale_of(x, "size"), rot: .Some(jnum(x, "rot", 0.0)), opacity: jnum(x, "opacity", 1.0), color: opt_v3(x, "color") }) }
+    each(j, "emitters") { x =>
+        if EmitterKind.parse(jstr(x, "name", "")) is .Some(k) { l.emitters.push(LevelEmitter { kind: k, pos: jv3(x, "pos", ZERO), dir: opt_v3(x, "dir"), scale: jnum(x, "scale", 1.0) }) }
+    }
+    if j.get_view("probes") is .Some(p) {
+        let d = jnums(p, "dims")
+        l.probes = Probes { url: jstr(p, "url", ""), origin: jv3(p, "origin", ZERO), spacing: jv3(p, "spacing", ONE), dims: if d.len() == 3 { [d[0].to_u32(), d[1].to_u32(), d[2].to_u32()] } else { [0, 0, 0] }, groups: jint(p, "groups", 0).to_u32() }
+    }
+    each(j, "reflections") { x => l.reflections.push(Reflection { url: jstr(x, "url", ""), pos: jv3(x, "pos", ZERO), box_min: jv3(x, "boxMin", ZERO), box_max: jv3(x, "boxMax", ZERO) }) }
+    each(j, "water") { x =>
+        let a = jnums(x, "min")
+        let b = jnums(x, "max")
+        if a.len() == 2 && b.len() == 2 { l.water.push(Water { y: jnum(x, "y", 0.0), min_x: a[0], min_z: a[1], max_x: b[0], max_z: b[1] }) }
+    }
+    if j.get_view("fog") is .Some(f) { l.fog = Fog { density: jnum(f, "density", 0.0), color: jv3(f, "color", ZERO), height_falloff: jnum(f, "heightFalloff", 0.0), base_y: jnum(f, "baseY", 0.0) } }
+    each(j, "spawns") { x => l.spawns.push(Spawn { id: jstr(x, "id", ""), pos: jv3(x, "pos", ZERO), yaw: jnum(x, "yaw", 0.0), kind: spawn_kind(jstr(x, "kind", "")), zone: jstr(x, "zone", "") }) }
+    if j.get_view("playerSpawn") is .Some(p) {
+        l.player_pos = jv3(p, "pos", l.player_pos)
+        l.player_yaw = jnum(p, "yaw", l.player_yaw)
+    }
+    each(j, "pickups") { x => l.pickups.push(Pickup { pos: jv3(x, "pos", ZERO), yaw: jnum(x, "yaw", 0.0), kind: jstr(x, "kind", "") }) }
+    each(j, "shots") { x => l.shots.push(Shot { name: jstr(x, "name", ""), pos: jv3(x, "pos", ZERO), yaw: jnum(x, "yaw", 0.0), pitch: jnum(x, "pitch", 0.0), fov: jnum(x, "fov", 0.0) }) }
+    l
+}

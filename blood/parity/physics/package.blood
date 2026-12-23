@@ -1,0 +1,6 @@
+Package {
+    name: "parity_physics"
+    src: "."
+    deps: [Dep { name: "core" }, Dep { name: "model" }, Dep { name: "physics" }]
+    ffi: Ffi { symbols: ["pp_*"] }
+}

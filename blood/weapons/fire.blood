@@ -1,0 +1,205 @@
+/// Bullets: spread, penetration, impacts, casings; melee; grenades going off.
+namespace weapons
+
+const GOLDEN: f32 = 2.39996
+const FWD: core.V3 = core.V3 { x: 0.0, y: 0.0, z: -1.0 }
+
+/// Side of the whole decal image in metres; the crater itself fills about a third of it (docs/DECALS.md). 0 = leaves no mark.
+fn hole(s: core.Surface) -> (str, f32) {
+    match s {
+        .Concrete | .Dirt => ("bullet_concrete", 0.2)
+        .Tile => ("bullet_tile", 0.28)
+        .Metal | .Plastic => ("bullet_metal", 0.12)
+        .Glass => ("bullet_glass", 0.42)
+        .Wood | .Cloth => ("bullet_wood", 0.16)
+        .Water | .Flesh => ("", 0.0)
+    }
+}
+fn impact_fx(s: core.Surface) -> core.Fx {
+    match s {
+        .Concrete | .Plastic => core.Fx.ImpactConcrete, .Tile => core.Fx.ImpactTile, .Metal => core.Fx.ImpactMetal, .Glass => core.Fx.ImpactGlass
+        .Wood | .Cloth => core.Fx.ImpactWood, .Water => core.Fx.ImpactWater, .Dirt => core.Fx.ImpactDirt, .Flesh => core.Fx.BloodSpray
+    }
+}
+/// what the TypeScript renderer makes of a decal given one number; every mark used here is square in the atlas
+fn square(s: f32) -> core.V3 { core.v3(s, s, core.maxf(0.12, s * 0.5)) }
+
+fn Weapons.shoot(mut w: Weapons, mut cx: sim.Ctx, mut z: zombies.Zombies) {
+    let i = w.current.index()
+    let d = DEFS[i]
+    let a = cx.player.ads
+    w.slots[i].mag = w.slots[i].mag - 1
+    w.cool = 60.0 / (d.rpm.to_f64() * or1(w.mods.fire_rate))
+    w.last_shot = 0.0
+    w.shots_in_row += 1
+    let air: f32 = if cx.player.grounded { 0.0 } else { 1.2 }
+    let cone = (core.lerp(d.spread_hip, d.spread_ads, a) + (d.spread_move * cx.player.moving + air) * (1.0 - a * 0.7) + w.bloom * (1.0 - a * 0.55)) * core.DEG
+    w.bloom = core.minf(d.bloom_max, w.bloom + d.bloom)
+    let fwd = w.fire_q.rot(FWD)
+    for k in 0..d.pellets {
+        let r: f32 = 0.0
+        let turn: f32 = 0.0
+        if d.pellets > 1 {
+            r = ((k.to_f32() + cx.rng.next()) / d.pellets.to_f32()).sqrt() * cone
+            turn = k.to_f32() * GOLDEN + cx.rng.next() * 0.7
+        } else {
+            let u = cx.rng.next()
+            r = (u * cx.rng.next()).sqrt() * cone
+            turn = cx.rng.next() * core.TAU
+        }
+        let dir = w.fire_q.rot(core.v3(turn.cos() * r.sin(), turn.sin() * r.sin(), 0.0 - r.cos())).norm()
+        w.trace(mut cx, mut z, w.origin, dir, i, k)
+    }
+    cx.push(core.Event.Shot { weapon: w.current, pos: w.muzzle, dir: fwd, mag: at_least0(w.slots[i].mag), reserve: at_least0(w.slots[i].reserve), ads: a > 0.5 })
+    // follow-up shots in a burst: less flash, less stacked smoke
+    let burst: f32 = if w.shots_in_row > 1 && d.auto { 0.72 } else { 1.0 }
+    cx.engine.emit(core.Fx.Muzzle, w.muzzle, core.FxOpts { dir: .Some(fwd), scale: d.flash * burst, velocity: .Some(cx.player.vel) })
+    w.flash_t = 0.0
+    w.slots[i].heat = core.minf(1.0, w.slots[i].heat + d.smoke)
+    // recoil: gun rotates about the wrists, slides back into the web of the hand; aim climbs along a learnable pattern
+    let pat = d.pattern[(w.shots_in_row - 1) % d.pattern_n]
+    let br = core.lerp(1.0, 0.72, a) * (if cx.player.crouching { 0.85f32 } else { 1.0f32 })
+    let first: f32 = if w.shots_in_row == 1 { 1.12 } else { 1.0 }
+    let kp = d.kick.pitch * first * (1.0 + (cx.rng.next() - 0.5) * 0.16)
+    let ky = d.kick.yaw * (pat[0] * 1.3 + (cx.rng.next() - 0.5) * 1.1)
+    let kr = d.kick.roll * ((cx.rng.next() - 0.5) * 1.4 + 0.35)
+    w.r_p.hit_as(kp * br, d.sp_up, d.sp_z)
+    w.r_y.hit_as(ky * br, d.sp_up, d.sp_z)
+    w.r_r.hit_as(kr * br, d.sp_up, d.sp_z)
+    w.r_u.hit_as(d.kick.up * br, d.sp_up, d.sp_z)
+    w.r_b.hit_as(d.kick.back * (1.0 + (cx.rng.next() - 0.5) * 0.15) * br, d.sp_push, 0.7)
+    w.recoil_want[1] = w.recoil_want[1] + d.climb * pat[1] * br
+    w.recoil_want[0] = w.recoil_want[0] - d.climb * pat[0] * 1.2 * br
+    w.body.recoil(d, core.lerp(1.1, 0.8, a))
+    w.cyc_t = 0.0
+    let c = w.cool * 0.85
+    w.cyc_dur = if w.current == core.Weapon.Pistol { 0.085 } else { if c < 0.045 { 0.045 } else { if c > 0.085 { 0.085 } else { c } } }
+    if w.current == core.Weapon.Shotgun { w.need_pump = true } else { w.eject(mut cx) }
+}
+fn Weapons.eject(mut w: Weapons, mut cx: sim.Ctx) {
+    let i = w.current.index()
+    let p = w.world(i, w.vms[i].eject)
+    let r = core.m4_quat(w.root, 0)
+    let e = DEFS[i].eject
+    let ex = e.x * (0.85 + cx.rng.next() * 0.35)
+    let ey = e.y * (0.8 + cx.rng.next() * 0.5)
+    let ez = e.z * (0.6 + cx.rng.next() * 0.8)
+    let q = r.mul(core.q_axis(core.v3(1.0, 0.0, 0.0), (cx.rng.next() - 0.5) * 0.5))
+    w.casings.eject(mut cx, DEFS[i].casing, w.current, p, q, r.rot(core.v3(ex, ey, ez)).add(cx.player.vel))
+}
+fn Weapons.trace(mut w: Weapons, mut cx: sim.Ctx, mut z: zombies.Zombies, o: core.V3, dir: core.V3, i: u64, pellet: u32) {
+    let d = DEFS[i]
+    let hit = cx.phys.raycast(o, dir, 140.0)
+    let zs = z.raycast_all(o, dir, if hit is .Some(h) { h.dist } else { 140.0 })
+    let mul: f32 = 1.0
+    let stopped = false
+    let dist: f32 = if hit is .Some(h) { h.dist } else { 90.0 }
+    w.met.clear()
+    for h in zs {
+        if w.met.contains(h.zombie) { continue }
+        w.met.push(h.zombie)
+        let far = core.lerp(1.0, d.falloff_min, core.smooth(d.falloff_near, d.falloff_far, h.dist))
+        let _ = z.damage(mut cx, core.Damage { hit: h, damage: d.damage * far * mul * or1(w.mods.damage).to_f32(), dir, impulse: d.impulse * mul / d.pellets.to_f32().sqrt(), weapon: core.Source.Gun(core.WEAPONS[i]), distance: h.dist })
+        mul = mul * d.pen_mul
+        if w.met.len() > d.penetration {
+            stopped = true
+            dist = h.dist
+            break
+        }
+    }
+    let seen: bool = if d.pellets == 1 { cx.rng.next() < 0.22 } else { pellet % 4 == 0 }
+    if seen { cx.engine.emit(core.Fx.Tracer, w.muzzle.mad(dir, 0.4), core.FxOpts { dir: .Some(dir), end: .Some(o.mad(dir, dist)) }) }
+    if stopped { return }
+    for k in 0u32..2 {
+        let .Some(h) = hit else { return }
+        w.impact(mut cx, h, dir, i, pellet)
+        if h.surface != core.Surface.Glass { return }
+        hit = cx.phys.raycast(h.pos.mad(dir, 0.06), dir, 60.0)
+    }
+}
+fn Weapons.impact(w: Weapons, mut cx: sim.Ctx, h: core.RayHit, dir: core.V3, i: u64, pellet: u32) {
+    let k = core.WEAPONS[i]
+    let shot = DEFS[i].pellets > 1
+    let into = dir.dot(h.normal)
+    let refl = dir.mad(h.normal, -2.0 * into).norm()
+    let graze = 1.0 - into.abs()
+    cx.engine.emit(impact_fx(h.surface), h.pos, core.FxOpts { normal: .Some(h.normal), dir: .Some(refl), scale: if shot { 0.62 } else { 1.0 } })
+    let (kind, size) = hole(h.surface)
+    if size > 0.0 {
+        let gun: f32 = match k { .Rifle => 1.15, .Shotgun => 0.7, _ => 0.95 }
+        let s = size * gun * (0.88 + cx.rng.next() * 0.26)
+        let rot = cx.rng.next() * 6.28
+        cx.engine.spawn_decal(core.Decal { kind, pos: h.pos, normal: h.normal, size: square(s), rot: .Some(rot) })
+    }
+    let hard: f32 = match h.surface { .Metal => 0.85, .Tile | .Concrete => 0.22, _ => 0.0 }
+    if cx.rng.next() < hard * (0.35 + graze) * (if shot { 0.5f32 } else { 1.0f32 }) {
+        cx.engine.emit(core.Fx.SparksBurst, h.pos, core.FxOpts { normal: .Some(h.normal), dir: .Some(refl), scale: 0.5 + graze * 0.6, count: .Some(if h.surface == core.Surface.Metal { 14.0 } else { 6.0 }) })
+        if graze > 0.6 && cx.rng.next() < 0.6 {
+            // ricochet
+            let rx = (cx.rng.next() - 0.5) * 0.3
+            let ry = (cx.rng.next() - 0.5) * 0.3
+            let rz = (cx.rng.next() - 0.5) * 0.3
+            let rd = refl.add(core.v3(rx, ry, rz)).norm()
+            let far: f32 = if cx.phys.raycast(h.pos.mad(h.normal, 0.02), rd, 25.0) is .Some(e) { e.dist } else { 25.0 }
+            cx.engine.emit(core.Fx.Tracer, h.pos, core.FxOpts { dir: .Some(rd), end: .Some(h.pos.mad(rd, far)), color: .Some(core.v3(1.0, 0.6, 0.25)) })
+        }
+    }
+    if pellet < 3 { cx.push(core.Event.Impact { pos: h.pos, normal: h.normal, surface: h.surface, weapon: k }) }
+}
+
+/// yaw, pitch of the rays a blow sweeps
+const SWING: [[f32; 2]; 8] = [[0.0, 0.0], [0.22, 0.0], [-0.22, 0.0], [0.0, -0.22], [0.12, 0.15], [-0.12, 0.15], [0.4, -0.05], [-0.4, -0.05]]
+fn Weapons.melee_strike(mut w: Weapons, mut cx: sim.Ctx, mut z: zombies.Zombies) {
+    let f = w.body.cam_q.rot(FWD)
+    let o = cx.player.eye
+    let best: Option<core.ZombieHit> = .None
+    for s in SWING {
+        let dir = w.body.cam_q.rot(core.v3(0.0 - s[0].sin(), s[1].sin(), 0.0 - s[0].cos())).norm()
+        let .Some(h) = z.raycast(o, dir, MELEE_RANGE + 0.35) else { continue }
+        if best is .Some(b) && b.dist <= h.dist { continue }
+        best = .Some(h)
+    }
+    let at = o.add(f)
+    let solid = false
+    if best is .Some(h) {
+        at = h.pos
+        solid = true
+        let _ = z.damage(mut cx, core.Damage { hit: h, damage: MELEE_DAMAGE * or1(w.mods.damage).to_f32(), dir: f, impulse: MELEE_IMPULSE, weapon: core.Source.Melee, distance: h.dist })
+    } else {
+        if cx.phys.raycast(o, f, MELEE_RANGE * 0.75) is .Some(wall) {
+            at = wall.pos
+            solid = true
+        }
+    }
+    if solid {
+        w.body.c_pitch.hit(1.2)
+        w.body.c_yaw.hit(1.8)
+        w.body.vibrate(0.9)
+        w.body.g_z.hit(0.03)
+    }
+    cx.push(core.Event.Melee { pos: at, hit: best.is_some() })
+}
+fn Weapons.update_nades(mut w: Weapons, mut cx: sim.Ctx, mut z: zombies.Zombies, dt: f32) {
+    let i = w.nades.len()
+    while i > 0 {
+        i = i - 1
+        w.nades[i].step(mut cx, dt)
+        w.nades[i].fuse = w.nades[i].fuse - dt.to_f64()
+        if w.nades[i].fuse > 0.0 { continue }
+        let n = w.nades[i]
+        for q in i + 1..w.nades.len() { w.nades[q - 1] = w.nades[q] }
+        w.nades.truncate(w.nades.len() - 1)
+        let p = n.p.add(core.v3(0.0, 0.12, 0.0))
+        cx.engine.remove_instance(n.inst)
+        cx.engine.emit(core.Fx.Explosion, p, core.FxOpts {})
+        if cx.phys.raycast(p, core.v3(0.0, -1.0, 0.0), 1.2) is .Some(g) {
+            let rot = cx.rng.next() * 6.28
+            cx.engine.spawn_decal(core.Decal { kind: "scorch", pos: g.pos, normal: g.normal, size: square(2.6), rot: .Some(rot) })
+        }
+        // the camera feels it now, not when the event comes round
+        w.body.boom(mut cx.rng, p)
+        w.own_booms += 1
+        cx.push(core.Event.Explosion { pos: p, radius: NADE_RADIUS })
+        let _ = z.explode(mut cx, p, NADE_RADIUS, NADE_DAMAGE * or1(w.mods.damage).to_f32())
+    }
+}

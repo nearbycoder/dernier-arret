@@ -1,0 +1,151 @@
+/// Exports for parity/audio/run.mjs, which plays one script to src/audio and to the Blood package and compares every call to the browser.
+namespace parity_audio
+
+struct Stage { cx: sim.Ctx, a: audio.Audio }
+
+@export("pa_new")
+pub fn pa_new(level: [u8], glb: [u8]) -> u64 {
+    let s = Stage { cx: sim.Ctx.new(core.Settings {}, 1), a: audio.Audio.new() }
+    s.cx.level = core.parse_level(level)
+    s.cx.phys = physics.build(physics.soup_from_glb(glb, "/collision.glb"))
+    std.hot.box_new<Stage>(move s)
+}
+/// 0 working, 1 finished, 2 failed
+@export("pa_load")
+pub fn pa_load(h: u64) -> u32 needs { host.Js } {
+    let .Some(s) = std.hot.try_box_take<Stage>(h) else { return 9 }
+    defer { std.hot.box_put<Stage>(h, move s) }
+    match s.a.load(s.cx) { .Working { .. } => 0, .Finished => 1, .Failed => 2 }
+}
+@export("pa_unlock")
+pub fn pa_unlock(h: u64) needs { host.Js } {
+    let .Some(s) = std.hot.try_box_take<Stage>(h) else { return }
+    s.a.unlock()
+    std.hot.box_put<Stage>(h, move s)
+}
+@export("pa_frame")
+pub fn pa_frame(h: u64, dt: f32) needs { host.Js } {
+    let .Some(s) = std.hot.try_box_take<Stage>(h) else { return }
+    s.a.update(mut s.cx, dt)
+    std.hot.box_put<Stage>(h, move s)
+}
+@export("pa_stats")
+pub fn pa_stats(h: u64) -> u32 needs { host.Js } {
+    let .Some(s) = std.hot.try_box_take<Stage>(h) else { return 0 }
+    defer { std.hot.box_put<Stage>(h, move s) }
+    host.Js.blob_new(s.a.stats())
+}
+
+fn phase_of(s: str) -> core.Phase {
+    let all: [core.Phase; 6] = [core.Phase.Boot, core.Phase.Menu, core.Phase.Playing, core.Phase.Paused, core.Phase.Dying, core.Phase.Results]
+    for p in all { if p.name() == s { return p } }
+    core.Phase.Boot
+}
+fn surface_of(s: str) -> core.Surface {
+    for i in 0u64..10 { if core.SURFACE_NAMES[i] == s { return core.Surface.from_index(i) } }
+    core.Surface.Concrete
+}
+fn zone_of(s: str) -> core.HitZone {
+    match s { "head" => core.HitZone.Head, "neck" => core.HitZone.Neck, "gut" => core.HitZone.Gut, "armL" => core.HitZone.ArmL, "legR" => core.HitZone.LegR, _ => core.HitZone.Torso }
+}
+fn source_of(s: str) -> core.Source {
+    if core.Weapon.parse(s) is .Some(w) { return core.Source.Gun(w) }
+    match s { "grenade" => core.Source.Grenade, "fire" => core.Source.Fire, "melee" => core.Source.Melee, _ => core.Source.Env }
+}
+/// whatever members are there replace the state everybody shares
+@export("pa_state")
+pub fn pa_state(h: u64, json: [u8]) {
+    let .Some(s) = std.hot.try_box_take<Stage>(h) else { return }
+    defer { std.hot.box_put<Stage>(h, move s) }
+    let j = core.json_parse(json)
+    s.cx.phase = phase_of(core.jstr(j, "phase", s.cx.phase.name()))
+    s.cx.player.eye = core.jv3(j, "eye", s.cx.player.eye)
+    s.cx.player.yaw = core.jnum(j, "yaw", s.cx.player.yaw)
+    s.cx.player.hp = core.jnum(j, "hp", s.cx.player.hp)
+    s.cx.player.moving = core.jnum(j, "moving", s.cx.player.moving)
+    s.cx.player.alive = core.jbool(j, "alive", s.cx.player.alive)
+    s.cx.player.sprinting = core.jbool(j, "sprinting", s.cx.player.sprinting)
+    s.cx.player.flashlight = core.jbool(j, "flashlight", s.cx.player.flashlight)
+    s.cx.arms.mag_size = core.jint(j, "magSize", s.cx.arms.mag_size.to_i64()).to_u32()
+    s.cx.engine.camera.pos = core.jv3(j, "cam", s.cx.engine.camera.pos)
+    let q = core.jnums(j, "quat")
+    if q.len() == 4 { s.cx.engine.camera.quat = core.q_from(q, 0) }
+    s.cx.settings.master_volume = core.jnum(j, "master", s.cx.settings.master_volume)
+    s.cx.settings.music_volume = core.jnum(j, "music", s.cx.settings.music_volume)
+    s.cx.settings.sfx_volume = core.jnum(j, "sfx", s.cx.settings.sfx_volume)
+    s.cx.settings.bodycam = core.jbool(j, "bodycam", s.cx.settings.bodycam)
+    if j.get_view("horde") is .Some(l) {
+        s.cx.horde.clear()
+        for i in 0..l.len() {
+            if l.at_view(i) is .Some(z) { s.cx.horde.push(sim.Walker { id: core.jint(z, "id", 0).to_u32(), kind: core.ZombieKind.parse(core.jstr(z, "kind", "")) ?? core.ZombieKind.Walker, pos: core.jv3(z, "pos", core.ZERO), hp: 1.0 }) }
+        }
+    }
+}
+@export("pa_event")
+pub fn pa_event(h: u64, json: [u8]) needs { host.Js } {
+    let .Some(s) = std.hot.try_box_take<Stage>(h) else { return }
+    defer { std.hot.box_put<Stage>(h, move s) }
+    let j = core.json_parse(json)
+    if event_of(j) is .Some(e) { s.a.on_event(mut s.cx, e) } else { host.fail_log("unknown event ${core.jstr(j, "ev", "")}") }
+}
+fn event_of(j: std.json.Value) -> Option<core.Event> {
+    let ev = core.jstr(j, "ev", "")
+    let pos = core.jv3(j, "pos", core.ZERO)
+    let dir = core.jv3(j, "dir", core.ZERO)
+    let id = core.jint(j, "id", 0).to_u32()
+    let kind = core.ZombieKind.parse(core.jstr(j, "kind", "")) ?? core.ZombieKind.Walker
+    let wname = core.jstr(j, "weapon", "")
+    let weapon = core.Weapon.parse(wname) ?? core.Weapon.Pistol
+    let surface = surface_of(core.jstr(j, "surface", ""))
+    let zone = zone_of(core.jstr(j, "zone", ""))
+    let mult = core.jnum(j, "mult", 0.0)
+    let chain = core.jint(j, "chain", 0).to_u32()
+    let tier = core.jint(j, "tier", 0).to_u32()
+    let secs = core.jnum(j, "seconds", 0.0)
+    if ev.starts_with("ui:") { return .Some(core.Event.Ui { sound: ev[3..ev.len()].clone(), value: mult }) }
+    let e: core.Event = match ev {
+        "phase" => core.Event.Phase { phase: phase_of(core.jstr(j, "phase", "")), prev: phase_of(core.jstr(j, "prev", "")) }
+        "shot" => core.Event.Shot { weapon, pos, dir, mag: core.jint(j, "mag", 0).to_u32(), reserve: 60, ads: false }
+        "dryfire" => core.Event.Dryfire { weapon }
+        "reload" => core.Event.Reload { weapon, stage: match core.jstr(j, "stage", "") { "start" => core.ReloadStage.Start, "magOut" => core.ReloadStage.MagOut, "magIn" => core.ReloadStage.MagIn, "bolt" => core.ReloadStage.Bolt, "shellIn" => core.ReloadStage.ShellIn, "pump" => core.ReloadStage.Pump, _ => core.ReloadStage.End }, pos }
+        "weaponSwitch" => core.Event.WeaponSwitch { from: .None, to: core.Weapon.parse(core.jstr(j, "to", "")) ?? core.Weapon.Pistol }
+        "weaponGiven" => core.Event.WeaponGiven { weapon }
+        "casing" => core.Event.Casing { pos, surface, weapon }
+        "impact" => core.Event.Impact { pos, normal: core.UP, surface, weapon }
+        "explosion" => core.Event.Explosion { pos, radius: core.jnum(j, "radius", 0.0) }
+        "melee" => core.Event.Melee { pos, hit: core.jbool(j, "hit", false) }
+        "zombieHit" => core.Event.ZombieHit { id, kind, zone, damage: 40.0, pos, dir, weapon: source_of(wname), killed: false }
+        "zombieKill" => {
+            let d = core.jstr(j, "dismember", "")
+            core.Event.ZombieKill { id, kind, zone, pos, weapon: source_of(wname), distance: 8.0, dismember: if d.is_empty() { .None } else { .Some(zone_of(d)) }, airborne: false }
+        }
+        "zombieVoice" => core.Event.ZombieVoice { id, kind, voice: match core.jstr(j, "voice", "") { "idle" => core.Voice.Idle, "aggro" => core.Voice.Aggro, "attack" => core.Voice.Attack, "hurt" => core.Voice.Hurt, "death" => core.Voice.Death, _ => core.Voice.Scream }, pos }
+        "zombieStep" => core.Event.ZombieStep { id, pos, surface, heavy: core.jbool(j, "heavy", false) }
+        "bodyFall" => core.Event.BodyFall { pos, speed: core.jnum(j, "speed", 0.0), surface }
+        "playerHit" => core.Event.PlayerHit { damage: 20.0, hp: 50.0, dir, from: 1 }
+        "playerHeal" => core.Event.PlayerHeal { hp: 100.0 }
+        "playerDeath" => core.Event.PlayerDeath { pos }
+        "step" => core.Event.Step { pos, surface, sprint: core.jbool(j, "sprint", false), foot: core.jint(j, "foot", 0).to_u32() }
+        "land" => core.Event.Land { speed: core.jnum(j, "speed", 0.0), surface }
+        "waveStart" => core.Event.WaveStart { wave: core.jint(j, "wave", 1).to_u32(), count: 10, title: "", special: core.jstr(j, "special", "") }
+        "waveClear" => core.Event.WaveClear { wave: 1, bonus: 1000, accuracy: 0.8 }
+        "intermission" => core.Event.Intermission { seconds: 15, next_wave: 2 }
+        "score" => core.Event.Score { delta: 10, total: 10, label: "", pos: .None, tier }
+        "combo" => core.Event.Combo { mult, chain, window: 3.0, left: 3.0 }
+        "comboEnd" => core.Event.ComboEnd { mult, chain }
+        "reward" => core.Event.Reward { id: "x", title: "", subtitle: "", points: 500, tier, pos: .None }
+        "powerupSpawn" => core.Event.PowerupSpawn { id, kind: power_of(core.jstr(j, "power", "")), pos }
+        "powerupTake" => core.Event.PowerupTake { kind: power_of(core.jstr(j, "power", "")), duration: 10.0, pos }
+        "powerupEnd" => core.Event.PowerupEnd { kind: core.Powerup.Double }
+        "announce" => core.Event.Announce { text: "", sub: "", tier }
+        "slowmo" => core.Event.Slowmo { scale: core.jnum(j, "scale", 1.0), seconds: secs }
+        "lightsFlicker" => core.Event.LightsFlicker { strength: core.jnum(j, "strength", 0.0), seconds: secs }
+        "results" => core.Event.Results { stats: core.RunStats {}, rank: 1 }
+        _ => return .None
+    }
+    .Some(move e)
+}
+fn power_of(s: str) -> core.Powerup {
+    for p in core.POWERUPS { if p.name() == s { return p } }
+    core.Powerup.Instakill
+}

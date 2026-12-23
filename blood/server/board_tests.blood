@@ -1,0 +1,56 @@
+namespace server
+
+const NOW: std.time.Timestamp = std.time.Timestamp { ns: 1_798_000_000_123_000_000 }
+fn post(extra: str) -> str { "{\"name\":\"  Zoé   K. \",\"score\":12000,\"wave\":4,\"kills\":30,\"headshots\":9,\"shots\":200,\"hits\":90,\"bestCombo\":7,\"bestMultikill\":3,\"timeSec\":301.26$extra}" }
+fn tried(text: str) -> str { let r: str = try { validate(std.json.Value.parse(text)?, NOW)?; "ok" } catch { Refused { why } => why, _ => "bad json" }; r }
+
+test "a good score is accepted and tidied" {
+    let e = validate(std.json.Value.parse(post(""))?, NOW)?
+    assert e.name == "Zoé K."
+    assert e.timeSec == 301.3
+    assert e.date == iso(NOW)
+    assert e.date.ends_with(".123Z")
+}
+test "names" {
+    assert clean_name("<b>Ann</b>") == "bAnnb"
+    assert clean_name("Ele\u{301}onore") == "Eléonore"
+    assert clean_name("abcdefghijklmnopqrstuvwxyz") == "abcdefghijklmnop"
+    assert clean_name("\u{1F480}") == ""
+}
+test "bad scores are refused with the reason" {
+    assert tried("[]") == "body must be an object"
+    assert tried(post(",\"score\":-1")) != "" 
+    assert tried("{\"name\":\"Maison Noire\"}") == "reserved name"
+    assert tried("{\"name\":\"\"}") == "name required"
+    assert tried("{\"name\":\"A\",\"score\":\"9\"}") == "bad score"
+    assert tried("{\"name\":\"A\",\"score\":9000,\"wave\":1,\"kills\":0,\"headshots\":0,\"shots\":0,\"hits\":0,\"bestCombo\":0,\"bestMultikill\":0,\"timeSec\":1}") == "inconsistent score"
+    assert tried("{\"name\":\"A\",\"score\":9000,\"wave\":1,\"kills\":1,\"headshots\":2,\"shots\":0,\"hits\":0,\"bestCombo\":0,\"bestMultikill\":0,\"timeSec\":1}") == "inconsistent stats"
+}
+test "rows are ranked, kept once and capped" {
+    let rows: Vec<Entry> = []
+    let e = validate(std.json.Value.parse(post(""))?, NOW)?
+    assert add(mut rows, e, NOW)
+    assert !add(mut rows, e, NOW)
+    for i in 0u64..520u64 { let x = e.clone(); x.score = i; x.date = "2026-01-01T00:00:00.000Z"; add(mut rows, x, NOW) }
+    assert rows.len() == KEEP
+    assert rows[0].score == 12000
+    assert rank(rows, 519) == 2
+    assert top(rows, .Some(NOW.ns - 1000)).len() == 1
+    assert top(rows, .None).len() == SHOW
+}
+test "paths stay inside the folder" {
+    assert inside("/") == .Some("/index.html")
+    assert inside("/assets/level/nav.json") == .Some("/assets/level/nav.json")
+    assert inside("/a%20b.txt") == .Some("/a b.txt")
+    assert inside("/../secret") == .None
+    assert inside("/%2e%2e/secret") == .None
+    assert inside("/a%2f..%2fsecret") == .None
+    assert inside("/a%00") == .None
+}
+test "ranges" {
+    assert range("bytes=0-9", 100)? == .Some((0, 9))
+    assert range("bytes=90-", 100)? == .Some((90, 99))
+    assert range("bytes=-10", 100)? == .Some((90, 99))
+    assert range("bytes=90-500", 100)? == .Some((90, 99))
+    assert range("bytes=100-", 100)? == .None
+}

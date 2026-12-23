@@ -1,0 +1,363 @@
+/// Points, combo chain, rewards. Reads hits, kills and shots; writes cx.stats and pushes Score, Combo and Reward.
+/// Port of src/game/scoring.ts.
+namespace game
+
+pub fn zone_kill(z: core.HitZone) -> u32 { match z { .Head => 100, .Neck => 80, .Torso => 50, .Gut => 45, .ArmL | .ArmR | .LegL | .LegR => 30 } }
+pub fn zone_hit(z: core.HitZone) -> u32 { match z { .Head => 20, .Neck => 15, .Torso => 10, .Gut => 8, .ArmL | .ArmR | .LegL | .LegR => 5 } }
+pub fn kind_bonus(k: core.ZombieKind) -> u32 { match k { .Walker => 0, .Runner => 30, .Crawler => 20, .Burning => 50, .Screamer => 80, .Brute => 400 } }
+
+/// chain "heat" needed for ×1, ×2 …; beyond the table +16 per tier
+const COMBO_AT: [f64; 10] = [0.0, 3.0, 7.0, 12.0, 18.0, 25.0, 33.0, 42.0, 52.0, 63.0]
+pub const MAX_MULT: u32 = 25
+pub fn combo_threshold(mult: u32) -> f64 {
+    if mult <= 10 { COMBO_AT[mult.to_u64() - 1] } else { 63.0 + (mult - 10).to_f64() * 16.0 }
+}
+pub fn combo_window(mult: u32) -> f64 {
+    let w = 5.2 - 0.27 * (mult - 1).to_f64()
+    if w > 2.8 { w } else { 2.8 }
+}
+const MULTI_WINDOW: f64 = 1.7
+
+/// `cd`: seconds between two of the same, 0 = none
+pub struct RewardDef { pub id: str, pub title: str, pub sub: str, pub pts: u32, pub tier: u32, pub cd: f64 = 0.0 }
+/// Titles are métro signage; the subtitle says what you did.
+pub const REWARDS: [RewardDef; 34] = [
+    RewardDef { id: "double", title: "CORRESPONDANCE", sub: "Double kill", pts: 100, tier: 1 }
+    RewardDef { id: "triple", title: "TRIPLE CORRESPONDANCE", sub: "Triple kill", pts: 250, tier: 2 }
+    RewardDef { id: "quad", title: "HEURE DE POINTE", sub: "Quad kill", pts: 500, tier: 2 }
+    RewardDef { id: "penta", title: "RAME COMPLÈTE", sub: "5 at once", pts: 1000, tier: 3 }
+    RewardDef { id: "octo", title: "TOUT LE MONDE DESCEND", sub: "8 at once", pts: 2500, tier: 3 }
+    RewardDef { id: "punch3", title: "COMPOSTÉ", sub: "3 headshots in a row", pts: 150, tier: 1 }
+    RewardDef { id: "punch6", title: "DOUBLE COMPOSTAGE", sub: "6 headshots in a row", pts: 400, tier: 2 }
+    RewardDef { id: "punch10", title: "CARNET DE DIX", sub: "10 headshots in a row", pts: 1200, tier: 3 }
+    RewardDef { id: "melee", title: "SANS TICKET", sub: "Melee kill", pts: 120, tier: 1 }
+    RewardDef { id: "close", title: "PLEIN TARIF", sub: "Point-blank kill", pts: 60, tier: 1, cd: 4.0 }
+    RewardDef { id: "saved", title: "IL ÉTAIT MOINS UNE", sub: "Killed it as it struck", pts: 150, tier: 2, cd: 3.0 }
+    RewardDef { id: "long", title: "GRANDE LIGNE", sub: "Long-range kill", pts: 100, tier: 1, cd: 2.0 }
+    RewardDef { id: "express", title: "EXPRESS", sub: "Long-range headshot", pts: 220, tier: 2, cd: 2.0 }
+    RewardDef { id: "last", title: "DERNIER TICKET", sub: "Last bullet in the mag", pts: 150, tier: 2 }
+    RewardDef { id: "collateral", title: "MÊME DIRECTION", sub: "Two with one bullet", pts: 250, tier: 2 }
+    RewardDef { id: "air", title: "ATTENTION À LA MARCHE", sub: "Airborne kill", pts: 150, tier: 2 }
+    RewardDef { id: "gibs", title: "BAGAGES OUBLIÉS", sub: "5 dismemberments", pts: 200, tier: 2 }
+    RewardDef { id: "env", title: "INCIDENT TECHNIQUE", sub: "Gas canister kill", pts: 150, tier: 2 }
+    RewardDef { id: "envMulti", title: "TRAFIC INTERROMPU", sub: "4+ in one blast", pts: 800, tier: 3 }
+    RewardDef { id: "parcel", title: "COLIS SUSPECT", sub: "Grenade multi-kill", pts: 300, tier: 2 }
+    RewardDef { id: "onemag", title: "SANS ARRÊT", sub: "6 kills, one magazine", pts: 350, tier: 2 }
+    RewardDef { id: "alarm", title: "SIGNAL D'ALARME", sub: "Kill on your last legs", pts: 100, tier: 1, cd: 6.0 }
+    RewardDef { id: "doors", title: "FERMETURE DES PORTES", sub: "5 kills inside the train", pts: 300, tier: 2 }
+    RewardDef { id: "brute", title: "ENCOMBRANT", sub: "Brute down", pts: 500, tier: 3 }
+    RewardDef { id: "silence", title: "SILENCE, SVP", sub: "Screamer cut off", pts: 200, tier: 2 }
+    RewardDef { id: "revenge", title: "RÉCLAMATION", sub: "Killed the one that hit you", pts: 80, tier: 1 }
+    RewardDef { id: "untouched25", title: "VOYAGEUR FRÉQUENT", sub: "25 kills untouched", pts: 1000, tier: 2 }
+    RewardDef { id: "untouched50", title: "CARTE INTÉGRALE", sub: "50 kills untouched", pts: 3000, tier: 3 }
+    RewardDef { id: "x5", title: "ABONNÉ", sub: "Combo ×5", pts: 250, tier: 2 }
+    RewardDef { id: "x10", title: "PREMIÈRE CLASSE", sub: "Combo ×10", pts: 1000, tier: 3 }
+    RewardDef { id: "x15", title: "LIGNE DIRECTE", sub: "Combo ×15", pts: 2500, tier: 3 }
+    RewardDef { id: "terminus", title: "TERMINUS", sub: "Last one of the wave", pts: 200, tier: 2 }
+    RewardDef { id: "flawless", title: "SERVICE IRRÉPROCHABLE", sub: "Wave without a scratch", pts: 1000, tier: 3 }
+    RewardDef { id: "punctual", title: "RÉGULARITÉ", sub: "Wave accuracy ≥ 80 %", pts: 500, tier: 2 }
+]
+/// paid without the multiplier
+const FLAT: [str; 7] = ["x5", "x10", "x15", "flawless", "punctual", "untouched25", "untouched50"]
+const TIERS: [str; 3] = ["x5", "x10", "x15"]
+const TIER_AT: [u32; 3] = [5, 10, 15]
+
+@derive(Copy)
+pub struct WaveTally { pub shots: u32 = 0, pub hits: u32 = 0, pub hurt: u32 = 0, pub kills: u32 = 0 }
+@derive(Copy)
+struct Strike { id: u32, at: f64 }
+/// a ZombieKill event without the borrowed event around it
+@derive(Copy)
+pub struct Kill { pub id: u32, pub kind: core.ZombieKind, pub zone: core.HitZone, pub pos: core.V3, pub weapon: core.Source, pub distance: f32, pub dismember: bool, pub airborne: bool }
+
+pub struct Scoring {
+    pub mult: u32 = 1
+    /// chain heat; its whole part is the chain shown
+    pub heat: f64 = 0.0
+    pub double_points: bool = false
+    /// what the kills of the explosion going off right now count as
+    pub blast: Option<core.Source> = .None
+    /// no combo and no rewards (evacuation power-up)
+    pub flat: bool = false
+    pub wave: WaveTally = WaveTally {}
+    /// set to 4, 5 … by a kill that makes a multi-kill; Game takes it for the slow motion
+    pub multi_hit: u32 = 0
+    left: f64 = 0.0
+    tick: f64 = 0.0
+    now: f64 = 0.0
+    multi_n: u32 = 0
+    multi_t: f64 = -9.0
+    head_streak: u32 = 0
+    shot_kills: u32 = 0
+    shot_hit: bool = false
+    shot_mag: u32 = 1
+    shot_weapon: Option<core.Weapon> = .None
+    mag_kills: u32 = 0
+    gibs: u32 = 0
+    car_kills: u32 = 0
+    untouched: u32 = 0
+    last_hurt_by: i32 = -1
+    last_hurt_t: f64 = -9.0
+    hit_this_shot: Vec<u32> = []
+    /// when each reward was last paid
+    paid: [f64; 34] = [-1000000000.0; 34]
+    given: [bool; 3] = [false, false, false]
+    blast_kills: u32 = 0
+    blast_t: f64 = -9.0
+    blast_pos: core.V3 = core.V3 {}
+    blast_env: bool = true
+    env_given: bool = false
+    screamed: Vec<u32> = []
+    striking: Vec<Strike> = []
+}
+
+fn Scoring.emit_combo(mut s: Scoring, mut cx: sim.Ctx) {
+    s.tick = 0.0
+    cx.push(core.Event.Combo { mult: s.mult.to_f32(), chain: s.heat.floor().to_u32(), window: combo_window(s.mult).to_f32(), left: (if s.left > 0.0 { s.left } else { 0.0 }).to_f32() })
+}
+fn Scoring.set_mult(mut s: Scoring, mut cx: sim.Ctx) {
+    let m: u32 = 1
+    while m < MAX_MULT && s.heat >= combo_threshold(m + 1) { m += 1 }
+    let up = m > s.mult
+    s.mult = m
+    if !up { return }
+    cx.stats.best_combo = core.maxf(cx.stats.best_combo, m.to_f32())
+    for i in 0u64..3 {
+        if m >= TIER_AT[i] && !s.given[i] {
+            s.given[i] = true
+            s.reward(mut cx, TIERS[i], .None)
+        }
+    }
+}
+fn Scoring.end_combo(mut s: Scoring, mut cx: sim.Ctx) {
+    let m = s.mult
+    let c = s.heat.floor().to_u32()
+    s.heat = 0.0
+    s.mult = 1
+    s.left = 0.0
+    s.given = [false, false, false]
+    if c > 0 { cx.push(core.Event.ComboEnd { mult: m.to_f32(), chain: c }) }
+    s.emit_combo(mut cx)
+}
+/// answers the points paid
+pub fn Scoring.add(mut s: Scoring, mut cx: sim.Ctx, points: u32, label: str, tier: u32, pos: Option<core.V3>, multiplied: bool) -> u32 {
+    let d = points * (if multiplied { s.mult } else { 1 }) * (if s.double_points { 2 } else { 1 })
+    cx.stats.score = cx.stats.score + d
+    cx.push(core.Event.Score { delta: d.to_i32(), total: cx.stats.score, label: label.clone(), pos, tier })
+    d
+}
+pub fn Scoring.reward(mut s: Scoring, mut cx: sim.Ctx, id: str, pos: Option<core.V3>) {
+    let i: u64 = 0
+    while i < 34 && REWARDS[i].id != id { i += 1 }
+    if i == 34 { return }
+    let r = REWARDS[i]
+    if r.cd > 0.0 && s.now - s.paid[i] < r.cd { return }
+    s.paid[i] = s.now
+    let flat = std.slice.any(FLAT, { f => f == id })
+    if !flat { s.heat = s.heat + 0.35 * r.tier.to_f64() }
+    let points = s.add(mut cx, r.pts, r.title, r.tier, .None, !flat)
+    cx.push(core.Event.Reward { id: id.clone(), title: r.title.clone(), subtitle: r.sub.clone(), points, tier: r.tier, pos })
+}
+/// a full clock for the chain, at the start and the end of a wave
+pub fn Scoring.refresh(mut s: Scoring, mut cx: sim.Ctx) {
+    if s.heat > 0.0 {
+        s.left = combo_window(s.mult)
+        s.emit_combo(mut cx)
+    }
+}
+pub fn Scoring.hurt(mut s: Scoring, mut cx: sim.Ctx, from: i32) {
+    s.wave.hurt += 1
+    s.untouched = 0
+    s.car_kills = 0
+    s.last_hurt_by = from
+    s.last_hurt_t = s.now
+    if s.mult > 1 {
+        s.heat = combo_threshold(s.mult - 1)
+        s.mult -= 1
+        if s.left < 1.2 { s.left = 1.2 }
+        s.emit_combo(mut cx)
+    }
+}
+pub fn Scoring.reset(mut s: Scoring, mut cx: sim.Ctx) {
+    // clocks, last shot and last blast run on, as in the TypeScript game
+    s.heat = 0.0
+    s.mult = 1
+    s.left = 0.0
+    s.multi_n = 0
+    s.multi_t = -9.0
+    s.head_streak = 0
+    s.mag_kills = 0
+    s.gibs = 0
+    s.car_kills = 0
+    s.untouched = 0
+    s.double_points = false
+    s.flat = false
+    s.blast = .None
+    s.wave = WaveTally {}
+    s.paid = [-1000000000.0; 34]
+    s.given = [false, false, false]
+    s.screamed.clear()
+    s.striking.clear()
+    cx.stats = core.RunStats { best_combo: 1.0 }
+    s.emit_combo(mut cx)
+}
+/// `decay`: how fast the chain's clock runs, 0..1
+pub fn Scoring.update(mut s: Scoring, mut cx: sim.Ctx, dt: f32, decay: f32) {
+    s.now = s.now + dt.to_f64()
+    if s.heat > 0.0 {
+        s.left = s.left - dt.to_f64() * decay.to_f64()
+        if s.left <= 0.0 { s.end_combo(mut cx) } else {
+            s.tick = s.tick + dt.to_f64()
+            if s.tick > 0.1 { s.emit_combo(mut cx) }
+        }
+    }
+    if s.blast_kills > 0 && s.now - s.blast_t > 0.12 {
+        let at = s.blast_pos
+        if s.blast_env && s.blast_kills >= 4 { s.reward(mut cx, "envMulti", .Some(at)) } else {
+            if !s.blast_env && s.blast_kills >= 2 { s.reward(mut cx, "parcel", .Some(at)) }
+        }
+        s.blast_kills = 0
+        s.env_given = false
+    }
+}
+
+pub fn Scoring.shot(mut s: Scoring, mut cx: sim.Ctx, weapon: core.Weapon, mag: u32) {
+    s.shot_kills = 0
+    s.shot_hit = false
+    s.hit_this_shot.clear()
+    s.shot_mag = mag
+    let same = if s.shot_weapon is .Some(o) { o == weapon } else { false }
+    if !same {
+        s.shot_weapon = .Some(weapon)
+        s.mag_kills = 0
+    }
+    cx.stats.shots += 1
+    s.wave.shots += 1
+}
+pub fn Scoring.reloading(mut s: Scoring) { s.mag_kills = 0 }
+pub fn Scoring.voice(mut s: Scoring, id: u32, v: core.Voice) {
+    if v == core.Voice.Scream && !s.screamed.contains(id) { s.screamed.push(id) }
+    if v == core.Voice.Attack {
+        s.striking.retain { k => k.id != id }
+        s.striking.push(Strike { id, at: s.now })
+    }
+}
+fn is_gun(w: core.Source) -> bool { w is .Gun(_) }
+
+pub fn Scoring.hit(mut s: Scoring, mut cx: sim.Ctx, id: u32, zone: core.HitZone, weapon: core.Source, killed: bool, pos: core.V3) {
+    if s.flat { return }
+    if is_gun(weapon) {
+        if !s.shot_hit {
+            s.shot_hit = true
+            cx.stats.hits += 1
+            s.wave.hits += 1
+        }
+        if s.hit_this_shot.contains(id) { return }
+        s.hit_this_shot.push(id)
+    }
+    if killed { return }
+    s.heat = s.heat + (if s.heat > 0.0 { 0.12 } else { 0.05 })
+    let w = combo_window(s.mult)
+    if s.left > 0.0 { s.left = if s.left + 0.35 < w { s.left + 0.35 } else { w } } else { s.left = w * 0.6 }
+    s.set_mult(mut cx)
+    if weapon != core.Source.Fire { let _ = s.add(mut cx, zone_hit(zone), "", 0, .Some(pos), true) }
+}
+
+pub fn Scoring.kill(mut s: Scoring, mut cx: sim.Ctx, e: Kill) {
+    cx.stats.kills += 1
+    s.wave.kills += 1
+    let head = e.zone == core.HitZone.Head
+    let w = s.blast ?? e.weapon
+    let at: Option<core.V3> = .Some(e.pos)
+    if s.flat {
+        let _ = s.add(mut cx, 50 + kind_bonus(e.kind), "", 0, at, false)
+        return
+    }
+    let gun = is_gun(w)
+    let near = e.pos.dist(cx.player.pos)
+    s.untouched += 1
+    let melee = w == core.Source.Melee
+    let env = w == core.Source.Env
+    // the chain first, so that the kill that reaches a tier is paid at that tier
+    s.heat = s.heat + 1.0 + (if head && gun { 0.9 } else { 0.0 }) + (if melee { 0.6 } else { 0.0 }) + (if e.kind == core.ZombieKind.Brute { 3.0 } else { 0.0 })
+    s.set_mult(mut cx)
+    s.left = combo_window(s.mult)
+    s.emit_combo(mut cx)
+    let base = zone_kill(e.zone) + kind_bonus(e.kind)
+    let label = if head && gun { "COMPOSTÉ" } else { if e.zone == core.HitZone.Neck && gun { "NUQUE" } else { if melee { "MÊLÉE" } else { if w == core.Source.Fire { "BRÛLÉ" } else { "" } } } }
+    if gun { base += (core.maxf(0.0, e.distance - 8.0) * 2.5 + 0.5).floor().to_u32() }
+    if e.dismember { base += 25 }
+    let _ = s.add(mut cx, base, label, if head { 1 } else { 0 }, at, true)
+    // several at once
+    s.multi_n = if s.now - s.multi_t < MULTI_WINDOW { s.multi_n + 1 } else { 1 }
+    s.multi_t = s.now
+    if s.multi_n > cx.stats.best_multikill { cx.stats.best_multikill = s.multi_n }
+    match s.multi_n {
+        2 => s.reward(mut cx, "double", at)
+        3 => s.reward(mut cx, "triple", at)
+        4 => s.reward(mut cx, "quad", at)
+        5 => s.reward(mut cx, "penta", at)
+        8 => s.reward(mut cx, "octo", at)
+        _ => {}
+    }
+    if s.multi_n >= 4 { s.multi_hit = s.multi_n }
+    if head && gun {
+        cx.stats.headshots += 1
+        s.head_streak += 1
+        if s.head_streak == 3 { s.reward(mut cx, "punch3", at) } else {
+            if s.head_streak == 6 { s.reward(mut cx, "punch6", at) } else {
+                if s.head_streak % 10 == 0 { s.reward(mut cx, "punch10", at) }
+            }
+        }
+    } else { if gun { s.head_streak = 0 } }
+    if gun {
+        s.shot_kills += 1
+        s.mag_kills += 1
+        let shotgun = if s.shot_weapon is .Some(o) { o == core.Weapon.Shotgun } else { false }
+        if s.shot_kills == 2 && !shotgun { s.reward(mut cx, "collateral", at) }
+        if s.shot_mag == 0 { s.reward(mut cx, "last", at) }
+        if s.mag_kills == 6 { s.reward(mut cx, "onemag", at) }
+        if e.distance > 26.0 && head { s.reward(mut cx, "express", at) } else {
+            if e.distance > 24.0 { s.reward(mut cx, "long", at) } else {
+                if e.distance < 1.9 && near < 2.4 { s.reward(mut cx, "close", at) }
+            }
+        }
+    }
+    if melee { s.reward(mut cx, "melee", at) }
+    if env || w == core.Source.Grenade {
+        if s.now - s.blast_t > 0.12 { s.blast_kills = 0 }
+        s.blast_kills += 1
+        s.blast_t = s.now
+        s.blast_pos = e.pos
+        s.blast_env = env
+        if env && !s.env_given {
+            s.env_given = true
+            s.reward(mut cx, "env", at)
+        }
+    }
+    let id = e.id
+    if s.striking.find_index({ k => k.id == id }) is .Some(k) {
+        let since = s.now - s.striking[k].at
+        if since < 0.7 && near < 2.2 && !env { s.reward(mut cx, "saved", at) }
+        let _ = s.striking.try_remove(k)
+    }
+    if e.airborne || (!cx.player.grounded && cx.player.mantle == 0.0 && gun) { s.reward(mut cx, "air", at) }
+    if e.dismember {
+        s.gibs += 1
+        if s.gibs % 5 == 0 { s.reward(mut cx, "gibs", at) }
+    }
+    if cx.player.hp < 25.0 { s.reward(mut cx, "alarm", at) }
+    if in_car(cx.player.pos) {
+        s.car_kills += 1
+        if s.car_kills % 5 == 0 { s.reward(mut cx, "doors", at) }
+    } else { s.car_kills = 0 }
+    if e.kind == core.ZombieKind.Brute { s.reward(mut cx, "brute", at) }
+    if e.kind == core.ZombieKind.Screamer && !s.screamed.contains(id) { s.reward(mut cx, "silence", at) }
+    if s.last_hurt_by >= 0 && id == s.last_hurt_by.to_u32() && s.now - s.last_hurt_t < 4.0 {
+        s.reward(mut cx, "revenge", at)
+        s.last_hurt_by = -1
+    }
+    if s.untouched == 25 { s.reward(mut cx, "untouched25", .None) } else {
+        if s.untouched % 50 == 0 { s.reward(mut cx, "untouched50", .None) }
+    }
+}

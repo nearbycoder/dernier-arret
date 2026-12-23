@@ -1,0 +1,139 @@
+/// The rules without a level: scoring, waves, power-ups, death, blackout, dates. Port of src/game/__tests__/game.test.ts as far
+/// as it needs neither zombies nor guns; parity/game compares whole runs with the TypeScript game.
+namespace game
+
+struct Rig { cx: sim.Ctx, w: weapons.Weapons, z: zombies.Zombies, g: Game }
+
+fn rig(seed: u32) -> Rig {
+    let r = Rig { cx: sim.Ctx.new(core.Settings {}, seed), w: weapons.Weapons.new(), z: zombies.Zombies.new(), g: Game.new() }
+    r.cx.phys = physics.build(physics.blueprint_soup())
+    r.cx.nav = physics.blueprint_nav(r.cx.phys)
+    r.g.ready = true
+    r.g.start(mut r.cx, mut r.w, mut r.z)
+    r
+}
+/// hands out the events like `app`, and answers how many of them were rewards called `id`
+fn Rig.settle(mut r: Rig, id: str) -> u32 {
+    let n: u32 = 0
+    while !r.cx.events.queue.is_empty() {
+        let all = std.mem.take(mut r.cx.events.queue)
+        for e in all {
+            if e is .Reward { id: k, .. } { if k == id { n += 1 } }
+            r.g.hear(mut r.cx, mut r.w, mut r.z, e)
+        }
+    }
+    n
+}
+fn Rig.run(mut r: Rig, seconds: f32, id: str) -> u32 {
+    let n = r.settle(id)
+    for i in 0..(seconds * 60.0).round().to_u32() {
+        r.cx.input = core.Input { locked: true }
+        r.g.advance(mut r.cx, mut r.w, mut r.z, 0.016666668)
+        n += r.settle(id)
+    }
+    n
+}
+fn Rig.slay(mut r: Rig, id: u32) {
+    r.cx.push(core.Event.Shot { weapon: core.Weapon.Pistol, pos: r.cx.player.eye, dir: core.UP, mag: 9, reserve: 9, ads: false })
+    r.cx.push(core.Event.ZombieHit { id, kind: core.ZombieKind.Walker, zone: core.HitZone.Head, damage: 100.0, pos: core.ZERO, dir: core.UP, weapon: core.Source.Gun(core.Weapon.Pistol), killed: true })
+    r.cx.push(core.Event.ZombieKill { id, kind: core.ZombieKind.Walker, zone: core.HitZone.Head, pos: core.v3(-5.0, 0.0, 2.0), weapon: core.Source.Gun(core.Weapon.Pistol), distance: 5.0, dismember: .None, airborne: false })
+}
+
+test "wave and reward tables are sane" {
+    for n in 1u32..60 {
+        let s = wave_spec(n)
+        assert s.count.to_u64() > s.must.len() && s.max_alive > 0.0 && s.hp > 0.0 && !s.title.is_empty()
+        assert s.special.is_some() == (n % 5 == 0)
+    }
+    for i in 0..REWARDS.len() {
+        for j in 0..i { assert REWARDS[i].title != REWARDS[j].title }
+    }
+}
+test "the combo climbs, falls a tier when hurt and runs out" {
+    let r = rig(5)
+    r.g.director.frozen = true
+    let doubles: u32 = 0
+    for i in 1u32..7 {
+        r.slay(i)
+        doubles += r.run(0.05, "double")
+    }
+    let m = r.g.scoring.mult
+    assert m >= 3 && doubles == 1
+    r.cx.push(core.Event.HurtPlayer { damage: 5.0, dir: core.v3(0.0, 0.0, 1.0), from: -1 })
+    let _ = r.settle("")
+    assert r.g.scoring.mult == m - 1
+    r.g.director.frozen = false
+    r.g.director.state = Pace.Active
+    r.g.director.living = 1
+    // somebody close by, or the chain's clock only crawls
+    r.cx.horde.push(sim.Walker { id: 99, kind: core.ZombieKind.Walker, pos: core.v3(-5.0, 0.0, 10.0), hp: 100.0 })
+    r.g.body.god = true
+    let _ = r.run(9.0, "")
+    assert r.g.scoring.mult == 1 && r.g.scoring.heat == 0.0
+}
+test "a power-up is taken, counts down and ends" {
+    let r = rig(6)
+    r.g.director.frozen = true
+    let at = r.cx.player.pos
+    r.g.items.drop(mut r.cx, core.Powerup.Double, at)
+    let _ = r.run(0.1, "")
+    assert r.g.scoring.double_points
+    r.g.items.drop(mut r.cx, core.Powerup.Instakill, at)
+    let _ = r.run(0.1, "")
+    assert r.w.mods.damage == 100.0
+    let _ = r.run(21.0, "")
+    assert !r.g.scoring.double_points && r.w.mods.damage == 1.0
+}
+test "death, results and a clean restart" {
+    let r = rig(7)
+    let _ = r.run(0.5, "")
+    for i in 0u32..8 {
+        r.cx.push(core.Event.HurtPlayer { damage: 40.0, dir: core.v3(0.0, 0.0, 1.0), from: -1 })
+        let _ = r.run(0.1, "")
+    }
+    assert r.cx.phase == core.Phase.Dying
+    let _ = r.run(3.2, "")
+    assert r.cx.phase == core.Phase.Results
+    r.cx.push(core.Event.Act(core.Action.Restart))
+    let _ = r.run(1.0, "")
+    assert r.cx.phase == core.Phase.Playing && r.cx.player.hp == 100.0 && r.cx.time.scale == 1.0 && r.cx.stats.score == 0
+}
+test "restarts leave nothing behind in the renderer" {
+    let r = rig(8)
+    let count: [u64; 2] = [0, 0]
+    for k in 0u64..2 {
+        for i in 0u32..4 {
+            r.g.items.drop(mut r.cx, core.Powerup.Rapid, core.v3(5.0, 0.0, 5.0))
+            r.g.start(mut r.cx, mut r.w, mut r.z)
+        }
+        for l in r.cx.engine.lamps { if l.used { count[k] = count[k] + 1 } }
+        for e in r.cx.engine.emitters { if e.used { count[k] = count[k] + 1 } }
+    }
+    assert count[0] == count[1]
+}
+test "blackout: mains die, red lamps stay, a scream does not end it, power returns" {
+    let r = rig(9)
+    r.g.director.frozen = true
+    for n in ["tube_a", "red_corridor", "daylight_shaft"] {
+        let red = n == "red_corridor"
+        r.cx.engine.lamps.push(engine.Lamp { desc: core.Light {}, name: n.clone() })
+        r.cx.level.lights.push(core.LevelLight { realtime: true, name: n.clone(), light: core.Light { group: if red { 2 } else { 0 } } })
+    }
+    let k = r.cx.engine.lamps.len() - 3
+    r.cx.push(core.Event.LightsFlicker { strength: 1.0, seconds: 3.0 })
+    let _ = r.run(1.5, "")
+    assert r.cx.engine.lamps[k].gain < 0.05 && r.cx.engine.lamps[k + 1].gain > 1.2 && r.cx.engine.lamps[k + 2].gain < 0.3
+    r.cx.push(core.Event.LightsFlicker { strength: 0.65, seconds: 0.3 })
+    let _ = r.run(0.8, "")
+    assert r.cx.engine.lamps[k].gain < 0.05
+    let _ = r.run(6.0, "")
+    assert r.cx.engine.lamps[k].gain == 1.0 && r.cx.engine.lamps[k + 1].gain == 1.0 && r.cx.engine.lamps[k + 2].gain == 1.0
+}
+test "dates" {
+    assert iso_time(0) == "1970-01-01T00:00:00.000Z"
+    assert iso_time(1709210096007) == "2024-02-29T12:34:56.007Z"
+    assert (iso_parse("2024-02-29T12:34:56.007Z") ?? 0) == 1709210096007
+    assert iso_parse("") is .None
+    assert zone_minutes("Tue Dec 22 2026 22:04:05 GMT+0530 (IST)") == 330
+    assert zone_minutes("Tue Dec 22 2026 22:04:05 GMT-0330 (NST)") == -210
+}

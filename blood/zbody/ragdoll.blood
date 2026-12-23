@@ -1,0 +1,686 @@
+/// Extended position-based rigid-body ragdoll (14 bodies, sub-stepped, 1 iteration): ball and hinge joints with cone and twist
+/// limits, muscles, cached world contact planes with friction, capsule self-collision, sleep. Port of src/zombies/ragdoll.ts.
+namespace zbody
+
+const PAIRS: [u8; 52] = [5, 2, 7, 2, 5, 0, 7, 0, 5, 1, 7, 1, 8, 11, 9, 12, 9, 11, 12, 8, 5, 8, 5, 11, 7, 8, 7, 11, 5, 3, 7, 3, 3, 4, 3, 6, 5, 7, 10, 13, 9, 13, 12, 10, 8, 1, 11, 1, 8, 2, 11, 2]
+const GRAVITY: f64 = -9.81
+const SUBSTEP: f64 = 1.0 / 900.0
+
+// f64 vectors, only for the solver
+@derive(Copy)
+struct D3 { x: f64 = 0.0, y: f64 = 0.0, z: f64 = 0.0 }
+@derive(Copy)
+struct D4 { x: f64 = 0.0, y: f64 = 0.0, z: f64 = 0.0, w: f64 = 1.0 }
+@inline fn d3(v: core.V3) -> D3 { D3 { x: v.x.to_f64(), y: v.y.to_f64(), z: v.z.to_f64() } }
+@inline fn d4(q: core.Quat) -> D4 { D4 { x: q.x.to_f64(), y: q.y.to_f64(), z: q.z.to_f64(), w: q.w.to_f64() } }
+@inline fn D3.v3(a: D3) -> core.V3 { core.v3(a.x.to_f32(), a.y.to_f32(), a.z.to_f32()) }
+@inline fn D3.add(a: D3, b: D3) -> D3 { D3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z } }
+@inline fn D3.sub(a: D3, b: D3) -> D3 { D3 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z } }
+@inline fn D3.mul(a: D3, s: f64) -> D3 { D3 { x: a.x * s, y: a.y * s, z: a.z * s } }
+/// a + b * s
+@inline fn D3.mad(a: D3, b: D3, s: f64) -> D3 { D3 { x: a.x + b.x * s, y: a.y + b.y * s, z: a.z + b.z * s } }
+@inline fn D3.dot(a: D3, b: D3) -> f64 { a.x * b.x + a.y * b.y + a.z * b.z }
+@inline fn D3.cross(a: D3, b: D3) -> D3 { D3 { x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x } }
+@inline fn D3.length(a: D3) -> f64 { (a.x * a.x + a.y * a.y + a.z * a.z).sqrt() }
+@inline fn D4.rot(q: D4, v: D3) -> D3 {
+    let tx = 2.0 * (q.y * v.z - q.z * v.y)
+    let ty = 2.0 * (q.z * v.x - q.x * v.z)
+    let tz = 2.0 * (q.x * v.y - q.y * v.x)
+    D3 { x: v.x + q.w * tx + q.y * tz - q.z * ty, y: v.y + q.w * ty + q.z * tx - q.x * tz, z: v.z + q.w * tz + q.x * ty - q.y * tx }
+}
+@inline fn D4.mul(a: D4, b: D4) -> D4 {
+    D4 {
+        x: a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y
+        y: a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x
+        z: a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w
+        w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z
+    }
+}
+/// a * conj(b)
+@inline fn D4.mulc(a: D4, b: D4) -> D4 { a.mul(D4 { x: 0.0 - b.x, y: 0.0 - b.y, z: 0.0 - b.z, w: b.w }) }
+/// turned by the rotation vector v (first order), normalised
+@inline fn D4.spun(q: D4, v: D3) -> D4 {
+    let x = v.x * 0.5
+    let y = v.y * 0.5
+    let z = v.z * 0.5
+    let a = q.x + x * q.w + y * q.z - z * q.y
+    let b = q.y + y * q.w + z * q.x - x * q.z
+    let c = q.z + z * q.w + x * q.y - y * q.x
+    let d = q.w - x * q.x - y * q.y - z * q.z
+    let l = 1.0 / (a * a + b * b + c * c + d * d).sqrt()
+    D4 { x: a * l, y: b * l, z: c * l, w: d * l }
+}
+@inline fn dmin(a: f64, b: f64) -> f64 { if a < b { a } else { b } }
+@inline fn dmax(a: f64, b: f64) -> f64 { if a > b { a } else { b } }
+@inline fn dclamp(x: f64, a: f64, b: f64) -> f64 { if x < a { a } else { if x > b { b } else { x } } }
+
+/// inverse mass; inverse inertia across the long axis and what the axis adds to it
+@derive(Copy)
+struct Mass { w: f64 = 0.0, it: f64 = 0.0, d: f64 = 0.0 }
+@inline fn Mass.iinv(m: Mass, u: D3, v: D3) -> D3 { v.mul(m.it).mad(u, u.dot(v) * m.d) }
+/// a joint at this ragdoll's scale: anchor from the parent's and from the child's centre, then as in `Joint`
+@derive(Copy)
+struct Link { a: u64 = 0, on: bool = false, hinge: bool = false, ra: D3 = D3 {}, rb: D3 = D3 {}, ax: D3 = D3 {}, cx: D3 = D3 {}, px: D3 = D3 {}, pa: D3 = D3 {}, lo: f64 = 0.0, hi: f64 = 0.0, cone: f64 = 0.0, k: f64 = 0.0, c: f64 = 0.0 }
+/// a contact point and its two planes: world, other ragdolls
+@derive(Copy)
+struct Touch { b: u64 = 0, o: D3 = D3 {}, r: f64 = 0.0, n0: D3 = D3 {}, d0: f64 = 0.0, on0: bool = false, on1: bool = false, was: bool = true, n1: D3 = D3 {}, d1: f64 = 0.0, sink: f64 = 0.0 }
+/// a capsule: from `a` along `e`
+@derive(Copy)
+struct Seg { a: D3 = D3 {}, e: D3 = D3 {}, r: f64 = 0.0 }
+/// extra joint range so that a starting pose out of range relaxes instead of snapping
+@derive(Copy)
+struct Slack { cone: f64 = 0.0, lo: f64 = 0.0, hi: f64 = 0.0 }
+
+/// A sleeping ragdoll as the others feel it, in world space (a snapshot: take it again when it moves).
+@derive(Copy)
+pub struct Collider { pub c: core.V3 = core.V3 {}, pub mask: u32 = 0, seg: [Seg; 14] = [Seg {}; 14] }
+@derive(Copy)
+pub struct Impact { pub speed: f32, pub body: u64, pub pos: core.V3, pub surface: core.Surface }
+
+/// 14 bodies. Positions, velocities and rotations are f64 inside: use the methods.
+pub struct Ragdoll {
+    p: [D3; 14] = [D3 {}; 14]
+    q: [D4; 14] = [D4 {}; 14]
+    v: [D3; 14] = [D3 {}; 14]
+    w: [D3; 14] = [D3 {}; 14]
+    /// before the sub-step
+    pp: [D3; 14] = [D3 {}; 14]
+    qp: [D4; 14] = [D4 {}; 14]
+    /// world direction of each long axis, fresh once per sub-step
+    u: [D3; 14] = [D3 {}; 14]
+    m: [Mass; 14] = [Mass {}; 14]
+    link: [Link; 14] = [Link {}; 14]
+    slack: [Slack; 14] = [Slack {}; 14]
+    touch: [Touch; 18] = [Touch {}; 18]
+    /// limb capsules relative to the centres, at this ragdoll's scale
+    seg: [Seg; 14] = [Seg {}; 14]
+    fresh: bool = true
+    calm: f64 = 0.0
+    ke: f64 = 1.0e9
+    /// bit per body that is part of this ragdoll
+    pub mask: u32 = 0
+    pub scale: f32 = 1.0
+    /// centre of the bodies
+    pub c: core.V3 = core.V3 {}
+    /// muscle stiffness per child body
+    pub tone: [f32; 14] = [0.0; 14]
+    /// rotation parent → child the muscles pull towards
+    pub target: [core.Quat; 14] = [core.Quat {}; 14]
+    /// 0..1 anti-gravity on the trunk while the feet touch, and an upright torque
+    pub support: f32 = 0.0
+    pub upright: f32 = 0.0
+    pub drag: f32 = 0.12
+    pub mu: f32 = 0.75
+    pub damp: f32 = 1.0
+    pub asleep: bool = false
+    pub age: f32 = 0.0
+    /// does a foot touch the ground?
+    pub feet: bool = false
+    /// contact points on something
+    pub grounded: u32 = 0
+    pub surf: core.Surface = core.Surface.Concrete
+    /// what hit the world since the caller last cleared it, at most 4
+    pub impacts: Vec<Impact> = []
+    /// worst joint gap relative to the bone, and whose
+    pub max_err: f32 = 0.0
+    pub err_j: u64 = 0
+    /// a body held at `pin` by a spring, -1 for none
+    pub pinned: i32 = -1
+    pub pin: core.V3 = core.V3 {}
+    pub pin_k: f32 = 0.0
+    /// height of the water here
+    pub water: f32 = -1.0e9
+}
+
+pub fn Ragdoll.new() -> Ragdoll { Ragdoll {} }
+@inline pub fn Ragdoll.has(r: Ragdoll, b: u64) -> bool { (r.mask >> b.to_u32()) & 1 == 1 }
+@inline pub fn Ragdoll.pos(r: Ragdoll, b: u64) -> core.V3 { r.p[b].v3() }
+@inline pub fn Ragdoll.vel(r: Ragdoll, b: u64) -> core.V3 { r.v[b].v3() }
+@inline pub fn Ragdoll.spin(r: Ragdoll, b: u64) -> core.V3 { r.w[b].v3() }
+/// world rotation relative to the bind pose
+@inline pub fn Ragdoll.rot(r: Ragdoll, b: u64) -> core.Quat { core.quat(r.q[b].x.to_f32(), r.q[b].y.to_f32(), r.q[b].z.to_f32(), r.q[b].w.to_f32()) }
+pub fn Ragdoll.set_pos(mut r: Ragdoll, b: u64, p: core.V3) { r.p[b] = d3(p) }
+pub fn Ragdoll.set_rot(mut r: Ragdoll, b: u64, q: core.Quat) { r.q[b] = d4(q) }
+pub fn Ragdoll.set_vel(mut r: Ragdoll, b: u64, v: core.V3) { r.v[b] = d3(v) }
+pub fn Ragdoll.set_spin(mut r: Ragdoll, b: u64, w: core.V3) { r.w[b] = d3(w) }
+/// `r.V[..] += v`; does not wake it
+pub fn Ragdoll.add_vel(mut r: Ragdoll, b: u64, v: core.V3) { r.v[b] = r.v[b].add(d3(v)) }
+pub fn Ragdoll.add_spin(mut r: Ragdoll, b: u64, w: core.V3) { r.w[b] = r.w[b].add(d3(w)) }
+pub fn Ragdoll.set_tone(mut r: Ragdoll, t: f32) {
+    for i in 0u64..14 { r.tone[i] = t }
+}
+/// takes over positions, rotations, velocities and spins (a severed piece); `start` it afterwards
+pub fn Ragdoll.copy_from(mut r: Ragdoll, o: Ragdoll) {
+    r.p = o.p
+    r.q = o.q
+    r.v = o.v
+    r.w = o.w
+}
+
+/// begins with the bodies where they are now
+pub fn Ragdoll.start(mut r: Ragdoll, rig: Rig, scale: f32, mask: u32) {
+    r.scale = scale
+    r.mask = mask
+    r.asleep = false
+    r.age = 0.0
+    r.fresh = true
+    r.calm = 0.0
+    r.support = 0.0
+    r.upright = 0.0
+    r.set_tone(0.0)
+    r.drag = 0.12
+    r.damp = 1.0
+    if r.impacts.cap() < 4 { r.impacts.reserve(4) }
+    r.impacts.clear()
+    r.pinned = -1
+    r.water = -1.0e9
+    let s = scale.to_f64()
+    let s2 = s * s
+    let s3 = s2 * s
+    for b in 0u64..14 {
+        let it = 1.0 / (rig.it[b].to_f64() * s3 * s2)
+        r.m[b] = Mass { w: 1.0 / (rig.mass[b].to_f64() * s3), it, d: 1.0 / (rig.ia[b].to_f64() * s3 * s2) - it }
+        let a = d3(rig.ea[b]).mul(s)
+        r.seg[b] = Seg { a, e: d3(rig.eb[b]).mul(s).sub(a), r: rig.rad[b].to_f64() * s }
+    }
+    for i in 0u64..18 {
+        let p = rig.pts[i]
+        r.touch[i] = Touch { b: p.b, o: d3(p.o).mul(s), r: p.r.to_f64() * s, sink: r.touch[i].sink }
+    }
+    for j in 1u64..14 {
+        let d = rig.joints[j]
+        let an = d3(rig.anchor[j])
+        r.link[j] = Link {
+            a: d.a, on: r.has(j) && r.has(d.a), hinge: d.hinge, ra: an.sub(d3(rig.com[d.a])).mul(s), rb: an.sub(d3(rig.com[j])).mul(s)
+            ax: d3(d.ax), cx: d3(d.cx), px: d3(d.px), pa: d3(d.pa), lo: d.lo.to_f64(), hi: d.hi.to_f64(), cone: d.cone.to_f64(), k: d.k.to_f64(), c: d.c.to_f64()
+        }
+        r.relax(j)
+        if r.link[j].on { r.measure(j) }
+    }
+    r.axes(rig)
+    r.bounds()
+}
+/// `mask` may have lost bodies since the last step (severed limbs)
+fn Ragdoll.sync(mut r: Ragdoll) {
+    for j in 1u64..14 { r.link[j].on = r.has(j) && r.has(r.link[j].a) }
+}
+/// target of body `j` = its rotation now
+pub fn Ragdoll.relax(mut r: Ragdoll, j: u64) {
+    let a = r.q[BPARENT[j].to_u64()]
+    let t = D4 { x: 0.0 - a.x, y: 0.0 - a.y, z: 0.0 - a.z, w: a.w }.mul(r.q[j])
+    r.target[j] = core.quat(t.x.to_f32(), t.y.to_f32(), t.z.to_f32(), t.w.to_f32())
+}
+/// how far the starting pose is outside the limits
+fn Ragdoll.measure(mut r: Ragdoll, j: u64) {
+    let l = r.link[j]
+    let s = Slack {}
+    if !l.hinge {
+        let an = dclamp(r.q[l.a].rot(l.cx).dot(r.q[j].rot(l.ax)), -1.0, 1.0).acos()
+        s.cone = dmax(0.0, an - l.cone)
+    }
+    let t = twist(l, r.q[l.a], r.q[j], r.q[l.a].rot(l.cx), r.q[j].rot(l.ax))
+    s.lo = dmax(0.0, l.lo - t.angle)
+    s.hi = dmax(0.0, t.angle - l.hi)
+    r.slack[j] = s
+}
+@derive(Copy)
+struct Twist { axis: D3, angle: f64 }
+/// signed angle between the references about the shared axis; `c`, `x` = cone centre and bone axis in the world
+@inline fn twist(l: Link, qa: D4, qb: D4, c: D3, x: D3) -> Twist {
+    let n = c.add(x)
+    let len = n.length()
+    if len < 0.15 { return Twist { axis: x, angle: dclamp(0.0, l.lo, l.hi) } }
+    n = n.mul(1.0 / len)
+    let p = qa.rot(l.pa)
+    let q = qb.rot(l.px)
+    let a = p.mad(n, 0.0 - p.dot(n))
+    let b = q.mad(n, 0.0 - q.dot(n))
+    Twist { axis: n, angle: a.cross(b).dot(n).atan2(a.dot(b)) }
+}
+/// world-space impulse (N·s) at a point; wakes it
+pub fn Ragdoll.impulse(mut r: Ragdoll, b: u64, j: core.V3, at: core.V3) {
+    if !r.has(b) { return }
+    r.wake()
+    let f = d3(j)
+    let m = r.m[b]
+    r.v[b] = r.v[b].mad(f, m.w)
+    r.w[b] = r.w[b].add(m.iinv(r.u[b], d3(at).sub(r.p[b]).cross(f)))
+}
+pub fn Ragdoll.wake(mut r: Ragdoll) {
+    r.asleep = false
+    r.calm = 0.0
+    if r.age > 2.0 { r.age = 2.0 }
+}
+fn Ragdoll.axes(mut r: Ragdoll, rig: Rig) {
+    for b in 0u64..14 {
+        if r.has(b) { r.u[b] = r.q[b].rot(d3(rig.axis[b])) }
+    }
+}
+fn Ragdoll.bounds(mut r: Ragdoll) {
+    let c = D3 {}
+    let n: f64 = 0.0
+    for b in 0u64..14 {
+        if r.has(b) {
+            c = c.add(r.p[b])
+            n = n + 1.0
+        }
+    }
+    if n > 0.0 { r.c = c.mul(1.0 / n).v3() }
+}
+/// rotates a and b apart by n * ang (applied to b), compliance alpha
+@inline fn Ragdoll.angular(mut r: Ragdoll, a: u64, b: u64, n: D3, ang: f64, alpha: f64) {
+    let ia = r.m[a].iinv(r.u[a], n)
+    let ib = r.m[b].iinv(r.u[b], n)
+    let k = ang / (n.dot(ia) + n.dot(ib) + alpha)
+    r.q[a] = r.q[a].spun(ia.mul(0.0 - k))
+    r.q[b] = r.q[b].spun(ib.mul(k))
+}
+
+/// finds this step's contact planes
+fn Ragdoll.gather(mut r: Ragdoll, dt: f64, others: [Collider], collide: |core.V3, f32| -> Option<physics.Contact>) {
+    let on: u32 = 0
+    r.feet = false
+    let sk = (-5.0 * dt).exp()
+    for i in 0u64..18 {
+        let t = r.touch[i]
+        // points that start inside the ground are let out slowly instead of kicking the body up
+        t.sink = if r.fresh || t.sink > -0.002 { 0.0 } else { t.sink * sk }
+        t.on0 = false
+        t.on1 = false
+        if !r.has(t.b) {
+            r.touch[i] = t
+            continue
+        }
+        let v = r.v[t.b]
+        let sp = v.length() + 0.3
+        let m = dmin(0.45, sp * dt + 0.025)
+        let reach = t.r + m
+        let x = r.p[t.b].add(r.q[t.b].rot(t.o))
+        if collide(x.v3(), reach.to_f32()) is .Some(h) {
+            let hp = d3(h.pos)
+            let n = hp.sub(x)
+            let l = n.length()
+            n = if l > 0.001 { n.mul(1.0 / l) } else { d3(h.normal) }
+            let d = n.dot(hp) - reach
+            t.on0 = true
+            t.n0 = n
+            r.surf = h.surface
+            let g0 = n.dot(x) - d - t.r
+            if r.fresh || g0 > t.sink { t.sink = dmin(0.0, g0) }
+            t.d0 = d + t.sink
+            let gap = g0 - t.sink
+            let vn = v.dot(n)
+            if gap < 0.03 {
+                on = on + 1
+                if t.b == FOOT_L || t.b == FOOT_R { r.feet = true }
+            }
+            if gap < 0.004 - vn * dt {
+                if !t.was && vn < -1.2 && r.impacts.len() < 4 { r.impacts.push(Impact { speed: (0.0 - vn).to_f32(), body: t.b, pos: x.v3(), surface: h.surface }) }
+                t.was = true
+            } else {
+                if gap > 0.06 { t.was = false }
+            }
+        } else { t.was = false }
+        for q in others {
+            let c = d3(q.c).sub(x)
+            if c.dot(c) > 1.6 { continue }
+            let best = m
+            for k in 0u64..14 {
+                if (q.mask >> k.to_u32()) & 1 == 0 { continue }
+                let s = q.seg[k]
+                let w = x.sub(s.a)
+                let f = dclamp(w.dot(s.e) / (s.e.dot(s.e) + 0.000000001), 0.0, 1.0)
+                let n = w.mad(s.e, 0.0 - f)
+                let l = n.length()
+                if l == 0.0 { l = 0.000001 }
+                let rr = s.r * 0.85
+                let g = l - rr - t.r
+                if g < best {
+                    best = g
+                    n = n.mul(1.0 / l)
+                    if n.y < 0.0 { n.y = 0.0 }
+                    let l2 = n.length()
+                    if l2 > 0.0 { n = n.mul(1.0 / l2) }
+                    t.n1 = n
+                    t.d1 = n.dot(s.a.mad(s.e, f)) + rr
+                }
+            }
+            if best < m {
+                t.on1 = true
+                if best < 0.03 { on = on + 1 }
+            }
+        }
+        r.touch[i] = t
+    }
+    r.fresh = false
+    r.grounded = on
+}
+
+/// `others` = sleeping ragdolls to rest on; `quality` 1 = full rate
+pub fn Ragdoll.step(mut r: Ragdoll, rig: Rig, phys: physics.World, dt: f32, others: [Collider], quality: f32) {
+    r.step_in(rig, dt, others, quality) { p, rad => phys.collide_sphere(p, rad) }
+}
+/// the same in any world: `collide` pushes a sphere out, None when it is free
+pub fn Ragdoll.step_in(mut r: Ragdoll, rig: Rig, dt32: f32, others: [Collider], quality: f32, collide: |core.V3, f32| -> Option<physics.Contact>) {
+    if r.asleep || dt32 <= 0.0 { return }
+    let dt = dt32.to_f64()
+    r.age = r.age + dt32
+    let s2 = r.scale.to_f64() * r.scale.to_f64()
+    r.sync()
+    r.gather(dt, others, collide)
+    let age = r.age.to_f64()
+    let rate: f64 = if r.ke > 350.0 { 1.35 } else { if age < 0.15 { 1.0 } else { if r.ke < 12.0 { 0.45 } else { if r.ke < 45.0 { 0.65 } else { 1.0 } } } }
+    let nf = dclamp((dt * quality.to_f64() * rate / SUBSTEP - 0.000001).ceil(), 1.0, 20.0)
+    let h = dt / nf
+    let ih = nf / dt
+    let relax = (-3.5 * dt).exp()
+    for j in 0u64..14 {
+        let s = r.slack[j]
+        r.slack[j] = Slack { cone: s.cone * relax, lo: s.lo * relax, hi: s.hi * relax }
+    }
+    let support = r.support.to_f64()
+    let upright = r.upright.to_f64()
+    let drag = r.drag.to_f64()
+    let settle: f64 = if r.grounded > 5 && r.ke < 6.0 && support < 0.05 { 5.0 * (1.0 - r.ke / 6.0) } else { 0.0 }
+    let old = settle + (if age > 3.0 { dmin(6.0, (age - 3.0) * 2.0) } else { 0.0 })
+    let dl = (0.0 - (drag + old) * h).exp()
+    let da = (0.0 - (drag * 2.0 + old) * h).exp()
+    let total: f64 = 0.0
+    let trunk: f64 = 0.0
+    for b in 0u64..14 {
+        if r.has(b) {
+            total = total + 1.0 / r.m[b].w
+            if b < 3 { trunk = trunk + 1.0 / r.m[b].w }
+        }
+    }
+    let lift: f64 = if r.feet && trunk > 0.0 { 0.0 - GRAVITY * support * total / trunk } else { 0.0 }
+    let water = r.water.to_f64()
+    let pin = d3(r.pin)
+    let pin_k = r.pin_k.to_f64()
+    let sweeps: u32 = if r.ke > 250.0 { 3 } else { 1 }
+    let tilt = 1.0 - 3.0 * h * dmin(1.0, upright * 0.05)
+    // muscles this step: compliance, 0 = slack
+    let tone: [f64; 14] = [0.0; 14]
+    let damp: [f64; 14] = [0.0; 14]
+    let goal: [D4; 14] = [D4 {}; 14]
+    for j in 1u64..14 {
+        let t = r.tone[j].to_f64()
+        let k = t * r.link[j].k * s2
+        if k > 0.02 { tone[j] = 1.0 / (h * h) / k }
+        goal[j] = d4(r.target[j])
+        damp[j] = (r.link[j].c * r.damp.to_f64() * (1.0 + 2.5 * dmin(1.0, t)) + old * 0.6) * s2 * h
+    }
+    for step in 0u64..nf.to_u64() {
+        for b in 0u64..14 {
+            if !r.has(b) { continue }
+            let v = r.v[b]
+            let w = r.w[b]
+            let p = r.p[b]
+            let q = r.q[b]
+            let g = GRAVITY + (if b < 3 { lift } else { 0.0 })
+            if p.y < water {
+                g = g * 0.25
+                v = D3 { x: v.x * (1.0 - 3.0 * h), y: v.y * (1.0 - 4.0 * h), z: v.z * (1.0 - 3.0 * h) }
+            }
+            v = D3 { x: v.x * dl, y: v.y * dl + g * h, z: v.z * dl }
+            w = w.mul(da)
+            if upright > 0.0 && b < 3 {
+                let t = q.rot(D3 { x: 0.0, y: 1.0, z: 0.0 })
+                w.x = (w.x - t.z * upright * h) * tilt
+                w.z = (w.z + t.x * upright * h) * tilt
+            }
+            if r.pinned == b.to_i32() { v = v.mad(pin.sub(p), pin_k * h) }
+            r.pp[b] = p
+            r.qp[b] = q
+            r.v[b] = v
+            r.w[b] = w
+            r.p[b] = p.mad(v, h)
+            r.q[b] = q.spun(w.mul(h))
+        }
+        r.axes(rig)
+        for j in 1u64..14 {
+            if !r.link[j].on { continue }
+            if tone[j] > 0.0 { r.muscle(j, goal[j], tone[j]) }
+            r.limits(j)
+        }
+        r.self_collide(rig, h)
+        r.contacts(h)
+        // there and back again keeps limbs from stretching under contact
+        for sw in 0..sweeps {
+            for j in 1u64..14 { r.attach(j) }
+            for j in 0u64..13 { r.attach(13 - j) }
+        }
+        for b in 0u64..14 {
+            if !r.has(b) { continue }
+            let v = r.p[b].sub(r.pp[b]).mul(ih)
+            let d = r.q[b].mulc(r.qp[b])
+            let w = D3 { x: d.x, y: d.y, z: d.z }.mul(if d.w < 0.0 { -2.0 * ih } else { 2.0 * ih })
+            let v2 = v.dot(v)
+            if v2 > 324.0 { v = v.mul(18.0 / v2.sqrt()) }
+            let w2 = w.dot(w)
+            if w2 > 625.0 { w = w.mul(25.0 / w2.sqrt()) }
+            r.v[b] = v
+            r.w[b] = w
+        }
+        for j in 1u64..14 {
+            if !r.link[j].on { continue }
+            let a = r.link[j].a
+            let n = r.w[j].sub(r.w[a])
+            let l = n.length()
+            if l < 0.000001 { continue }
+            n = n.mul(1.0 / l)
+            let ia = r.m[a].iinv(r.u[a], n)
+            let ib = r.m[j].iinv(r.u[j], n)
+            let c = damp[j]
+            let k = l * c / (1.0 + c * n.dot(ia.add(ib)))
+            r.w[a] = r.w[a].mad(ia, k)
+            r.w[j] = r.w[j].mad(ib, 0.0 - k)
+        }
+    }
+    r.bounds()
+    r.max_err = 0.0
+    for j in 1u64..14 {
+        if !r.link[j].on { continue }
+        let l = r.link[j]
+        let e = (r.p[j].add(r.q[j].rot(l.rb)).sub(r.p[l.a]).sub(r.q[l.a].rot(l.ra)).length() / (rig.len[j] * r.scale).to_f64()).to_f32()
+        if e > r.max_err {
+            r.max_err = e
+            r.err_j = j
+        }
+    }
+    let mv: f64 = 0.0
+    let sum: f64 = 0.0
+    for b in 0u64..14 {
+        if !r.has(b) { continue }
+        let v2 = r.v[b].dot(r.v[b])
+        let w2 = r.w[b].dot(r.w[b])
+        mv = dmax(mv, dmax(v2, 0.02 * w2))
+        sum = sum + v2 + w2
+    }
+    if !sum.is_finite() {
+        r.recover()
+        return
+    }
+    r.ke = r.kinetic()
+    r.calm = if mv < (if age > 5.0 { 0.02 } else { 0.006 }) && r.grounded > 0 { r.calm + dt } else { 0.0 }
+    if (r.calm > 0.35 && age > 0.8) || age > 14.0 {
+        r.asleep = true
+        for b in 0u64..14 {
+            r.v[b] = D3 {}
+            r.w[b] = D3 {}
+        }
+    }
+}
+@cold fn Ragdoll.recover(mut r: Ragdoll) {
+    for b in 0u64..14 {
+        let p = r.p[b]
+        let o = r.pp[b]
+        if !p.x.is_finite() { p.x = if o.x.is_finite() { o.x } else { r.c.x.to_f64() } }
+        if !p.y.is_finite() { p.y = if o.y.is_finite() { o.y } else { 0.0 } }
+        if !p.z.is_finite() { p.z = if o.z.is_finite() { o.z } else { 0.0 } }
+        r.p[b] = p
+        r.v[b] = D3 {}
+        r.w[b] = D3 {}
+        let q = r.q[b]
+        if !(q.x + q.y + q.z + q.w).is_finite() { r.q[b] = D4 {} }
+    }
+}
+@inline fn Ragdoll.attach(mut r: Ragdoll, j: u64) {
+    if !r.link[j].on { return }
+    let a = r.link[j].a
+    let qa = r.q[a]
+    let qb = r.q[j]
+    let pa = r.p[a]
+    let pb = r.p[j]
+    let ra = qa.rot(r.link[j].ra)
+    let rb = qb.rot(r.link[j].rb)
+    let n = pb.add(rb).sub(pa).sub(ra)
+    let l = n.length()
+    if l < 0.0000001 { return }
+    n = n.mul(1.0 / l)
+    let ca = ra.cross(n)
+    let cb = rb.cross(n)
+    let ma = r.m[a]
+    let mb = r.m[j]
+    let ia = ma.iinv(r.u[a], ca)
+    let ib = mb.iinv(r.u[j], cb)
+    let k = l / (ma.w + mb.w + ca.dot(ia) + cb.dot(ib))
+    r.p[a] = pa.mad(n, k * ma.w)
+    r.p[j] = pb.mad(n, 0.0 - k * mb.w)
+    r.q[a] = qa.spun(ia.mul(k))
+    r.q[j] = qb.spun(ib.mul(0.0 - k))
+}
+@inline fn Ragdoll.muscle(mut r: Ragdoll, j: u64, goal: D4, alpha: f64) {
+    let a = r.link[j].a
+    let d = r.q[a].mul(goal).mulc(r.q[j])
+    let sg: f64 = if d.w < 0.0 { -1.0 } else { 1.0 }
+    let n = D3 { x: d.x * sg, y: d.y * sg, z: d.z * sg }
+    let s = n.length()
+    let l: f64 = if s < 0.0000001 { 2.0 * s } else { 2.0 * s.atan2(d.w * sg) }
+    if l < 0.00001 { return }
+    r.angular(a, j, n.mul(1.0 / s), l, alpha)
+}
+@inline fn Ragdoll.limits(mut r: Ragdoll, j: u64) {
+    let k = r.link[j]
+    let s = r.slack[j]
+    let c = r.q[k.a].rot(k.cx)
+    let x = r.q[j].rot(k.ax)
+    let n = x.cross(c)
+    let sl = n.length()
+    if sl > 0.000001 {
+        let an = sl.atan2(c.dot(x))
+        let lim: f64 = if k.hinge { 0.0 } else { k.cone + s.cone }
+        if an > lim {
+            r.angular(k.a, j, n.mul(1.0 / sl), an - lim, 0.0)
+            c = r.q[k.a].rot(k.cx)
+            x = r.q[j].rot(k.ax)
+        }
+    }
+    let t = twist(k, r.q[k.a], r.q[j], c, x)
+    let lo = k.lo - s.lo
+    let hi = k.hi + s.hi
+    let e: f64 = if t.angle < lo { lo - t.angle } else { if t.angle > hi { hi - t.angle } else { 0.0 } }
+    if e != 0.0 { r.angular(k.a, j, t.axis, dclamp(e, -0.35, 0.35), 0.0) }
+}
+fn Ragdoll.contacts(mut r: Ragdoll, h: f64) {
+    let rec = 1.6 * h
+    let mu = r.mu.to_f64()
+    for i in 0u64..18 {
+        let t = r.touch[i]
+        if t.on0 { r.contact(t, t.n0, t.d0 + t.r, rec, mu) }
+        if t.on1 { r.contact(t, t.n1, t.d1 + t.r, rec, mu) }
+    }
+}
+@inline fn Ragdoll.contact(mut r: Ragdoll, t: Touch, n: D3, d: f64, rec: f64, mu: f64) {
+    let b = t.b
+    let o = r.q[b].rot(t.o)
+    let g = n.dot(r.p[b].add(o)) - d
+    if g >= 0.0 { return }
+    let gp = n.dot(r.pp[b].add(r.qp[b].rot(t.o))) - d
+    let dn = dmin(0.0, gp + rec) - g
+    if dn <= 0.0 { return }
+    let a = o.mad(n, 0.0 - t.r)
+    let ln = r.push(b, n, a, dn, 1.0e9)
+    // friction: undo the slip since the start of the sub-step, at most mu * the normal correction
+    let q = r.q[b].mulc(r.qp[b])
+    let w = D3 { x: q.x, y: q.y, z: q.z }.mul(if q.w < 0.0 { -2.0 } else { 2.0 })
+    let m = r.p[b].sub(r.pp[b]).add(w.cross(a))
+    m = m.mad(n, 0.0 - m.dot(n))
+    let l = m.length()
+    if l > 0.00000001 {
+        let _ = r.push(b, m.mul(-1.0 / l), a, l, ln * mu)
+    }
+}
+@inline fn Ragdoll.push(mut r: Ragdoll, b: u64, n: D3, a: D3, c: f64, max: f64) -> f64 {
+    let x = a.cross(n)
+    let m = r.m[b]
+    let i = m.iinv(r.u[b], x)
+    let k = dmin(max, c / (m.w + x.dot(i)))
+    r.p[b] = r.p[b].mad(n, k * m.w)
+    r.q[b] = r.q[b].spun(i.mul(k))
+    k
+}
+/// capsule against capsule, soft (10 % per sub-step) so that it never fights the joints
+fn Ragdoll.self_collide(mut r: Ragdoll, rig: Rig, h: f64) {
+    let sc = r.scale.to_f64()
+    for i in 0u64..26 {
+        let a = PAIRS[i * 2].to_u64()
+        let b = PAIRS[i * 2 + 1].to_u64()
+        if !r.has(a) || !r.has(b) { continue }
+        let gap = (r.seg[a].r + r.seg[b].r) * 0.88
+        let d = r.p[a].sub(r.p[b])
+        let reach = (rig.len[a] + rig.len[b]).to_f64() * 0.6 * sc + gap
+        if d.dot(d) > reach * reach { continue }
+        let a0 = r.q[a].rot(r.seg[a].a)
+        let u = r.q[a].rot(r.seg[a].e)
+        let b0 = r.q[b].rot(r.seg[b].a)
+        let v = r.q[b].rot(r.seg[b].e)
+        let w = d.add(a0).sub(b0)
+        let uu = u.dot(u) + 0.000000001
+        let vv = v.dot(v) + 0.000000001
+        let uv = u.dot(v)
+        let uw = u.dot(w)
+        let vw = v.dot(w)
+        let den = uu * vv - uv * uv
+        let s = dclamp(if den > 0.0000001 { (uv * vw - vv * uw) / den } else { 0.5 }, 0.0, 1.0)
+        let t = (uv * s + vw) / vv
+        if t < 0.0 {
+            t = 0.0
+            s = dclamp(0.0 - uw / uu, 0.0, 1.0)
+        } else {
+            if t > 1.0 {
+                t = 1.0
+                s = dclamp((uv - uw) / uu, 0.0, 1.0)
+            }
+        }
+        let n = w.mad(u, s).mad(v, 0.0 - t)
+        let l = n.length()
+        if l >= gap || l < 0.00001 { continue }
+        n = n.mul(1.0 / l)
+        let ca = a0.mad(u, s).cross(n)
+        let cb = b0.mad(v, t).cross(n)
+        let ma = r.m[a]
+        let mb = r.m[b]
+        let ia = ma.iinv(r.u[a], ca)
+        let ib = mb.iinv(r.u[b], cb)
+        let k = dmin((gap - l) * 0.1, 1.2 * h) / (ma.w + mb.w + ca.dot(ia) + cb.dot(ib))
+        r.p[a] = r.p[a].mad(n, k * ma.w)
+        r.p[b] = r.p[b].mad(n, 0.0 - k * mb.w)
+        r.q[a] = r.q[a].spun(ia.mul(k))
+        r.q[b] = r.q[b].spun(ib.mul(0.0 - k))
+    }
+}
+pub fn Ragdoll.collider(r: Ragdoll, rig: Rig) -> Collider {
+    let c = Collider { c: r.c, mask: r.mask }
+    for b in 0u64..14 { c.seg[b] = Seg { a: r.p[b].add(r.q[b].rot(r.seg[b].a)), e: r.q[b].rot(r.seg[b].e), r: r.seg[b].r } }
+    c
+}
+fn Ragdoll.kinetic(r: Ragdoll) -> f64 {
+    let e: f64 = 0.0
+    for b in 0u64..14 {
+        if r.has(b) { e = e + 0.5 * r.v[b].dot(r.v[b]) / r.m[b].w + 0.5 * r.w[b].dot(r.w[b]) / r.m[b].it }
+    }
+    e
+}
+/// kinetic energy (J)
+pub fn Ragdoll.energy(r: Ragdoll) -> f32 { r.kinetic().to_f32() }

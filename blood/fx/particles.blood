@@ -1,0 +1,163 @@
+/// The GPU half of the particle system: spawn, simulate, light, sort, draw. Port of src/engine/passes/particles.ts.
+namespace fx
+
+struct Particles {
+    spawn: u32 = 0
+    simulate: u32 = 0
+    light: u32 = 0
+    sort: u32 = 0
+    draw_small: u32 = 0
+    draw_sorted: u32 = 0
+    cl: u32 = 0
+    rl: u32 = 0
+    ub: u32 = 0
+    parts: u32 = 0
+    spawns: u32 = 0
+    order: u32 = 0
+    lit: u32 = 0
+    /// rgba8 at render size: r = TAA reactive, g = heat shimmer
+    mask: gfx.Tex = gfx.Tex {}
+    cbg: u32 = 0
+    rbg: u32 = 0
+    /// fog volume `rbg` was made with
+    rkey: u32 = 0
+    desc: [u32; 2] = [0; 2]
+    head: [u32; 8] = [0; 8]
+}
+
+fn sprite_pipeline(entry: str, layout: u32, module: u32) -> u32 needs { host.Js } {
+    let over = "{\"srcFactor\":\"one\",\"dstFactor\":\"one-minus-src-alpha\",\"operation\":\"add\"}"
+    let sum = "{\"srcFactor\":\"one\",\"dstFactor\":\"one\",\"operation\":\"add\"}"
+    host.Js.gpu_make(host.MK_RENDER_PIPELINE_ASYNC, "{\"label\":\"fx.$entry\",\"layout\":\"@$layout\",\"vertex\":{\"module\":\"@$module\",\"entryPoint\":\"$entry\"},\"primitive\":{\"topology\":\"triangle-strip\"},\"depthStencil\":{\"format\":\"depth32float\",\"depthWriteEnabled\":false,\"depthCompare\":\"greater-equal\"},\"fragment\":{\"module\":\"@$module\",\"entryPoint\":\"fs\",\"targets\":[{\"format\":\"rgba16float\",\"writeMask\":7,\"blend\":{\"color\":$over,\"alpha\":$over}},{\"format\":\"rgba8unorm\",\"blend\":{\"color\":$sum,\"alpha\":$sum}}]}}")
+}
+fn Particles.start(mut p: Particles, mut g: gfx.Gpu, c: gfx.PassCtx) needs { host.Js } {
+    let m = g.shader("particles", "particles", [])
+    p.ub = uniform(mut g, "fx.sim", 32 + 48 * 80)
+    host.Js.gpu_write_f32(p.ub, 32, kind_table())
+    p.parts = g.buffer("fx.parts", TOTAL * 96, host.B_STORAGE)
+    p.spawns = g.buffer("fx.spawn", MAXSPAWN * 112, host.B_STORAGE)
+    p.order = g.buffer("fx.order", SORTED * 4, host.B_STORAGE)
+    p.lit = g.buffer("fx.lit", TOTAL * 32, host.B_STORAGE)
+    let l = gfx.Layout {}
+    l.buf(0, host.S_COMPUTE, "uniform")
+    l.buf(1, host.S_COMPUTE, "storage")
+    l.buf(2, host.S_COMPUTE, "read-only-storage")
+    l.buf(3, host.S_COMPUTE, "storage")
+    l.buf(4, host.S_COMPUTE, "storage")
+    l.tex(5, host.S_COMPUTE, "depth", "2d")
+    l.tex(6, host.S_COMPUTE, "float", "2d")
+    p.cl = l.make("fx.compute")
+    let both = host.S_VERTEX | host.S_FRAGMENT
+    let r = gfx.Layout {}
+    r.buf(0, both, "uniform")
+    r.buf(10, both, "read-only-storage")
+    r.buf(11, both, "read-only-storage")
+    r.buf(12, both, "read-only-storage")
+    r.tex(13, host.S_FRAGMENT, "float", "2d-array")
+    r.tex(14, host.S_VERTEX, "float", "3d")
+    r.buf(15, host.S_VERTEX, "uniform")
+    r.tex(16, host.S_FRAGMENT, "depth", "2d")
+    r.buf(17, host.S_FRAGMENT, "read-only-storage")
+    p.rl = r.make("fx.draw")
+    let clay = gfx.pipeline_layout([c.scene_bgl, p.cl])
+    let rlay = gfx.pipeline_layout([c.scene_bgl, p.rl])
+    p.spawn = gfx.compute_pipeline("fx.spawn", clay, m, "spawn")
+    p.simulate = gfx.compute_pipeline("fx.simulate", clay, m, "simulate")
+    p.light = gfx.compute_pipeline("fx.light", clay, m, "light")
+    p.sort = gfx.compute_pipeline("fx.sort", clay, m, "sort")
+    p.draw_small = sprite_pipeline("vsSmall", rlay, m)
+    p.draw_sorted = sprite_pipeline("vsSorted", rlay, m)
+    host.Js.drop(clay)
+    host.Js.drop(rlay)
+    host.Js.drop(m)
+}
+fn Particles.pass_desc(p: Particles, c: gfx.PassCtx, color: u32) -> u32 needs { host.Js } {
+    host.Js.desc("{\"label\":\"particles\",\"colorAttachments\":[{\"view\":\"@$color\",\"loadOp\":\"load\",\"storeOp\":\"store\"},{\"view\":\"@${p.mask.view}\",\"loadOp\":\"clear\",\"clearValue\":[0,0,0,0],\"storeOp\":\"store\"}],\"depthStencilAttachment\":{\"view\":\"@${c.res.t[gfx.R_DEPTH].view}\",\"depthReadOnly\":true}}")
+}
+fn Particles.resize(mut p: Particles, mut g: gfx.Gpu, c: gfx.PassCtx) needs { host.Js } {
+    host.release(mut p.cbg)
+    host.release(mut p.rbg)
+    p.rkey = 0
+    drop_all(mut p.desc)
+    g.drop_texture(mut p.mask, "rgba8unorm")
+    p.mask = g.texture("fxMask", c.width, c.height, 1, 1, "rgba8unorm", host.T_RENDER | host.T_BIND)
+    let k = gfx.Group {}
+    k.buf(0, p.ub)
+    k.buf(1, p.parts)
+    k.buf(2, p.spawns)
+    k.buf(3, p.order)
+    k.buf(4, p.lit)
+    k.res(5, c.res.t[gfx.R_DEPTH].view)
+    k.res(6, c.res.t[gfx.R_NORMAL].view)
+    p.cbg = k.make("fx.compute", p.cl)
+    p.desc = [p.pass_desc(c, c.res.t[gfx.R_HDR].view), p.pass_desc(c, c.res.t[gfx.R_HDR2].view)]
+}
+/// counts and steps for the shaders
+fn Particles.fill(mut p: Particles, s: Sim) {
+    let p2: u32 = 2
+    while p2 < s.n_a { p2 = p2 << 1 }
+    p.head = [s.n_a, s.n_b, s.n_spawn, p2, s.step.to_bits(), core.clamp(s.raw_dt, 0.004166667, 0.016666668).to_bits(), SORTED, 0]
+}
+fn Particles.encode(mut p: Particles, mut s: Sim, mut g: gfx.Gpu, enc: u32, mut fr: gfx.Frame, atlas: u32, exposure: u32) needs { host.Js } {
+    if s.stale {
+        host.Js.enc_clear_buffer(enc, p.parts, 0, TOTAL * 96)
+        s.stale = false
+    }
+    let ns = s.n_spawn
+    if ns > 0 { host.Js.gpu_write_f32(p.spawns, 0, s.spawn[0..ns.to_u64() * SSZ]) }
+    p.fill(s)
+    s.n_spawn = 0
+    host.Js.gpu_write_u32(p.ub, 0, p.head)
+    let live = s.n_a + s.n_b
+    if live > 0 {
+        let n = div_up(live, 64)
+        let c = host.Js.begin_compute(enc, "particles", g.timer.query_set, g.timer.pass("particles"))
+        host.Js.pass_group(c, 0, fr.scene)
+        host.Js.pass_group(c, 1, p.cbg)
+        if ns > 0 {
+            host.Js.pass_pipeline(c, p.spawn)
+            host.Js.pass_dispatch(c, div_up(ns, 64), 1, 1)
+        }
+        host.Js.pass_pipeline(c, p.simulate)
+        host.Js.pass_dispatch(c, n, 1, 1)
+        host.Js.pass_pipeline(c, p.light)
+        host.Js.pass_dispatch(c, n, 1, 1)
+        if s.n_a > 0 {
+            host.Js.pass_pipeline(c, p.sort)
+            host.Js.pass_dispatch(c, 1, 1, 1)
+        }
+        host.Js.pass_end(c)
+    }
+    let can = live > 0 && fr.fog_volume != 0 && fr.fog_params != 0
+    if can && (p.rbg == 0 || p.rkey != fr.fog_volume) {
+        host.release(mut p.rbg)
+        p.rkey = fr.fog_volume
+        let k = gfx.Group {}
+        k.buf(0, p.ub)
+        k.buf(10, p.parts)
+        k.buf(11, p.order)
+        k.buf(12, p.lit)
+        k.res(13, atlas)
+        k.res(14, fr.fog_volume)
+        k.buf(15, fr.fog_params)
+        k.res(16, fr.res.t[gfx.R_DEPTH].view)
+        k.buf(17, exposure)
+        p.rbg = k.make("fx.draw", p.rl)
+    }
+    // also with nothing to draw: it clears the mask
+    let r = host.Js.begin_render(enc, p.desc[fr.color - gfx.R_HDR], g.timer.query_set, g.timer.pass("particles"))
+    host.Js.pass_viewport(r, 0.0, 0.0, fr.w.to_f32(), fr.h.to_f32())
+    if can {
+        host.Js.pass_group(r, 0, fr.scene)
+        host.Js.pass_group(r, 1, p.rbg)
+        if s.n_b > 0 {
+            host.Js.pass_pipeline(r, p.draw_small)
+            host.Js.pass_draw(r, 4, s.n_b, 0, 0)
+        }
+        if s.n_a > 0 {
+            host.Js.pass_pipeline(r, p.draw_sorted)
+            host.Js.pass_draw(r, 4, s.n_a, 0, 0)
+        }
+    }
+    host.Js.pass_end(r)
+}

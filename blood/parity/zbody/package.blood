@@ -1,0 +1,6 @@
+Package {
+    name: "parity_zbody"
+    src: "."
+    deps: [Dep { name: "core", allow_ffi: true }, Dep { name: "model", allow_ffi: true }, Dep { name: "physics", allow_ffi: true }, Dep { name: "zbody", allow_ffi: true }]
+    ffi: Ffi { symbols: ["pz_*"] }
+}

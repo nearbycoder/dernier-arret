@@ -1,0 +1,195 @@
+/// Score rolls like a split-flap counter; the combo is the line bullet in front of it. Port of src/ui/hud/score.ts.
+namespace ui
+
+const CELLS: u64 = 7
+const FLAP_H: f64 = 58.0
+const RING: f64 = 282.7433388230814
+const CRACKS: str = "<svg class=\"crack\" viewBox=\"0 0 100 100\"><path d=\"M52 2 L46 24 L58 38 L43 55 L55 72 L48 98 M58 38 L82 30 M43 55 L16 62 M46 24 L24 16\" /></svg>"
+
+struct Score {
+    bullet: El = El {}
+    disc: u32 = 0
+    num: El = El {}
+    ring: u32 = 0
+    cells: Vec<El> = []
+    strips: Vec<u32> = []
+    chain: El = El {}
+    chain_n: El = El {}
+    gain: El = El {}
+    pos: [f64; 7] = [0.0; 7]
+    tgt: [f64; 7] = [0.0; 7]
+    vel: [f64; 7] = [0.0; 7]
+    drawn: [f64; 7] = [-1.0; 7]
+    total: u32 = 0
+    mult: f32 = 1.0
+    win: f64 = 1.0
+    left: f64 = 0.0
+    last_ring: i32 = -1
+    pend: i64 = 0
+    pend_t: f32 = 0.0
+    tick: f32 = 0.0
+}
+
+fn Score.init(mut s: Score, hud: u32) needs { host.Js } {
+    let strip = "<span class='cell'><span class='strip'><i>0</i><i>1</i><i>2</i><i>3</i><i>4</i><i>5</i><i>6</i><i>7</i><i>8</i><i>9</i><i>0</i></span></span>".repeat(CELLS)
+    let e = build(hud, "<section class='score' aria-label='Score'>\n    <div class='bullet' data-idle='1'><svg class='ring' viewBox='0 0 100 100'><circle class='rt' cx='50' cy='50' r='45'/><circle class='rv' cx='50' cy='50' r='45' stroke-dasharray='$RING'/></svg><div class='disc'><b>×1</b></div></div>\n    <div class='sc-r'><div class='flaps'>$strip</div>\n    <div class='sc-sub'><span class='chain'><b>0</b> <em>chained</em></span><span class='gain'></span></div></div></section>")
+    s.bullet = at(e, ".bullet")
+    s.disc = host.Js.dom_query(e, ".disc")
+    s.num = at(e, ".disc b")
+    s.num.text("×1")
+    s.ring = host.Js.dom_query(e, ".rv")
+    for i in 0..CELLS {
+        let c = at(e, ".cell:nth-child(${CELLS - i})")
+        s.strips.push(host.Js.dom_query(c.h, ".strip"))
+        s.cells.push(move c)
+    }
+    s.chain = at(e, ".chain")
+    s.chain_n = at(e, ".chain b")
+    s.gain = at(e, ".gain")
+    host.Js.drop(e)
+    s.set_total(0, true)
+}
+
+fn Score.set_total(mut s: Score, v: u32, instant: bool) needs { host.Js } {
+    let q = if v > 9999999 { 9999999u32 } else { v }
+    s.total = q
+    for i in 0..CELLS {
+        // absolute count, so every digit keeps rolling forward
+        let t = q.to_f64()
+        s.tgt[i] = t
+        if instant { s.pos[i] = t } else { if (t - s.pos[i]).abs() > 12.0 { s.pos[i] = t - 12.0 } }
+        s.cells[i].flag(0, "lead", q == 0 && i > 0)
+        q = q / 10
+    }
+}
+
+fn Score.paint(s: Score, mult: f32) needs { host.Js } {
+    let c = tier_of(mult)
+    host.Js.dom_style(s.disc, "background", TIERS[c].bg)
+    host.Js.dom_style(s.disc, "color", TIERS[c].fg)
+}
+
+fn Score.shatter(s: Score, mut k: Kit, chain: u32) needs { host.Js } {
+    if !k.reduced {
+        let c = tier_of(s.mult)
+        for i in 0u64..2 {
+            let half = build(s.bullet.h, "<div class='disc shard ${if i == 0 { "a" } else { "b" }}' style='background:${TIERS[c].bg};color:${TIERS[c].fg}'><b>${s.num.t}</b>$CRACKS</div>")
+            let m = if i == 0 { "-" } else { "" }
+            k.leave(half, "[{\"transform\":\"translate3d(0,0,0)\",\"opacity\":1,\"offset\":0},{\"transform\":\"translate3d(${m}2px,1px,0) rotate(${m}2deg)\",\"opacity\":1,\"offset\":0.22,\"easing\":\"cubic-bezier(.5,0,.9,.5)\"},{\"transform\":\"translate3d(${m}26px,190px,0) rotate(${m}58deg)\",\"opacity\":0}]", Opt { dur: 820.0, fill: "forwards" })
+        }
+    }
+    k.sfx("comboBreak", chain.to_f32())
+}
+
+fn Score.on_score(mut s: Score, k: Kit, delta: i32, total: u32) needs { host.Js } {
+    s.set_total(total, false)
+    s.pend = if s.pend_t > 0.0 { s.pend + delta.to_i64() } else { delta.to_i64() }
+    s.pend_t = 1.1
+    s.gain.text("+${fmt(s.pend)}")
+    k.anim(s.gain.h, "[{\"transform\":\"translateY(9px)\",\"opacity\":0.2},{\"transform\":\"none\",\"opacity\":1}]", Opt { dur: 140.0, easing: "ease-out" })
+    host.Js.dom_style(s.gain.h, "opacity", "1")
+}
+
+fn Score.on_combo(mut s: Score, mut k: Kit, mult: f32, chain: u32, window: f32, left: f32) needs { host.Js } {
+    let up = mult > s.mult
+    let down = mult < s.mult && chain > 0
+    let changed = mult != s.mult
+    s.win = if window != 0.0 { window.to_f64() } else { 1.0 }
+    s.left = left.to_f64()
+    s.mult = mult
+    let word = js32(mult)
+    if changed {
+        s.paint(mult)
+        host.Js.dom_style(s.ring, "stroke", TIERS[tier_of(mult)].bg)
+        s.num.text("×${word.replace(".", ",")}")
+    }
+    s.bullet.flag(0, "on", mult > 1.0 || chain > 0)
+    s.bullet.flag(1, "long", word.len() > 1)
+    s.chain.flag(0, "on", chain > 1)
+    s.chain_n.text("$chain")
+    if down {
+        // a hit costs one line
+        k.anim(s.bullet.h, "[{\"transform\":\"none\"},{\"transform\":\"translate3d(-6px,5px,0) rotate(-12deg)\",\"offset\":0.2},{\"transform\":\"translate3d(4px,2px,0) rotate(7deg)\",\"offset\":0.5},{\"transform\":\"none\"}]", Opt { dur: 260.0 })
+        k.sfx("comboBreak", chain.to_f32())
+        return
+    }
+    if up {
+        let q = 1.0 + 0.16 + std.f64.min(0.34, tier_of(mult).to_f64() * 0.04)
+        k.anim(s.bullet.h, "[{\"transform\":\"scale(1)\"},{\"transform\":\"scale(${js(q)}) rotate(-7deg)\",\"offset\":0.16},{\"transform\":\"scale(${js(q * 0.96)}) rotate(6deg)\",\"offset\":0.3},{\"transform\":\"scale(${js(1.0 + (q - 1.0) * 0.4)}) rotate(-3deg)\",\"offset\":0.48},{\"transform\":\"scale(.97)\",\"offset\":0.72},{\"transform\":\"none\"}]", Opt { dur: 460.0, easing: "ease-out" })
+        if !k.reduced {
+            let w = put(s.bullet.h, "div", "wave", "")
+            host.Js.dom_style(w, "border-color", TIERS[tier_of(mult)].bg)
+            k.leave(w, "[{\"transform\":\"scale(.9)\",\"opacity\":0.9},{\"transform\":\"scale(2.1)\",\"opacity\":0}]", Opt { dur: 520.0, easing: "cubic-bezier(.1,.7,.3,1)" })
+        }
+        k.sfx("comboUp", mult)
+        return
+    }
+    if s.left >= s.win * 0.98 { k.anim(s.disc, "[{\"transform\":\"scale(1.09)\"},{\"transform\":\"none\"}]", Opt { dur: 150.0, easing: "ease-out" }) }
+}
+
+fn Score.on_combo_end(mut s: Score, mut k: Kit, mult: f32, chain: u32) needs { host.Js } {
+    if mult > 1.0 { s.shatter(mut k, chain) }
+    s.mult = 1.0
+    s.left = 0.0
+    s.paint(1.0)
+    s.num.text("×1")
+    s.bullet.flag(0, "on", false)
+    s.bullet.flag(1, "long", false)
+    s.chain.flag(0, "on", false)
+    if mult > 1.0 { k.anim(s.disc, "[{\"transform\":\"scale(.4)\",\"opacity\":0},{\"transform\":\"scale(.4)\",\"opacity\":0,\"offset\":0.4},{\"transform\":\"none\",\"opacity\":1}]", Opt { dur: 620.0, easing: "cubic-bezier(.2,1.5,.4,1)" }) }
+}
+
+fn Score.update(mut s: Score, mut k: Kit, score: u32, dt: f32, sim: f32) needs { host.Js } {
+    if score != s.total && s.pend_t <= 0.0 { s.set_total(score, score < s.total) }
+    let h = clamp(dt.to_f64(), 0.0, 1.0 / 30.0)
+    for i in 0..CELLS {
+        let d = s.tgt[i] - s.pos[i]
+        if d != 0.0 || s.vel[i] != 0.0 {
+            // critically damped-ish spring with a hair of overshoot
+            if k.reduced {
+                s.pos[i] = s.tgt[i]
+                s.vel[i] = 0.0
+            } else {
+                s.vel[i] = s.vel[i] + (d * 210.0 - s.vel[i] * 23.0) * h
+                s.pos[i] = s.pos[i] + s.vel[i] * h
+                if (s.tgt[i] - s.pos[i]).abs() < 0.004 && s.vel[i].abs() < 0.05 {
+                    s.pos[i] = s.tgt[i]
+                    s.vel[i] = 0.0
+                }
+            }
+        }
+        if s.drawn[i] != s.pos[i] {
+            s.drawn[i] = s.pos[i]
+            let p = s.pos[i]
+            let m = p - (p / 10.0).floor() * 10.0
+            host.Js.dom_style(s.strips[i], "transform", "translate3d(0,${fixed(0.0 - m * FLAP_H, 1)}px,0)")
+        }
+    }
+    if s.pend_t > 0.0 {
+        s.pend_t = s.pend_t - dt
+        if s.pend_t <= 0.0 { host.Js.dom_style(s.gain.h, "opacity", "0") }
+    }
+    if s.left > 0.0 { s.left = std.f64.max(0.0, s.left - sim.to_f64()) }
+    let f = clamp1(s.left / s.win)
+    let q = round(f * 240.0).to_i32()
+    let hot = f < 0.3 && f > 0.0 && s.mult > 1.0
+    if q != s.last_ring {
+        s.last_ring = q
+        host.Js.dom_style(s.ring, "stroke-dashoffset", js(RING * (1.0 - f)))
+        s.bullet.flag(2, "hot", hot)
+    }
+    if hot {
+        s.tick = s.tick - dt
+        if s.tick <= 0.0 {
+            s.tick = 0.16 + f.to_f32() * 0.5
+            k.sfx("tick", s.left.to_f32())
+        }
+    }
+}
+
+fn Score.reset(mut s: Score, mut k: Kit) needs { host.Js } {
+    s.set_total(0, true)
+    s.on_combo_end(mut k, 1.0, 0)
+    s.pend_t = 0.0
+    host.Js.dom_style(s.gain.h, "opacity", "0")
+}

@@ -1,0 +1,74 @@
+/// The walkers of src/game/__tests__/level.test.ts, for parity/physics/level.mjs.
+namespace parity_physics
+
+/// q: 4 numbers per walker (feet, body height); out: 5 per walker: 1 arrived / 0 stuck / -1 no path, seconds, where. The nav's target must be set to `t`
+@export("pp_walk")
+pub fn pp_walk(hw: u64, hn: u64, q: [f32], t: [f32], mut out: [f32]) {
+    let .Some(b) = std.hot.try_box_take<WBox>(hw) else { return }
+    let .Some(n) = std.hot.try_box_take<NBox>(hn) else { return }
+    let goal = core.v3_from(t, 0)
+    for k in 0..q.len() / 4 {
+        let p = core.v3_from(q, k * 4)
+        p.y = b.w.ground_height(p.x, p.z, p.y + 0.3) ?? p.y
+        let vy: f32 = 0.0
+        let i: u64 = 0
+        let r: f32 = 0.0
+        while i < 5400 {
+            let .Some(s) = n.n.sample(p) else {
+                r = -1.0
+                break
+            }
+            if p.dist_xz(goal) < 0.7 {
+                r = 1.0
+                break
+            }
+            i = i + 1
+            if s.link is .Some(l) {
+                if l.from.dist_xz(p) < 0.4 {
+                    p = l.to
+                    vy = 0.0
+                    continue
+                }
+            }
+            vy = vy - 15.0 / 60.0
+            let m = b.w.move_capsule(p, 0.27, q[k * 4 + 3], core.v3(s.dir_x * 2.4 / 60.0, vy / 60.0, s.dir_z * 2.4 / 60.0), 0.38)
+            p = m.pos
+            if m.grounded { vy = 0.0 }
+        }
+        out[k * 5] = r
+        out[k * 5 + 1] = i.to_f32() / 60.0
+        p.put(mut out, k * 5 + 2)
+    }
+    std.hot.box_put<WBox>(hw, move b)
+    std.hot.box_put<NBox>(hn, move n)
+}
+
+/// a player running at random from `runs` random points; returns how many left the playable area
+@export("pp_escape")
+pub fn pp_escape(hw: u64, hn: u64, runs: u32) -> u32 {
+    let .Some(b) = std.hot.try_box_take<WBox>(hw) else { return 9999 }
+    let .Some(n) = std.hot.try_box_take<NBox>(hn) else { return 9999 }
+    let rng = core.Rng.new(9)
+    let bad: u32 = 0
+    for k in 0..runs {
+        let p = n.n.random_point(mut rng)
+        if p.z.abs() > 36.0 || p.y > 0.4 { continue }
+        let vy: f32 = 0.0
+        let out = false
+        for j in 0u64..5 {
+            let a = rng.next() * 6.283
+            let v = 6.0 + rng.next() * 6.0
+            for i in 0u64..40 {
+                vy = vy - 15.0 / 60.0
+                let m = b.w.move_capsule(p, 0.3, 1.76, core.v3(a.cos() * v / 60.0, vy / 60.0, a.sin() * v / 60.0), 0.38)
+                p = m.pos
+                if m.grounded { vy = 0.0 }
+            }
+            if !(p.y > -1.6 && p.y < 3.5 && p.z.abs() < 57.0) { out = true }
+        }
+        if out { bad = bad + 1 }
+    }
+    std.hot.box_put<WBox>(hw, move b)
+    std.hot.box_put<NBox>(hn, move n)
+    bad
+}

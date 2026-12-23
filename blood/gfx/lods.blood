@@ -1,0 +1,93 @@
+/// Simplified index lists from the worker threads of web/lods.js. Replaces LodPool of src/engine/lods.ts.
+namespace gfx
+
+/// allowed deviation per level, metres. Level k uses STEPS[k - 1], level 0 is the full mesh
+pub const STEPS: [f32; 5] = [0.0015, 0.005, 0.016, 0.05, 0.15]
+/// flags of a part: may lose loose bits; is a piece of a larger surface (keep its rim); may vanish completely
+pub const LOD_PRUNE: u32 = 1
+pub const LOD_LOCK: u32 = 2
+pub const LOD_VANISH: u32 = 4
+
+/// Parts to simplify together: `add` each, then `LodPool.run`. Layout: web/lods.js.
+pub struct LodJob { pub prims: u32 = 0, bytes: Vec<u8> = [] }
+pub fn LodJob.new() -> LodJob {
+    let j = LodJob {}
+    j.bytes.push_u32_le(5)
+    // the worker merges hard edges from 0.005 on, and the nearest f32 lies just below that
+    for s in STEPS { j.bytes.push_u32_le((if s == 0.005 { 0.0050000004 } else { s }).to_bits()) }
+    j.bytes.push_u32_le(0)
+    j
+}
+/// `uv` = uv_sets × 2 numbers per vertex (interleaved per vertex), empty when uv_sets is 0
+pub fn LodJob.add(mut j: LodJob, pos: [f32], uv: [f32], uv_sets: u32, idx: [u32], flags: u32) {
+    j.prims += 1
+    j.bytes.reserve((pos.len() + uv.len() + idx.len() + 4) * 4)
+    j.bytes.push_u32_le((pos.len() / 3).to_u32())
+    j.bytes.push_u32_le(uv_sets)
+    j.bytes.push_u32_le(idx.len().to_u32())
+    j.bytes.push_u32_le(flags)
+    for x in pos { j.bytes.push_u32_le(x.to_bits()) }
+    for x in uv { j.bytes.push_u32_le(x.to_bits()) }
+    for x in idx { j.bytes.push_u32_le(x) }
+}
+/// one level of one part; its indices are `LodResult.words[at..at + n]`
+@derive(Copy)
+pub struct LodLevel { pub step: u32, pub err: f32, pub at: u64, pub n: u64 }
+/// `parts[i]` = levels of part i, finest first; empty = keep full detail
+pub struct LodResult { pub words: Vec<u32> = [], pub parts: Vec<Vec<LodLevel>> = [] }
+/// what a worker answered, taken apart; a broken answer keeps full detail
+pub fn LodResult.parse(move words: Vec<u32>, prims: u32) -> LodResult {
+    let parts: Vec<Vec<LodLevel>> = []
+    let o: u64 = 0
+    let end = words.len()
+    for _ in 0..prims {
+        let l: Vec<LodLevel> = []
+        let n: u32 = if o < end { words[o] } else { 0 }
+        o += 1
+        for _ in 0..n {
+            if o + 3 > end { break }
+            let k = words[o + 2].to_u64()
+            if o + 3 + k > end { break }
+            l.push(LodLevel { step: words[o], err: std.f32.from_bits(words[o + 1]), at: o + 3, n: k })
+            o += 3 + k
+        }
+        parts.push(l)
+    }
+    LodResult { words, parts }
+}
+@derive(Copy)
+struct LodTicket { blob: u32, job: u32, prims: u32, taken: bool }
+pub struct LodPool {
+    /// jobs still running
+    pub pending: u32 = 0
+    jobs: Vec<LodTicket> = []
+}
+/// starts the job; answers a ticket
+pub fn LodPool.run(mut p: LodPool, move j: LodJob) -> u32 needs { host.Js } {
+    let n = [byte_of(j.prims, 0), byte_of(j.prims, 1), byte_of(j.prims, 2), byte_of(j.prims, 3)]
+    for i in 0u64..4 { j.bytes[24 + i] = n[i] }
+    let blob = host.Js.blob_new(j.bytes)
+    p.jobs.push(LodTicket { blob, job: host.Js.lods(blob), prims: j.prims, taken: false })
+    p.pending += 1
+    (p.jobs.len() - 1).to_u32()
+}
+@inline fn byte_of(x: u32, i: u32) -> u8 { ((x >> (i * 8)) & 255).to_u8() }
+/// `.None` while it runs, then the result, once. A job that failed answers no levels
+pub fn LodPool.take(mut p: LodPool, ticket: u32) -> Option<LodResult> needs { host.Js } {
+    let t = p.jobs[ticket.to_u64()]
+    if t.taken { return .None }
+    let s = host.Js.state(t.job)
+    if s == host.PENDING { return .None }
+    let words: Vec<u32> = []
+    if s == host.READY {
+        words = Vec.filled((host.Js.blob_len(t.job) / 4).to_u64(), 0)
+        let _ = host.Js.blob_read_u32(t.job, 0, mut words)
+    } else { host.fail_log("[engine] LOD worker ${host.text(host.Js.error(t.job))}") }
+    host.Js.drop(t.job)
+    host.Js.drop(t.blob)
+    p.jobs[ticket.to_u64()].taken = true
+    p.pending -= 1
+    .Some(LodResult.parse(words, t.prims))
+}
+/// the workers are only needed while loading
+pub fn LodPool.close(p: LodPool) needs { host.Js } { host.Js.lods_close() }

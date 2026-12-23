@@ -1,0 +1,284 @@
+/// Pointer-lock mouse, physical-key keyboard and gamepad → one core.Input per frame. Port of src/game/input.ts.
+/// KeyboardEvent.code is positional, so KeyW/A/S/D is WASD on QWERTY and ZQSD on AZERTY with no setting.
+namespace game
+
+const T_DOWN: u32 = 0x1000
+const T_UP: u32 = 0x1001
+const T_BLUR: u32 = 0x1002
+const T_MOVE: u32 = 0x1003
+const T_PRESS: u32 = 0x1004
+const T_RELEASE: u32 = 0x1005
+const T_CONTEXT: u32 = 0x1006
+const T_WHEEL: u32 = 0x1007
+const T_LOCK: u32 = 0x1008
+
+const REPEAT: u32 = 4096
+const META: u32 = 2048
+
+/// held keys, two per direction: a bit each in Pad.keys
+const HELD: [str; 11] = ["KeyW", "ArrowUp", "KeyS", "ArrowDown", "KeyA", "ArrowLeft", "KeyD", "ArrowRight", "ShiftLeft", "ShiftRight", "ControlLeft"]
+const K_FORWARD: u32 = 3
+const K_BACK: u32 = 12
+const K_LEFT: u32 = 48
+const K_RIGHT: u32 = 192
+const K_SPRINT: u32 = 768
+const K_CROUCH: u32 = 1024
+/// keys that count once per press: a bit each in Pad.edges
+const EDGE: [str; 12] = ["KeyR", "KeyV", "KeyG", "KeyE", "KeyF", "Space", "KeyP", "Escape", "Digit1", "Digit2", "Digit3", "Digit4"]
+const E_RELOAD: u32 = 1
+const E_MELEE: u32 = 2
+const E_GRENADE: u32 = 4
+const E_INTERACT: u32 = 8
+const E_LIGHT: u32 = 16
+const E_JUMP: u32 = 32
+const E_PAUSE: u32 = 192
+const E_FIRE: u32 = 4096
+
+pub struct Pad {
+    keys: u32 = 0
+    edges: u32 = 0
+    /// mouse buttons, a bit each
+    buttons: u32 = 0
+    x: f32 = 0.0
+    y: f32 = 0.0
+    wheel: f32 = 0.0
+    crouched: bool = false
+    pub locked: bool = false
+    /// losing the lock now would be the player's doing (Esc, another window)
+    was_locked: bool = false
+    /// Chrome refuses a new lock for about 1.3 s after Esc: tries left, and when the next one is due
+    retry: u32 = 0
+    retry_at: f64 = 0.0
+    asked: u32 = 0
+    /// asked without the raw-movement option, which this system does not have
+    plain: bool = false
+    /// gamepad buttons of the last frame
+    held: u32 = 0
+    aiming: bool = false
+    pad_t: f64 = 0.0
+}
+fn has(set: u32, bits: u32) -> bool { set & bits != 0 }
+fn bit_of(list: [str], code: str) -> u32 {
+    let b: u32 = 1
+    for k in list {
+        if k == code { return b }
+        b = b * 2
+    }
+    0
+}
+fn Pad.release(mut p: Pad) {
+    p.keys = 0
+    p.buttons = 0
+}
+
+pub fn Pad.listen() needs { host.Js } {
+    host.Js.listen(host.WINDOW, "keydown", T_DOWN, 0)
+    host.Js.listen(host.WINDOW, "keyup", T_UP, 0)
+    host.Js.listen(host.WINDOW, "blur", T_BLUR, 0)
+    host.Js.listen(host.WINDOW, "wheel", T_WHEEL, 0)
+    host.Js.listen(host.DOCUMENT, "mousemove", T_MOVE, 0)
+    host.Js.listen(host.DOCUMENT, "mousedown", T_PRESS, 0)
+    host.Js.listen(host.DOCUMENT, "mouseup", T_RELEASE, 0)
+    host.Js.listen(host.DOCUMENT, "pointerlockchange", T_LOCK, 0)
+    host.Js.listen(host.CANVAS, "contextmenu", T_CONTEXT, 1)
+}
+fn typing() -> bool needs { host.Js } {
+    let t = host.text(host.Js.event_text("target"))
+    t == "[object HTMLInputElement]" || t == "[object HTMLTextAreaElement]"
+}
+/// answers true when an active lock was lost
+pub fn Pad.on_dom(mut p: Pad, tag: u32, x: f32, y: f32, mods: u32) -> bool needs { host.Js } {
+    match tag {
+        T_DOWN => {
+            if typing() { return false }
+            let code = host.text(host.Js.event_text("code"))
+            let h = bit_of(HELD, code)
+            let e = bit_of(EDGE, code)
+            if p.locked && (h != 0 || e != 0 || code == "Tab") { host.Js.event_prevent() }
+            if has(mods, REPEAT) || has(mods, META) { return false }
+            p.keys = p.keys | h
+            p.edges = p.edges | e
+            if code == "KeyC" { p.crouched = !p.crouched }
+        }
+        T_UP => {
+            let h = bit_of(HELD, host.text(host.Js.event_text("code")))
+            if has(p.keys, h) { p.keys = p.keys - h }
+            // macOS swallows keyups while ⌘ is down
+            if host.text(host.Js.event_text("key")) == "Meta" { p.keys = 0 }
+        }
+        T_BLUR => p.release()
+        T_MOVE => {
+            // drops the occasional bogus warp
+            if !p.locked || x.abs() > 700.0 || y.abs() > 700.0 { return false }
+            p.x = p.x + x
+            p.y = p.y + y
+        }
+        T_PRESS => {
+            if !p.locked { return false }
+            host.Js.event_prevent()
+            match mods & 255 {
+                0 => {
+                    p.buttons = p.buttons | 1
+                    p.edges = p.edges | E_FIRE
+                }
+                1 => { p.edges = p.edges | E_MELEE }
+                2 => { p.buttons = p.buttons | 4 }
+                3 => { p.edges = p.edges | E_MELEE }
+                4 => { p.edges = p.edges | E_GRENADE }
+                _ => {}
+            }
+        }
+        T_RELEASE => {
+            let b: u32 = match mods & 255 { 0 => 1, 2 => 4, _ => 0 }
+            if has(p.buttons, b) { p.buttons = p.buttons - b }
+        }
+        T_WHEEL => {
+            if !p.locked { return false }
+            host.Js.event_prevent()
+            p.wheel = p.wheel + core.signf(y)
+        }
+        T_LOCK => {
+            let h = host.Js.get(host.DOCUMENT, "pointerLockElement")
+            let now = h != 0
+            host.release(mut h)
+            p.locked = now
+            if now {
+                p.retry = 0
+                p.edges = 0
+                p.buttons = 0
+            }
+            let lost = p.was_locked && !now
+            p.was_locked = now
+            if lost { p.release() }
+            return lost
+        }
+        _ => {}
+    }
+    false
+}
+
+/// call it while a user gesture is being handled
+pub fn Pad.request(mut p: Pad) needs { host.Js } {
+    p.retry = 8
+    p.ask(false)
+}
+fn Pad.ask(mut p: Pad, plain: bool) needs { host.Js } {
+    if p.locked { return }
+    host.release(mut p.asked)
+    p.plain = plain
+    p.retry_at = 0.0
+    p.asked = host.Js.call(host.CANVAS, "requestPointerLock", if plain { "[]" } else { "[{\"unadjustedMovement\":true}]" })
+}
+pub fn Pad.exit(mut p: Pad) needs { host.Js } {
+    p.retry = 0
+    p.was_locked = false
+    if p.locked { host.Js.drop(host.Js.call(host.DOCUMENT, "exitPointerLock", "[]")) }
+}
+/// follows a lock that was asked for
+fn Pad.follow(mut p: Pad) needs { host.Js } {
+    if p.asked != 0 {
+        let s = host.Js.state(p.asked)
+        if s == host.PENDING { return }
+        let why = if s == host.FAILED { host.text(host.Js.error(p.asked)) } else { "" }
+        host.release(mut p.asked)
+        if s != host.FAILED { return }
+        if !p.plain && why.contains("not supported") {
+            p.ask(true)
+            return
+        }
+        if p.retry > 0 {
+            p.retry -= 1
+            p.retry_at = host.Js.now() + 250.0
+        }
+    } else {
+        if p.retry_at > 0.0 && host.Js.now() >= p.retry_at { p.ask(false) }
+    }
+}
+
+fn axis(plus: bool, minus: bool) -> f32 { (if plus { 1.0 } else { 0.0 }) - (if minus { 1.0 } else { 0.0 }) }
+
+/// this frame's input. `devices` false = only what bot and scripts add
+pub fn Pad.poll(mut p: Pad, devices: bool) -> core.Input needs { host.Js } {
+    let s = core.Input { locked: true }
+    if devices {
+        p.follow()
+        let e = p.edges
+        s.move_x = axis(has(p.keys, K_RIGHT), has(p.keys, K_LEFT))
+        s.move_y = axis(has(p.keys, K_FORWARD), has(p.keys, K_BACK))
+        s.look_x = p.x
+        s.look_y = p.y
+        s.sprint = has(p.keys, K_SPRINT)
+        if s.sprint && s.move_y > 0.0 { p.crouched = false }
+        s.crouch = has(p.keys, K_CROUCH) || p.crouched
+        s.fire_pressed = has(e, E_FIRE)
+        // a click shorter than a frame still fires
+        s.fire = has(p.buttons, 1) || s.fire_pressed
+        s.aim = has(p.buttons, 4)
+        s.reload = has(e, E_RELOAD)
+        s.melee = has(e, E_MELEE)
+        s.grenade = has(e, E_GRENADE)
+        s.interact = has(e, E_INTERACT)
+        s.flashlight = has(e, E_LIGHT)
+        s.jump = has(e, E_JUMP)
+        s.pause = has(e, E_PAUSE)
+        s.weapon_slot = if has(e, 256) { 1 } else { if has(e, 512) { 2 } else { if has(e, 1024) { 3 } else { if has(e, 2048) { 4 } else { 0 } } } }
+        s.wheel = p.wheel
+        s.locked = p.locked
+        let axes: [f32; 21] = [0.0; 21]
+        let now = host.Js.now()
+        let dt = core.minf(0.05, ((now - p.pad_t) / 1000.0).to_f32())
+        p.pad_t = now
+        if host.Js.gamepad(mut axes) == 1 { p.gamepad(mut s, axes, dt) }
+        let l = core.hypot2(s.move_x, s.move_y)
+        if l > 1.0 {
+            s.move_x = s.move_x / l
+            s.move_y = s.move_y / l
+        }
+    }
+    p.x = 0.0
+    p.y = 0.0
+    p.wheel = 0.0
+    p.edges = 0
+    s
+}
+fn dead_zone(v: f32) -> f32 { if v.abs() < 0.14 { 0.0 } else { (v - core.signf(v) * 0.14) / 0.86 } }
+fn curve(v: f32) -> f32 { core.signf(v) * v * v }
+/// `a`: 4 axes, then 17 buttons
+fn Pad.gamepad(mut p: Pad, mut s: core.Input, a: [f32], dt: f32) {
+    let x = dead_zone(a[0])
+    let y = dead_zone(a[1])
+    if x != 0.0 || y != 0.0 {
+        s.move_x = x
+        s.move_y = 0.0 - y
+    }
+    let slow: f32 = if p.aiming { 0.6 } else { 1.0 }
+    s.look_x = s.look_x + curve(dead_zone(a[2])) * 1500.0 * dt * slow
+    s.look_y = s.look_y + curve(dead_zone(a[3])) * 950.0 * dt * slow
+    let m: u32 = 0
+    let b: u32 = 1
+    for i in 4u64..21 {
+        if a[i] > 0.4 { m = m + b }
+        b = b * 2
+    }
+    let was = p.held
+    p.held = m
+    // pressed since the last frame
+    let hit = m - (m & was)
+    // the bits are 1 << button number of the standard mapping
+    if has(m, 128) { s.fire = true }
+    if has(hit, 128) { s.fire_pressed = true }
+    p.aiming = has(m, 64)
+    if p.aiming { s.aim = true }
+    if has(hit, 1) { s.jump = true }
+    if has(hit, 2) { p.crouched = !p.crouched }
+    if has(hit, 4) {
+        s.reload = true
+        s.interact = true
+    }
+    if has(hit, 8) { s.wheel = s.wheel + 1.0 }
+    if has(hit, 32) { s.grenade = true }
+    if has(hit, 2048) { s.melee = true }
+    if has(m, 1024) { s.sprint = true }
+    if has(hit, 4096) { s.flashlight = true }
+    if has(hit, 512) { s.pause = true }
+}

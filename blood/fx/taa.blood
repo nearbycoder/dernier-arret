@@ -1,0 +1,181 @@
+/// TAAU: jittered render resolution → output resolution, resolved in lens space. See web/shaders/taa.wgsl.
+/// Port of src/engine/passes/taa.ts and of the lens model in fx/shared.ts.
+namespace fx
+
+/// frames remembered; at 120 a second twice as many, so that they cover the same time
+const TAA_MAXW: f32 = 14.0
+const TAA_MAXW_FAST: f32 = 28.0
+const TAA_SHARP: f32 = 0.45
+const TAA_HEAT: f32 = 0.011
+
+/// recommended jitter sequence length for an output / render ratio (the lens magnifies the centre, so go long)
+pub fn jitter_phases(out_w: f32, render_w: f32) -> u32 {
+    let r = out_w * 1.35 / render_w
+    (8.0 * r * r).ceil().to_u32()
+}
+
+// ── lens model ──
+// Division model in a space where the image corner has radius 1:
+//   source r_s = r (1-λ) / (1 - λ r²)          (display → rectilinear render)
+//   display r  = 2 r_s / ((1-λ) + √((1-λ)² + 4 λ r_s²))
+// The corner maps to itself, so the whole render is used and there is never a black border.
+
+pub fn lens_lambda(fov_y: f32, aspect: f32, fisheye: f32) -> f32 {
+    // tan of the corner angle
+    let c = (fov_y / 2.0).tan() * core.hypot2(1.0, aspect)
+    core.clamp((1.0 - c.atan() / c) * 0.86 * fisheye, 0.0, 0.6)
+}
+/// rectilinear → on-screen clip space
+pub fn distort_ndc(x: f32, y: f32, aspect: f32, lambda: f32) -> (f32, f32) {
+    let k = 1.0 / core.hypot2(aspect, 1.0)
+    let u = x * aspect * k
+    let v = y * k
+    let a = 1.0 - lambda
+    let s = 2.0 / (a + (a * a + 4.0 * lambda * (u * u + v * v)).sqrt())
+    (x * s, y * s)
+}
+
+/// a bind group made for one combination of ping, colour and previous depth
+@derive(Copy)
+struct TaaGroup { ping: u64, color: u32, depth: u32, bg: u32, prep: u32 }
+struct Taa {
+    prep: u32 = 0
+    main: u32 = 0
+    resolve: u32 = 0
+    pgl: u32 = 0
+    bgl: u32 = 0
+    /// by source pixel, see `prep` in the shader: colour, nearest surface
+    color: gfx.Tex = gfx.Tex {}
+    near: gfx.Tex = gfx.Tex {}
+    rgl: u32 = 0
+    ub: u32 = 0
+    format: str = "rgba16float"
+    hist: [gfx.Tex; 2] = [gfx.Tex {}; 2]
+    out: gfx.Tex = gfx.Tex {}
+    groups: Vec<TaaGroup> = []
+    resolve_bg: [u32; 2] = [0; 2]
+    desc: [u32; 2] = [0; 2]
+    desc_out: u32 = 0
+    ping: u64 = 0
+    valid: bool = false
+    prev_lambda: f32 = 0.0
+    u: [f32; 8] = [0.0; 8]
+}
+fn Taa.start(mut t: Taa, mut g: gfx.Gpu, c: gfx.PassCtx) needs { host.Js } {
+    let m = g.shader("taa", "taa", [])
+    t.ub = uniform(mut g, "taa", 32)
+    let l = gfx.Layout {}
+    l.buf(0, host.S_FRAGMENT, "uniform")
+    l.tex(1, host.S_FRAGMENT, "float", "2d")
+    l.tex(3, host.S_FRAGMENT, "float", "2d")
+    l.tex(4, host.S_FRAGMENT, "float", "2d")
+    l.tex(5, host.S_FRAGMENT, "float", "2d")
+    l.tex(6, host.S_FRAGMENT, "unfilterable-float", "2d")
+    l.buf(7, host.S_FRAGMENT, "read-only-storage")
+    l.tex(9, host.S_FRAGMENT, "float", "2d")
+    t.bgl = l.make("taa")
+    let p = gfx.Layout {}
+    p.tex(1, host.S_COMPUTE, "float", "2d")
+    p.tex(2, host.S_COMPUTE, "depth", "2d")
+    p.tex(3, host.S_COMPUTE, "float", "2d")
+    p.tex(4, host.S_COMPUTE, "float", "2d")
+    p.buf(7, host.S_COMPUTE, "read-only-storage")
+    p.store(10, host.S_COMPUTE, HALF4, "2d")
+    p.store(11, host.S_COMPUTE, HALF4, "2d")
+    t.pgl = p.make("taa.prep")
+    let r = gfx.Layout {}
+    r.buf(0, host.S_FRAGMENT, "uniform")
+    r.buf(7, host.S_FRAGMENT, "read-only-storage")
+    r.tex(8, host.S_FRAGMENT, "float", "2d")
+    t.rgl = r.make("taa.resolve")
+    // the resolved image needs no alpha: half the bandwidth for exposure, bloom and the lens
+    t.format = if g.rg11 { RG11.clone() } else { HALF4.clone() }
+    let lay = gfx.pipeline_layout([c.scene_bgl, t.pgl])
+    t.prep = gfx.compute_pipeline("taa.prep", lay, m, "prep")
+    host.Js.drop(lay)
+    t.main = screen_pipeline("taa", [c.scene_bgl, t.bgl], m, "fs", "{\"format\":\"rgba16float\"}")
+    t.resolve = screen_pipeline("taa.resolve", [c.scene_bgl, t.rgl], m, "resolve", "{\"format\":\"${t.format}\"}")
+    host.Js.drop(m)
+}
+fn Taa.resize(mut t: Taa, mut g: gfx.Gpu, c: gfx.PassCtx, exposure: u32) needs { host.Js } {
+    for k in t.groups {
+        host.Js.drop(k.bg)
+        host.Js.drop(k.prep)
+    }
+    t.groups.clear()
+    drop_all(mut t.resolve_bg)
+    drop_all(mut t.desc)
+    host.release(mut t.desc_out)
+    for i in 0u64..2 { g.drop_texture(mut t.hist[i], HALF4) }
+    g.drop_texture(mut t.out, t.format)
+    g.drop_texture(mut t.color, HALF4)
+    g.drop_texture(mut t.near, HALF4)
+    t.color = g.texture("taaColor", c.width, c.height, 1, 1, HALF4, host.T_BIND | host.T_STORAGE)
+    t.near = g.texture("taaNear", c.width, c.height, 1, 1, HALF4, host.T_BIND | host.T_STORAGE)
+    let usage = host.T_BIND | host.T_RENDER | host.T_COPY_SRC
+    t.hist[0] = g.texture("taaA", c.out_w, c.out_h, 1, 1, HALF4, usage)
+    t.hist[1] = g.texture("taaB", c.out_w, c.out_h, 1, 1, HALF4, usage)
+    t.out = g.texture("taaOut", c.out_w, c.out_h, 1, 1, t.format, usage)
+    t.valid = false
+    for i in 0u64..2 {
+        let k = gfx.Group {}
+        k.buf(0, t.ub)
+        k.buf(7, exposure)
+        k.res(8, t.hist[i].view)
+        t.resolve_bg[i] = k.make("taa.resolve", t.rgl)
+        t.desc[i] = pass_desc("taa", t.hist[i].view, "clear")
+    }
+    t.desc_out = pass_desc("taa", t.out.view, "clear")
+}
+fn Taa.group(mut t: Taa, fr: gfx.Frame, color: u32, mask: u32, exposure: u32) -> TaaGroup needs { host.Js } {
+    let depth = fr.res.t[gfx.R_PREV_DEPTH].view
+    for k in t.groups {
+        if k.ping == t.ping && k.color == color && k.depth == depth { return k }
+    }
+    let k = gfx.Group {}
+    k.buf(0, t.ub)
+    k.res(1, t.color.view)
+    k.res(9, t.near.view)
+    k.res(3, fr.res.t[gfx.R_VELOCITY].view)
+    k.res(4, mask)
+    k.res(5, t.hist[1 - t.ping].view)
+    k.res(6, depth)
+    k.buf(7, exposure)
+    let p = gfx.Group {}
+    p.res(1, color)
+    p.res(2, fr.res.t[gfx.R_DEPTH].view)
+    p.res(3, fr.res.t[gfx.R_VELOCITY].view)
+    p.res(4, mask)
+    p.buf(7, exposure)
+    p.res(10, t.color.view)
+    p.res(11, t.near.view)
+    let r = TaaGroup { ping: t.ping, color, depth, bg: k.make("taa", t.bgl), prep: p.make("taa.prep", t.pgl) }
+    t.groups.push(r)
+    r
+}
+fn Taa.fill(mut t: Taa, lambda: f32, aspect: f32, fast: bool) { t.u = [lambda, t.prev_lambda, aspect, if t.valid { 1.0 } else { 0.0 }, if fast { TAA_MAXW_FAST } else { TAA_MAXW }, TAA_SHARP, TAA_HEAT, 0.0] }
+fn Taa.run(t: Taa, mut g: gfx.Gpu, enc: u32, scene: u32, desc: u32, pipe: u32, bg: u32) needs { host.Js } {
+    let r = host.Js.begin_render(enc, desc, g.timer.query_set, g.timer.pass("taa"))
+    host.Js.pass_pipeline(r, pipe)
+    host.Js.pass_group(r, 0, scene)
+    host.Js.pass_group(r, 1, bg)
+    host.Js.pass_draw(r, 3, 1, 0, 0)
+    host.Js.pass_end(r)
+}
+fn Taa.encode(mut t: Taa, mut g: gfx.Gpu, enc: u32, fr: gfx.Frame, lambda: f32, aspect: f32, mask: u32, exposure: u32) needs { host.Js } {
+    if fr.camera_cut { t.valid = false }
+    t.ping = 1 - t.ping
+    t.fill(lambda, aspect, fr.fast_display)
+    host.Js.gpu_write_f32(t.ub, 0, t.u)
+    let k = t.group(fr, fr.color_tex().view, mask, exposure)
+    let c = host.Js.begin_compute(enc, "taa", g.timer.query_set, g.timer.pass("taa"))
+    host.Js.pass_pipeline(c, t.prep)
+    host.Js.pass_group(c, 0, fr.scene)
+    host.Js.pass_group(c, 1, k.prep)
+    host.Js.pass_dispatch(c, div_up(fr.w, 8), div_up(fr.h, 8), 1)
+    host.Js.pass_end(c)
+    t.run(mut g, enc, fr.scene, t.desc[t.ping], t.main, k.bg)
+    t.run(mut g, enc, fr.scene, t.desc_out, t.resolve, t.resolve_bg[t.ping])
+    t.valid = true
+    t.prev_lambda = lambda
+}

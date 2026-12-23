@@ -1,0 +1,248 @@
+/// Dernier Arrêt: the local game server. Serves the packed game and a small leaderboard on 127.0.0.1 only.
+/// usage: server [--port 4173] [--no-open] [--dir FOLDER]     DA_DB=FILE chooses where scores are kept
+namespace server
+
+priv const TYPES: [(str, str); 21] = [("html", "text/html; charset=utf-8"), ("js", "text/javascript; charset=utf-8"), ("css", "text/css; charset=utf-8"), ("json", "application/json; charset=utf-8"), ("wgsl", "text/plain; charset=utf-8"), ("svg", "image/svg+xml"), ("txt", "text/plain; charset=utf-8"), ("wasm", "application/wasm"), ("glb", "model/gltf-binary"), ("png", "image/png"), ("jpg", "image/jpeg"), ("webp", "image/webp"), ("avif", "image/avif"), ("ico", "image/x-icon"), ("mp3", "audio/mpeg"), ("ogg", "audio/ogg"), ("m4a", "audio/mp4"), ("wav", "audio/wav"), ("webm", "video/webm"), ("mp4", "video/mp4"), ("woff2", "font/woff2")]
+priv const JSON_TYPE: str = "application/json; charset=utf-8"
+
+struct Packed { path: str, stamp: i64, bytes: Vec<u8> }
+
+@derive(std.Json)
+struct Problem { error: str }
+
+struct State { rows: Vec<Entry>, packed: Vec<Packed> }
+
+priv fn mime(ext: str) -> str {
+    for i in 0..TYPES.len() { if TYPES[i].0 == ext { return TYPES[i].1.clone() } }
+    "application/octet-stream"
+}
+priv fn answer<T: std.Json>(status: u16, value: T) -> http.Response {
+    http.Response.json(status, value).with_content_type(JSON_TYPE).with_header("Cache-Control", "no-store")
+}
+priv fn refuse(status: u16, why: str) -> http.Response { answer(status, Problem { error: why.clone() }) }
+
+/// Turns the path of a request into a path below the served folder; `.None` for anything that tries to leave it.
+pub fn inside(path: str) -> Option<str> {
+    let out = ""
+    for part in path.split("/") {
+        if part.len == 0 { continue }
+        let name = ""
+        try { std.url.decode_segment(part, mut name)? } catch { _ => return .None }
+        if name == ".." || name == "." || name.contains("/") || name.contains("\\") || name.contains("\0") { return .None }
+        out.push("/")
+        out.push(name)
+    }
+    if out.len == 0 || path.ends_with("/") { out.push("/index.html") }
+    .Some(out)
+}
+
+/// `bytes=a-b`, `bytes=a-` and `bytes=-n` against a file of `size` bytes: first and last byte, `.None` when there is nothing to send.
+pub fn range(header: str, size: u64) -> Option<(u64, u64)> fails { std.Malformed } {
+    if !header.starts_with("bytes=") { fail std.Malformed { at: 0 } }
+    let spec = header[6..header.len].clone()
+    let dash: u64 = spec.find("-") ?? fail std.Malformed { at: 0 }
+    let a = spec[0..dash].clone()
+    let b = spec[dash + 1..spec.len].clone()
+    if a.len == 0 && b.len == 0 { fail std.Malformed { at: 0 } }
+    let first: u64 = 0
+    let last: u64 = 0
+    try {
+        if a.len == 0 {
+            let n = std.num.parse_u64(b)?
+            if n == 0 || size == 0 { return .None }
+            first = if n >= size { 0 } else { size - n }
+            last = size - 1
+        } else {
+            first = std.num.parse_u64(a)?
+            if first >= size { return .None }
+            last = if b.len == 0 { size - 1 } else { std.num.min(std.num.parse_u64(b)?, size - 1) }
+        }
+    } catch { _ => fail std.Malformed { at: 0 } }
+    if first > last { return .None }
+    .Some((first, last))
+}
+
+priv fn local_midnight(now: std.time.Timestamp) -> i64 needs { std.sys.Clock } {
+    let zone: i64 = try { std.sys.Clock.zone_offset(now)? } catch { _ => 0 }
+    let day: i64 = 86_400
+    let s = now.ns / 1_000_000_000 + zone
+    (s - s % day - zone) * 1_000_000_000
+}
+
+priv fn save(rows: Vec<Entry>, db: str) needs { std.sys.Fs, std.sys.Stdio } {
+    try { std.sys.Fs.write_atomic(db, std.json.encode(rows))? } catch { e => std.sys.Stdio.eprintln("leaderboard save failed: ${std.text.show(e)}") }
+}
+
+/// Reads the scores. A file that cannot be understood is put aside, never overwritten.
+priv fn load(db: str) -> Vec<Entry> needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let rows: Vec<Entry> = []
+    let there: bool = try { std.sys.Fs.exists(db)? } catch { _ => false }
+    if !there { return rows }
+    try { rows = std.json.decode<Vec<Entry>>(std.sys.Fs.read_text(db)?)? } catch {
+        _ => {
+            let aside = "$db.corrupt-${std.sys.Clock.wall().ns / 1_000_000}"
+            std.sys.Stdio.eprintln("leaderboard unreadable, keeping a copy: $aside")
+            std.sys.Fs.rename(db, aside) ?? ()
+        }
+    }
+    sort_rows(mut rows)
+    rows
+}
+
+priv fn open_state(db: str) -> std.sync.Shared<std.sync.Mutex<State>> needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } { std.sync.Shared.new_mutex<State>(State { rows: load(db), packed: [] }) }
+
+layer Station(move root: str, move db: str): http.App needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let state: std.sync.Shared<std.sync.Mutex<State>> = open_state(db)
+
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/api/leaderboard", 1)?
+        b.add(.Post, "/api/leaderboard", 2)?
+        b.add(.Get, "/api/*rest", 3)?
+        b.add(.Get, "/", 4)?
+        b.add(.Get, "/*path", 5)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(no) { return no }
+        match req.route_id() {
+            1u32 => {
+                let now = std.sys.Clock.wall()
+                let day = (std.bytes.to_str(req.query()) ?? "").contains("board=day")
+                let since: Option<i64> = if day { .Some(local_midnight(now)) } else { .None }
+                let best = std.sync.Shared.with_mutex(state, { s => top(s.rows, since) })
+                answer(200, Shown { board: if day { "day" } else { "all" }, entries: best })
+            },
+            2u32 => {
+                // other sites must not post here
+                let host = req.header("host") ?? ""
+                if req.header("origin") is .Some(from) { if from != "http://$host" && from != "https://$host" { return refuse(403, "origin") } }
+                if !(req.header("content-type") ?? "").starts_with("application/json") { return refuse(415, "json only") }
+                if req.body_bytes().len > 4096 { return refuse(413, "too large") }
+                let now = std.sys.Clock.wall()
+                let parsed = try { std.json.Value.parse_bytes(req.body_bytes())? } catch { _ => return refuse(400, "bad json") }
+                let e = try { validate(parsed, now)? } catch { Refused { why } => return refuse(422, why) }
+                let midnight = local_midnight(now)
+                let (reply, changed) = std.sync.Shared.with_mutex(state, { mut s =>
+                    let fresh = add(mut s.rows, e, now)
+                    if fresh { save(s.rows, db) }
+                    (Posted { entry: e.clone(), rank: rank(s.rows, e.score), rankDay: rank(top(s.rows, .Some(midnight)), e.score), entries: top(s.rows, .None) }, fresh)
+                })
+                let _ = changed
+                answer(201, reply)
+            },
+            3u32 => refuse(404, "not found"),
+            _ => file(req, root, state),
+        }
+    }
+}
+
+priv fn file(req: http.Request, root: str, state: std.sync.Shared<std.sync.Mutex<State>>) -> http.Response needs { std.sys.Fs } {
+    let asked: str = std.bytes.to_str(req.path()) ?? ""
+    let .Some(below) = inside(asked) else { return http.Response.text(403, move "403") }
+    let full = "$root$below"
+    let st = try { std.sys.Fs.stat(full)? } catch { _ => return http.Response.text(404, move "404") }
+    if !(st.kind is .File) { return http.Response.text(404, move "404") }
+    let ext = std.path.extension(below) ?? ""
+    let etag = "\"${st.len}-${st.modified.ns / 1_000_000}\""
+    let h = http.HeaderBuf.new()
+    h.push("ETag", etag)
+    h.push("Last-Modified", std.time.format_civil(std.time.utc(st.modified), "%a, %d %b %Y %H:%M:%S GMT"))
+    h.push("Cache-Control", "no-cache")
+    h.push("Accept-Ranges", "bytes")
+    h.push("X-Content-Type-Options", "nosniff")
+    h.push("Cross-Origin-Opener-Policy", "same-origin")
+    h.push("Cross-Origin-Embedder-Policy", "credentialless")
+    h.set("Content-Type", mime(ext))
+    if (req.header("if-none-match") ?? "") == etag { return http.Response.empty(304).with_headers(move h) }
+    if req.header("range") is .Some(want) {
+        let part: Option<Option<(u64, u64)>> = try { .Some(range(want, st.len)?) } catch { _ => .None }
+        if part is .Some(p) {
+            let .Some((a, b)) = p else {
+                h.push("Content-Range", "bytes */${st.len}")
+                return http.Response.empty(416).with_headers(move h)
+            }
+            let bytes: Vec<u8> = try {
+                let fd = std.sys.Fs.open(full, .Read)?
+                defer std.sys.Fs.close_quiet(move fd)
+                std.sys.Fs.read_exact_at(fd, a, b - a + 1)?
+            } catch { _ => return http.Response.text(500, move "500") }
+            h.push("Content-Range", "bytes $a-$b/${st.len}")
+            return http.Response.bytes(206, move bytes).with_headers(move h)
+        }
+    }
+    let pack = st.len > 1024 && st.len < 32_000_000 && (ext == "html" || ext == "js" || ext == "css" || ext == "json" || ext == "svg" || ext == "txt") && (req.header("accept-encoding") ?? "").contains("gzip")
+    if pack {
+        h.push("Vary", "accept-encoding")
+        h.push("Content-Encoding", "gzip")
+        let stamp = st.modified.ns
+        let had: Option<Vec<u8>> = std.sync.Shared.with_mutex(state, { s =>
+            let hit: Option<Vec<u8>> = .None
+            for i in 0..s.packed.len() { if s.packed[i].path == full && s.packed[i].stamp == stamp { hit = .Some(s.packed[i].bytes.clone()) } }
+            hit
+        })
+        if had is .Some(bytes) { return http.Response.bytes(200, bytes.clone()).with_headers(move h) }
+    }
+    let bytes: Vec<u8> = try { std.sys.Fs.read(full)? } catch { _ => return http.Response.text(500, move "500") }
+    if !pack { return http.Response.bytes(200, move bytes).with_headers(move h) }
+    let small = std.compress.gzip.compress_level(bytes, 6)
+    std.sync.Shared.with_mutex(state, { mut s =>
+        s.packed.retain({ p => p.path != full })
+        s.packed.push(Packed { path: full.clone(), stamp: st.modified.ns, bytes: small.clone() })
+    })
+    http.Response.bytes(200, move small).with_headers(move h)
+}
+
+priv fn open_page(url: str) needs { std.sys.Process, std.sys.Stdio } {
+    let tries: [(str, str); 6] = [("open", "Google Chrome"), ("open", "Chromium"), ("open", ""), ("google-chrome", ""), ("chromium", ""), ("xdg-open", "")]
+    for i in 0..tries.len() {
+        let c = std.sys.command(tries[i].0)
+        if tries[i].1.len > 0 { std.sys.arg(mut c, "-a"); std.sys.arg(mut c, tries[i].1) }
+        std.sys.arg(mut c, url)
+        std.sys.timeout(mut c, 8_000_000_000)
+        let ok: bool = try { std.sys.Process.run(c)?; true } catch { _ => false }
+        if ok { return }
+    }
+    std.sys.Stdio.eprintln("Open $url in Chrome.")
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let port: u16 = 4173
+        let open = true
+        let here = try { std.path.parent(std.sys.Process.self_path()?)? } catch { _ => "." }
+        let dir = "$here/game"
+        if std.sys.Env.var("PORT") is .Some(p) { port = std.num.parse_u16(p) ?? port }
+        let i: u64 = 0
+        while i < args.len() {
+            if args[i] == "--no-open" { open = false } else if args[i] == "--port" && i + 1 < args.len() { i += 1; port = std.num.parse_u16(args[i]) ?? port } else if args[i] == "--dir" && i + 1 < args.len() { i += 1; dir = args[i].clone() }
+            i += 1
+        }
+        let db: str = std.sys.Env.var("DA_DB") ?? "$here/leaderboard.json"
+        let found: bool = try { std.sys.Fs.exists("$dir/index.html")? } catch { _ => false }
+        if !found { std.sys.Stdio.eprintln("No game found in $dir. Run blood/build.sh first."); return 1 }
+        try {
+            let tries: u16 = 0
+            while tries < 30 {
+                let taken: bool = try { std.sys.Net.close(move http.listen(port + tries)?)?; false } catch { _ => true }
+                if !taken { break }
+                tries += 1
+            }
+            let listener = http.listen(if tries < 30 { port + tries } else { 0 })?
+            defer { std.sys.Net.close(move listener) ?? () }
+            let signals = std.sys.Signals.open([.Int, .Term])?
+            defer signals.close() ?? ()
+            let real: u16 = std.sys.Net.local_port(listener)?
+            let url = "http://localhost:$real/"
+            std.sys.Stdio.eprintln("\n  DERNIER ARRÊT → $url\n  Leaderboard: $db\n  Ctrl+C to quit.\n")
+            if open { open_page(url) }
+            provide { Station(move dir, move db) } {
+                http.serve_on_signals(listener, signals, http.ServeOptions {}, { _ => .Continue })?
+            }
+            0u8
+        } catch {
+            std.sys.IoError { .. } => { std.sys.Stdio.eprintln("server stopped: network error"); 1u8 }
+            _ => { std.sys.Stdio.eprintln("server stopped: the route table is wrong"); 1u8 }
+        }
+    }
+}

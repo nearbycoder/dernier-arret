@@ -1,0 +1,200 @@
+/// Adaptive score: stems that loop in lockstep, opened and closed on bar lines. Port of src/audio/music.ts.
+namespace audio
+
+struct StemDef {
+    key: str
+    /// 0 both harmonies, 1 = a, 2 = b
+    set: u32
+    /// LUFS when fully in
+    mix: f64
+    /// intensity needed to enter / to stay
+    enter: f64
+    leave: f64
+}
+priv const STEMS: [StemDef; 11] = [
+    StemDef { key: "mus_bed", set: 0, mix: -33.0, enter: 0.0, leave: -1.0 }
+    StemDef { key: "mus_pulse", set: 0, mix: -31.0, enter: 0.06, leave: 0.02 }
+    StemDef { key: "mus_drums", set: 0, mix: -27.5, enter: 0.36, leave: 0.26 }
+    StemDef { key: "mus_bass_a", set: 1, mix: -29.0, enter: 0.2, leave: 0.12 }
+    StemDef { key: "mus_acc_a", set: 1, mix: -30.0, enter: 0.3, leave: 0.2 }
+    StemDef { key: "mus_lead_a", set: 1, mix: -32.0, enter: 0.62, leave: 0.5 }
+    StemDef { key: "mus_wall_a", set: 1, mix: -30.0, enter: 0.8, leave: 0.66 }
+    StemDef { key: "mus_bass_b", set: 2, mix: -29.0, enter: 0.2, leave: 0.12 }
+    StemDef { key: "mus_acc_b", set: 2, mix: -30.0, enter: 0.3, leave: 0.2 }
+    StemDef { key: "mus_lead_b", set: 2, mix: -32.0, enter: 0.62, leave: 0.5 }
+    StemDef { key: "mus_wall_b", set: 2, mix: -30.0, enter: 0.8, leave: 0.66 }
+]
+/// Differs from the TypeScript on purpose. There the results theme is asked for twice in one tick (phase `results`, then event `results`) and
+/// starts twice; the first copy is forgotten and loops until the page is closed, one more per run. `false` brings that back, for the parity test.
+const ONE_SOLO: bool = true
+const BED: u64 = 0
+const DRUMS: u64 = 2
+
+/// one of STEMS while the combat score plays
+@derive(Copy)
+struct Stem { src: u32, gain: u32, on: f64 = 0.0, lvl: f64 }
+/// a piece that plays alone, by its group in the library
+@derive(Copy)
+struct Solo { src: u32, gain: u32, g: u64 }
+@derive(Copy)
+struct SoloAsk { g: u64, level: f64, fade: f64 }
+
+struct Music {
+    out: u32 = 0
+    stems: Vec<Stem> = []
+    t0: f64 = 0.0
+    playing: bool = false
+    want: bool = false
+    intensity: f64 = 0.0
+    target: f64 = 0.0
+    /// harmony: 1 = a, 2 = b
+    set: u32 = 1
+    want_set: u32 = 1
+    solo: Option<Solo> = .None
+    /// the piece asked for last; asks for another one are void
+    solo_want: Option<u64> = .None
+    asks: Vec<SoloAsk> = []
+    /// combat stems being decoded one after the other; the score starts when they are there
+    waiting: bool = false
+    next_bar: f64 = 0.0
+    bar: u64 = 0
+    bar_sec: f64 = 1.82
+    eighth: f64 = 0.15166667
+}
+
+/// decodes the stems one after the other; true when none is missing or left to try
+fn preload_combat(mut l: Library) -> bool needs { host.Js } {
+    for s in STEMS {
+        let .Some(g) = l.find(s.key) else { return false }
+        if l.groups[g].clips[0].state != DECODED {
+            l.want(g, 0)
+            return false
+        }
+    }
+    true
+}
+fn Music.loop_node(m: Music, l: Library, g: u64) -> u32 needs { host.Js } {
+    host.Js.au_node("AudioBufferSourceNode", "{\"buffer\":\"@${l.groups[g].clips[0].buf}\",\"loop\":true,\"loopStart\":$LOOP_PAD,\"loopEnd\":${l.loop_end(g, 0)}}")
+}
+/// all stems start on the same sample and loop with identical length: they can never drift
+fn Music.start_combat(mut m: Music, mut l: Library) needs { host.Js } {
+    if m.playing { return }
+    m.want = true
+    if !preload_combat(mut l) {
+        m.waiting = true
+        return
+    }
+    m.waiting = false
+    m.playing = true
+    m.fade_solo(1.2)
+    let t = host.Js.au_time() + 0.08
+    m.t0 = t
+    m.bar = 0
+    m.next_bar = t
+    for s in STEMS {
+        let g = l.find(s.key) ?? 0
+        let src = m.loop_node(l, g)
+        let gain = gain_node(0.0)
+        chain([src, gain, m.out])
+        host.Js.au_start(src, t, LOOP_PAD, -1.0)
+        m.stems.push(Stem { src, gain, lvl: db(s.mix - l.groups[g].lu) })
+    }
+}
+/// fades a source out for good. The browser keeps both nodes until the source has stopped.
+fn fade_away(src: u32, gain: u32, t: f64, fade: f64) needs { host.Js } {
+    cancel(gain, "gain", t)
+    toward(gain, "gain", 0.0, t, fade / 4.0)
+    host.Js.au_stop(src, t + fade * 1.5)
+    host.Js.drop(gain)
+}
+fn Music.stop_combat(mut m: Music, fade: f64) needs { host.Js } {
+    m.want = false
+    if !m.playing { return }
+    m.playing = false
+    let t = host.Js.au_time()
+    for s in m.stems { fade_away(s.src, s.gain, t, fade) }
+    m.stems.clear()
+    m.intensity = 0.0
+    m.target = 0.0
+}
+fn Music.play_solo(mut m: Music, mut l: Library, key: str, level: f64, fade: f64) needs { host.Js } {
+    let .Some(g) = l.find(key) else { return }
+    if m.solo is .Some(s) && s.g == g { return }
+    m.fade_solo(fade)
+    m.solo_want = .Some(g)
+    l.want(g, 0)
+    m.asks.push(SoloAsk { g, level, fade })
+}
+fn Music.fade_solo(mut m: Music, fade: f64) needs { host.Js } {
+    m.solo_want = .None
+    if m.solo is .Some(s) {
+        m.solo = .None
+        fade_away(s.src, s.gain, host.Js.au_time(), fade)
+    }
+}
+/// what waited for a decode
+fn Music.poll(mut m: Music, mut l: Library) needs { host.Js } {
+    if m.waiting && preload_combat(mut l) {
+        m.waiting = false
+        if m.want && !m.playing { m.start_combat(mut l) }
+    }
+    let i: u64 = 0
+    while i < m.asks.len() {
+        let a = m.asks[i]
+        if l.groups[a.g].clips[0].state == DECODING {
+            i += 1
+            continue
+        }
+        for k in i + 1..m.asks.len() { m.asks[k - 1] = m.asks[k] }
+        let _ = m.asks.try_pop()
+        if l.groups[a.g].clips[0].state == DECODED && m.solo_want is .Some(w) && w == a.g && !(ONE_SOLO && m.solo.is_some()) { m.begin_solo(l, a) }
+    }
+}
+fn Music.begin_solo(mut m: Music, l: Library, a: SoloAsk) needs { host.Js } {
+    let src = m.loop_node(l, a.g)
+    let gain = host.Js.au_node("GainNode", "")
+    let t = host.Js.au_time()
+    host.Js.au_param(gain, "gain", host.P_SET_AT, 0.0, t, 0.0)
+    host.Js.au_param(gain, "gain", host.P_LINEAR, db(a.level - l.groups[a.g].lu), t + a.fade, 0.0)
+    chain([src, gain, m.out])
+    host.Js.au_start(src, t, LOOP_PAD, -1.0)
+    m.solo = .Some(Solo { src, gain, g: a.g })
+}
+/// seconds until the next musical grid line
+fn Music.to_grid(m: Music, eighths: f64) -> f64 needs { host.Js } {
+    if !m.playing { return 0.0 }
+    let q = m.eighth * eighths
+    let p = (host.Js.au_time() - m.t0) / q
+    (p.ceil() - p) * q
+}
+fn Music.update(mut m: Music, dt: f64) needs { host.Js } {
+    let k: f64 = if m.target > m.intensity { 1.1 } else { 5.0 }
+    m.intensity = m.intensity + (m.target - m.intensity) * (1.0 - (0.0 - dt / k).exp())
+    if !m.playing { return }
+    let now = host.Js.au_time()
+    if now + 0.06 < m.next_bar { return }
+    // decisions only on bar lines; the harmony only swaps every 8 bars
+    let at = (now + 0.01).max(m.next_bar)
+    let x = m.intensity
+    if m.bar % 8 == 0 { m.set = m.want_set }
+    for i in 0..m.stems.len() {
+        let d = STEMS[i]
+        let was = m.stems[i].on
+        let on: f64 = 0.0
+        if d.set == 0 || d.set == m.set { on = if (if was > 0.01 { x > d.leave } else { x >= d.enter }) { 1.0 } else { 0.0 } }
+        // the waltz comes and goes: every other chorus unless things are frantic
+        if (i == 4 || i == 8) && m.bar % 32 >= 16 && x < 0.75 { on = 0.0 }
+        if on > 0.0 { on = if i == BED { 1.0 - 0.45 * (x * 1.4).min(1.0) } else { 0.72 + 0.28 * clamp01((x - d.leave) / 0.3) } }
+        if (on - was).abs() > 0.02 {
+            let len: f64 = if on > was { if was < 0.01 { m.bar_sec * 0.5 } else { m.bar_sec } } else { m.bar_sec * 1.5 }
+            let gain = m.stems[i].gain
+            cancel(gain, "gain", at)
+            toward(gain, "gain", on * m.stems[i].lvl, if on > was && was < 0.01 { now.max(at - 0.02) } else { at }, if i == DRUMS || i == 3 || i == 7 { 0.012 } else { len / 4.0 })
+            m.stems[i].on = on
+        }
+    }
+    while m.next_bar <= now + 0.06 {
+        m.next_bar = m.next_bar + m.bar_sec
+        m.bar += 1
+    }
+}

@@ -1,0 +1,153 @@
+/// Particle kinds: how a sprite is animated, oriented, shaded. Layout must match `struct Kind` in web/shaders/particles.wgsl.
+/// Port of src/engine/fx/kinds.ts.
+namespace fx
+
+/// files of /assets/fx, the layers of the atlas in this order
+pub const LAYERS: [str; 13] = ["flame_a", "flame_b", "flame_c", "fireball", "smoke_a", "smoke_b", "smoke_col", "wisp", "blast", "blast_b", "muzzle", "blood", "misc"]
+priv const L_FIREBALL: f32 = 3.0
+priv const L_BLAST: f32 = 8.0
+priv const L_BLAST_B: f32 = 9.0
+priv const L_MUZZLE: f32 = 10.0
+priv const L_BLOOD: f32 = 11.0
+priv const L_MISC: f32 = 12.0
+
+priv const M_SMOKE: f32 = 0.0
+priv const M_FIRE: f32 = 1.0
+priv const M_BLAST: f32 = 2.0
+priv const M_MUZZLE: f32 = 3.0
+priv const M_LIQUID: f32 = 4.0
+priv const M_CHIP: f32 = 5.0
+priv const M_SPARK: f32 = 6.0
+priv const M_MOTE: f32 = 7.0
+priv const M_HEAT: f32 = 8.0
+priv const M_WATER: f32 = 9.0
+priv const M_GLASS: f32 = 10.0
+priv const M_GLOW: f32 = 11.0
+
+priv const O_VEL: f32 = 1.0
+priv const O_UP: f32 = 2.0
+priv const O_FLAT: f32 = 3.0
+priv const O_JET: f32 = 4.0
+priv const O_TUMBLE: f32 = 5.0
+
+priv const H_BOUNCE: f32 = 1.0
+priv const H_DIE: f32 = 2.0
+priv const H_NEXT: f32 = 3.0
+
+@derive(Copy)
+struct Kind {
+    layer: f32
+    grid: f32 = 8.0
+    frames: f32 = 64.0
+    first: f32 = 0.0
+    fps: f32 = 0.0
+    mode: f32
+    or: f32 = 0.0
+    aspect: f32 = 1.0
+    fade_in: f32 = 0.0
+    fade_out: f32 = 0.3
+    soft: f32 = 0.2
+    stretch: f32 = 1.0
+    bounce: f32 = 0.0
+    hit: f32 = 0.0
+    react: f32 = 0.5
+    next: f32 = 0.0
+    pivot_y: f32 = 0.0
+    occl: f32 = 0.0
+    sorted: bool = false
+}
+
+// index in KINDS
+const FLAME_A: u32 = 0
+const FLAME_B: u32 = 1
+const FLAME_C: u32 = 2
+const FIREBALL: u32 = 3
+const SMOKE: u32 = 4
+const SMOKE2: u32 = 5
+const COLUMN: u32 = 6
+const WISP: u32 = 7
+const DUST: u32 = 8
+const BLAST: u32 = 9
+const BLAST_B: u32 = 10
+const HEAT: u32 = 11
+const MZ_FRONT: u32 = 12
+const MZ_JET: u32 = 13
+const GLOW: u32 = 14
+const SHEET: u32 = 15
+const GLOB: u32 = 16
+const DROPS: u32 = 17
+const DROP: u32 = 18
+const CROWN: u32 = 19
+const WATER: u32 = 20
+const DRIP: u32 = 21
+const RAIN: u32 = 22
+const SPLASHLET: u32 = 23
+const RIPPLE: u32 = 24
+const TILE: u32 = 25
+const GLASS: u32 = 26
+const SPLINTER: u32 = 27
+const CHIP: u32 = 28
+const PAPER: u32 = 29
+const FLY: u32 = 30
+const SPARK: u32 = 31
+const EMBER: u32 = 32
+const ARC: u32 = 33
+const FLARE: u32 = 34
+const MOTE: u32 = 35
+
+priv const KINDS: [Kind; 36] = [
+    // fire (sorted)
+    Kind { layer: 0.0, mode: M_FIRE, fps: 30.0, or: O_UP, aspect: 1.67, pivot_y: 0.92, fade_in: 0.22, fade_out: 0.45, soft: 0.25, react: 0.8, occl: 0.35, sorted: true }
+    Kind { layer: 1.0, mode: M_FIRE, fps: 30.0, or: O_UP, aspect: 1.96, pivot_y: 0.92, fade_in: 0.15, fade_out: 0.35, soft: 0.15, react: 0.8, occl: 0.2, sorted: true }
+    Kind { layer: 2.0, mode: M_FIRE, fps: 30.0, or: O_UP, aspect: 2.14, pivot_y: 0.92, fade_in: 0.2, fade_out: 0.4, soft: 0.2, react: 0.8, occl: 0.25, sorted: true }
+    Kind { layer: L_FIREBALL, mode: M_FIRE, fps: 48.0, aspect: 1.0, fade_in: 0.02, fade_out: 0.8, soft: 0.15, react: 0.9, occl: 0.3, sorted: true }
+    // smoke (sorted)
+    Kind { layer: 4.0, mode: M_SMOKE, fps: 14.0, fade_in: 0.08, fade_out: 0.85, soft: 0.35, react: 0.35, sorted: true }
+    Kind { layer: 5.0, mode: M_SMOKE, fps: 14.0, fade_in: 0.06, fade_out: 0.85, soft: 0.35, react: 0.35, sorted: true }
+    Kind { layer: 6.0, mode: M_SMOKE, fps: 22.0, or: O_UP, aspect: 1.63, pivot_y: 0.9, fade_in: 0.3, fade_out: 0.5, soft: 0.4, react: 0.4, sorted: true }
+    Kind { layer: 7.0, mode: M_SMOKE, fps: 26.0, or: O_UP, aspect: 1.63, pivot_y: 0.94, fade_in: 0.15, fade_out: 0.7, soft: 0.08, react: 0.4, sorted: true }
+    Kind { layer: L_MISC, first: 24.0, frames: 8.0, fps: -1.0, mode: M_SMOKE, fade_in: 0.03, fade_out: 0.92, soft: 0.2, react: 0.4, sorted: true }
+    Kind { layer: L_BLAST, grid: 5.0, frames: 25.0, fps: 0.0, mode: M_BLAST, fade_in: 0.0, fade_out: 0.35, soft: 0.5, react: 0.8, sorted: true }
+    Kind { layer: L_BLAST_B, grid: 5.0, frames: 25.0, fps: 0.0, mode: M_BLAST, fade_in: 0.0, fade_out: 0.3, soft: 0.4, react: 0.8, sorted: true }
+    Kind { layer: L_MISC, first: 57.0, frames: 1.0, fps: -1.0, mode: M_HEAT, or: O_UP, aspect: 1.5, pivot_y: 0.3, fade_in: 0.3, fade_out: 0.4, soft: 0.3, sorted: true }
+    // muzzle (sorted)
+    Kind { layer: L_MUZZLE, grid: 4.0, frames: 8.0, fps: -1.0, mode: M_MUZZLE, fade_in: 0.0, fade_out: 0.0, soft: 0.01, react: 1.0, sorted: true }
+    Kind { layer: L_MUZZLE, grid: 4.0, first: 8.0, frames: 8.0, fps: -1.0, mode: M_MUZZLE, or: O_JET, aspect: 0.55, fade_in: 0.0, fade_out: 0.0, soft: 0.01, react: 1.0, sorted: true }
+    Kind { layer: L_MISC, first: 59.0, frames: 1.0, fps: -1.0, mode: M_GLOW, fade_in: 0.0, fade_out: 0.8, soft: 0.5, react: 0.8, sorted: true }
+    // liquids
+    Kind { layer: L_BLOOD, grid: 4.0, frames: 8.0, fps: -1.0, mode: M_LIQUID, or: O_VEL, aspect: 0.8, stretch: 0.5, fade_in: 0.02, fade_out: 0.35, soft: 0.03, react: 0.7, sorted: true }
+    Kind { layer: L_BLOOD, grid: 4.0, first: 8.0, frames: 4.0, fps: -1.0, mode: M_LIQUID, or: O_VEL, aspect: 1.0, stretch: 0.7, fade_out: 0.1, soft: 0.02, react: 0.7, hit: H_DIE, sorted: true }
+    Kind { layer: L_BLOOD, grid: 4.0, first: 12.0, frames: 4.0, fps: -1.0, mode: M_LIQUID, fade_in: 0.02, fade_out: 0.5, soft: 0.05, react: 0.7, sorted: true }
+    Kind { layer: L_MISC, first: 56.0, frames: 1.0, fps: -1.0, mode: M_LIQUID, or: O_VEL, stretch: 1.0, fade_out: 0.05, soft: 0.01, react: 0.9, hit: H_DIE }
+    Kind { layer: L_MISC, first: 32.0, frames: 8.0, fps: 0.0, mode: M_WATER, or: O_UP, pivot_y: 0.96, fade_out: 0.25, soft: 0.03, react: 0.7, sorted: true }
+    Kind { layer: L_MISC, first: 56.0, frames: 1.0, fps: -1.0, mode: M_WATER, or: O_VEL, stretch: 1.0, fade_out: 0.05, soft: 0.01, react: 0.9, hit: H_DIE }
+    Kind { layer: L_MISC, first: 57.0, frames: 1.0, fps: -1.0, mode: M_WATER, or: O_VEL, stretch: 1.6, fade_out: 0.02, soft: 0.01, react: 0.9, hit: H_NEXT, next: 23.0 }
+    Kind { layer: L_MISC, first: 45.0, frames: 1.0, fps: -1.0, mode: M_WATER, or: O_VEL, stretch: 2.2, fade_in: 0.08, fade_out: 0.02, soft: 0.02, react: 0.8, hit: H_NEXT, next: 23.0 }
+    Kind { layer: L_MISC, first: 32.0, frames: 8.0, fps: 0.0, mode: M_WATER, or: O_UP, pivot_y: 0.96, fade_out: 0.3, soft: 0.01, react: 0.9 }
+    Kind { layer: L_MISC, first: 40.0, frames: 4.0, fps: 0.0, mode: M_WATER, or: O_FLAT, fade_out: 0.7, soft: 0.01, react: 0.7 }
+    // solids
+    Kind { layer: L_MISC, first: 0.0, frames: 8.0, fps: -1.0, mode: M_CHIP, or: O_TUMBLE, fade_out: 0.12, soft: 0.005, react: 0.9, bounce: 0.38, hit: H_BOUNCE }
+    Kind { layer: L_MISC, first: 8.0, frames: 8.0, fps: -1.0, mode: M_GLASS, or: O_TUMBLE, fade_out: 0.12, soft: 0.005, react: 0.9, bounce: 0.32, hit: H_BOUNCE }
+    Kind { layer: L_MISC, first: 16.0, frames: 4.0, fps: -1.0, mode: M_CHIP, or: O_TUMBLE, fade_out: 0.12, soft: 0.005, react: 0.9, bounce: 0.25, hit: H_BOUNCE }
+    Kind { layer: L_MISC, first: 20.0, frames: 4.0, fps: -1.0, mode: M_CHIP, or: O_TUMBLE, fade_out: 0.12, soft: 0.005, react: 0.9, bounce: 0.3, hit: H_BOUNCE }
+    Kind { layer: L_MISC, first: 48.0, frames: 8.0, fps: -1.0, mode: M_CHIP, or: O_TUMBLE, fade_in: 0.02, fade_out: 0.05, soft: 0.005, react: 0.9, bounce: 0.0, hit: H_BOUNCE }
+    Kind { layer: L_MISC, first: 46.0, frames: 2.0, fps: 60.0, mode: M_CHIP, fade_in: 0.05, fade_out: 0.05, soft: 0.005, react: 1.0 }
+    // light emitters
+    Kind { layer: L_MISC, first: 44.0, frames: 1.0, fps: -1.0, mode: M_SPARK, or: O_VEL, aspect: 1.0, stretch: 1.0, fade_out: 0.3, soft: 0.01, react: 1.0, bounce: 0.42, hit: H_BOUNCE }
+    Kind { layer: L_MISC, first: 44.0, frames: 1.0, fps: -1.0, mode: M_SPARK, or: O_VEL, aspect: 1.0, stretch: 1.0, fade_in: 0.05, fade_out: 0.5, soft: 0.02, react: 1.0 }
+    Kind { layer: L_MISC, first: 45.0, frames: 1.0, fps: -1.0, mode: M_GLOW, or: O_VEL, stretch: 0.0, aspect: 1.0, fade_out: 0.3, soft: 0.01, react: 1.0 }
+    Kind { layer: L_MISC, first: 44.0, frames: 1.0, fps: -1.0, mode: M_GLOW, fade_out: 0.7, soft: 0.1, react: 1.0 }
+    Kind { layer: L_MISC, first: 56.0, frames: 1.0, fps: -1.0, mode: M_MOTE, fade_in: 0.2, fade_out: 0.3, soft: 0.05, react: 0.9 }
+]
+@inline fn is_sorted(k: u32) -> bool { KINDS[k.to_u64()].sorted }
+
+/// 48 kinds of 20 numbers, for the uniform buffer
+pub fn kind_table() -> Vec<f32> {
+    let o: Vec<f32> = Vec.filled(960, 0.0)
+    for i in 0u64..36 {
+        let k = KINDS[i]
+        let row: [f32; 20] = [k.layer, k.grid, k.grid, k.frames, k.first, k.fps, k.mode, k.or, k.aspect, k.fade_in, k.fade_out, k.soft, k.stretch, k.bounce, k.hit, k.react, k.next, k.pivot_y, 0.0, k.occl]
+        for j in 0u64..20 { o[i * 20 + j] = row[j] }
+    }
+    o
+}

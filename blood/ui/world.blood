@@ -1,0 +1,239 @@
+/// World-anchored and reticle feedback: hit numbers, hit/kill marker, centre dot, damage arcs, power-up beacons. Port of src/ui/hud/world.ts.
+namespace ui
+
+const NUMS: u64 = 22
+const NUM_LIFE: [f32; 4] = [0.8, 0.9, 1.05, 1.35]
+
+struct Num {
+    el: El
+    p: core.V3 = core.V3 {}
+    t: f32 = 9.0
+    life: f32 = 0.0
+    v: i64 = 0
+    head: bool = false
+    tier: u32 = 0
+    dx: f32 = 0.0
+    bump: f32 = 0.0
+    /// px pushed up by newer numbers at the same spot (target, current)
+    up: f32 = 0.0
+    lift: f32 = 0.0
+    sx: f32 = 0.0
+    sy: f32 = 0.0
+    on: bool = false
+}
+@derive(Copy)
+struct Arc { el: u32 = 0, t: f32 = 0.0, x: f32 = 0.0, z: f32 = 0.0 }
+struct Beacon { el: El, d: El, kind: core.Powerup, pos: core.V3, t: f32 = 0.0, metres: i32 = -1 }
+
+struct WorldFx {
+    layer: u32 = 0
+    dot: u32 = 0
+    hit: El = El {}
+    kill: El = El {}
+    nums: Vec<Num> = []
+    arcs: [Arc; 4] = [Arc {}; 4]
+    next_arc: u64 = 0
+    dot_o: f32 = -1.0
+    last_head: f32 = -1.0
+    last_kill: f32 = -1.0
+    head_at: core.V3 = core.V3 {}
+    now: f32 = 0.0
+    beacons: Vec<Beacon> = []
+}
+fn near(a: core.V3, b: core.V3, r: f32) -> bool { a.sub(b).len2() < r * r }
+
+/// pixels of a world point
+fn on_screen(k: Kit, e: engine.Engine, p: core.V3) -> engine.OnScreen needs { host.Js } {
+    if k.flat <= 0.0 { return e.world_to_screen(p) }
+    engine.OnScreen { x: host.Js.num(host.WINDOW, "innerWidth").to_f32() / 2.0 + p.x * k.flat, y: host.Js.num(host.WINDOW, "innerHeight").to_f32() / 2.0 - p.y * k.flat, visible: true }
+}
+
+fn WorldFx.init(mut w: WorldFx, fx: u32) needs { host.Js } {
+    w.layer = put(fx, "div", "wfx", "")
+    for i in 0..NUMS { w.nums.push(Num { el: el(put(w.layer, "div", "num", "")) }) }
+    let r = build(fx, "<div class='reticle'><i class='dot'></i><svg class='hit' viewBox='-20 -20 40 40'><path d='M-12-12l5 5M12-12l-5 5M-12 12l5-5M12 12l-5-5'/></svg><svg class='kill' viewBox='-30 -30 60 60'><circle r='15'/><path d='M-22-22l9 9M22-22l-9 9M-22 22l9-9M22 22l-9-9'/></svg></div>")
+    let a = build(fx, "<div class='arcs'>${"<svg viewBox='-200 -200 400 400'><path class='g' d='M-92-152A178 178 0 0 1 92-152A132 132 0 0 0-92-152' transform='translate(0 -6)'/><path d='M-70-164A178 178 0 0 1 70-164A205 205 0 0 0-70-164'/></svg>".repeat(4)}</div>")
+    w.dot = host.Js.dom_query(r, ".dot")
+    w.hit = at(r, ".hit")
+    w.kill = at(r, ".kill")
+    for i in 0u64..4 { w.arcs[i].el = host.Js.dom_query(a, "svg:nth-child(${i + 1})") }
+    host.Js.drop(r)
+    host.Js.drop(a)
+}
+
+/// labels that mean a head hit: head, tête, compost…
+fn heady(label: str) -> bool {
+    let s = upper(label)
+    s.contains("HEAD") || s.contains("TETE") || s.contains("TÊTE") || s.contains("COMPOST")
+}
+
+fn WorldFx.on_score(mut w: WorldFx, mut k: Kit, delta: i32, label: str, pos: Option<core.V3>, tier0: u32) needs { host.Js } {
+    let .Some(p) = pos else { return }
+    if delta == 0 { return }
+    let head = heady(label) || (w.now - w.last_head < 0.06 && near(p, w.head_at, 0.9))
+    let killed = w.now - w.last_kill < 0.06
+    let tier = tier0
+    if killed {
+        let t = if head || delta >= 1000 { 2u32 } else { 1u32 }
+        if t > tier { tier = t }
+    }
+    if delta >= 5000 && tier < 3 { tier = 3 }
+    // shotgun pellets and stacked line items become one number
+    let i = NUMS
+    for j in 0..NUMS { if i == NUMS && w.nums[j].on && w.nums[j].t < 0.13 && near(w.nums[j].p, p, 1.1) { i = j } }
+    if i < NUMS {
+        w.nums[i].v = w.nums[i].v + delta.to_i64()
+        if tier > w.nums[i].tier { w.nums[i].tier = tier }
+        if head { w.nums[i].head = true }
+        w.nums[i].bump = 1.0
+    } else {
+        for j in 0..NUMS { if i == NUMS && !w.nums[j].on { i = j } }
+        if i == NUMS {
+            i = 0
+            for j in 1u64..NUMS { if !(w.nums[i].t / w.nums[i].life > w.nums[j].t / w.nums[j].life) { i = j } }
+        }
+        w.nums[i].on = true
+        w.nums[i].v = delta.to_i64()
+        w.nums[i].tier = tier
+        w.nums[i].head = head
+        w.nums[i].t = 0.0
+        w.nums[i].bump = 1.0
+        w.nums[i].dx = (k.random().to_f32() - 0.5) * 34.0
+        w.nums[i].p = p
+        w.nums[i].sx = 0.0
+        w.nums[i].sy = 0.0
+        w.nums[i].up = 0.0
+        w.nums[i].lift = 0.0
+        for j in 0..NUMS { if j != i && w.nums[j].on && near(w.nums[j].p, p, 1.5) { w.nums[j].up = w.nums[j].up + (if tier > 0 { 30.0f32 } else { 19.0f32 }) } }
+    }
+    let t = w.nums[i].tier
+    w.nums[i].life = NUM_LIFE[(if t > 3 { 3u32 } else { t }).to_u64()]
+    host.Js.dom_attr(w.nums[i].el.h, "class", "num on n$t${if w.nums[i].head { " head" } else { "" }}")
+    let words = "${if t > 0 { "+" } else { "" }}${fmt(w.nums[i].v)}"
+    w.nums[i].el.text(words)
+}
+fn WorldFx.on_hit(mut w: WorldFx, k: Kit, zone: core.HitZone, pos: core.V3, killed: bool) needs { host.Js } {
+    let head = zone == core.HitZone.Head
+    if head {
+        w.last_head = w.now
+        w.head_at = pos
+    }
+    if killed { w.last_kill = w.now }
+    w.hit.flag(0, "head", head)
+    if !killed { k.anim(w.hit.h, "[{\"opacity\":1,\"transform\":\"scale(1.35)\"},{\"opacity\":1,\"transform\":\"scale(1)\",\"offset\":0.3},{\"opacity\":0,\"transform\":\"scale(.92)\"}]", Opt { dur: 210.0 }) }
+}
+fn WorldFx.on_kill(mut w: WorldFx, k: Kit, zone: core.HitZone) needs { host.Js } {
+    w.kill.flag(0, "head", zone == core.HitZone.Head)
+    k.anim(w.kill.h, "[{\"opacity\":1,\"transform\":\"scale(1.5)\"},{\"opacity\":1,\"transform\":\"scale(.94)\",\"offset\":0.22},{\"opacity\":0.9,\"transform\":\"scale(1)\",\"offset\":0.5},{\"opacity\":0,\"transform\":\"scale(1.12)\"}]", Opt { dur: 380.0 })
+}
+fn WorldFx.on_player_hit(mut w: WorldFx, cx: sim.Ctx, damage: f32, dir: core.V3, from: i32) needs { host.Js } {
+    let i = w.next_arc
+    w.next_arc = (i + 1) % 4
+    let x = 0.0 - dir.x
+    let z = 0.0 - dir.z
+    if from >= 0 {
+        for q in cx.horde {
+            if q.id == from.to_u32() {
+                x = q.pos.x - cx.player.pos.x
+                z = q.pos.z - cx.player.pos.z
+            }
+        }
+    }
+    w.arcs[i].x = x
+    w.arcs[i].z = z
+    w.arcs[i].t = 1.25
+    host.Js.dom_style(w.arcs[i].el, "--w", js(clamp(0.8 + damage.to_f64() / 40.0, 0.8, 1.5)))
+}
+fn WorldFx.beacon(mut w: WorldFx, kind: core.Powerup, pos: core.V3) needs { host.Js } {
+    let i = power_index(kind)
+    let e = build(w.layer, "<div class='beacon' style='--c:${POWER[i].bg};--f:${POWER[i].fg}'><b${if POWER[i].sym { " class='sym'" } else { "" }}>${POWER[i].code}</b><span></span></div>")
+    w.beacons.push(Beacon { el: el(e), d: at(e, "span"), kind, pos })
+}
+fn WorldFx.drop_beacon(mut w: WorldFx, i: u64) needs { host.Js } {
+    host.Js.drop(w.beacons[i].d.h)
+    host.Js.dom_remove(w.beacons[i].el.h)
+    let _ = try { w.beacons.remove(i)? } catch { _ => return }
+}
+fn WorldFx.unbeacon(mut w: WorldFx, kind: core.Powerup, pos: core.V3) needs { host.Js } {
+    let n = w.beacons.len()
+    let at = n
+    for i in 0..n { if at == n && w.beacons[i].kind == kind && near(w.beacons[i].pos, pos, 2.5) { at = i } }
+    for i in 0..n { if at == n && w.beacons[i].kind == kind { at = i } }
+    if at < n { w.drop_beacon(at) }
+}
+
+fn WorldFx.update(mut w: WorldFx, k: Kit, cx: sim.Ctx, dt: f32) needs { host.Js } {
+    w.now = w.now + dt
+    for i in 0..NUMS {
+        if !w.nums[i].on { continue }
+        w.nums[i].t = w.nums[i].t + dt
+        let f = w.nums[i].t / w.nums[i].life
+        let h = w.nums[i].el.h
+        if f >= 1.0 {
+            w.nums[i].on = false
+            host.Js.dom_attr(h, "class", "num")
+            host.Js.dom_style(h, "opacity", "0")
+            continue
+        }
+        let s = on_screen(k, cx.engine, w.nums[i].p)
+        if s.visible {
+            w.nums[i].sx = s.x
+            w.nums[i].sy = s.y
+        } else { if w.nums[i].sx == 0.0 { continue } }
+        w.nums[i].bump = core.maxf(0.0, w.nums[i].bump - dt * 7.0)
+        w.nums[i].lift = w.nums[i].lift + (w.nums[i].up - w.nums[i].lift) * core.minf(1.0, dt * 16.0)
+        let g = 1.0 - f
+        let rise = w.nums[i].lift + (if k.reduced { 20.0f32 } else { 26.0 + 54.0 * (1.0 - g * g * g) })
+        let scale = if k.reduced { 1.0f32 } else { 1.0 + w.nums[i].bump * w.nums[i].bump * 0.55 }
+        let x = w.nums[i].sx + w.nums[i].dx * core.minf(1.0, f * 2.5)
+        host.Js.dom_style(h, "transform", "translate3d(${fixed(x.to_f64(), 1)}px,${fixed((w.nums[i].sy - rise).to_f64(), 1)}px,0) scale(${fixed(scale.to_f64(), 3)})")
+        host.Js.dom_style(h, "opacity", if f < 0.62 { "1" } else { fixed((1.0 - (f - 0.62) / 0.38).to_f64(), 2) })
+    }
+    let yaw = cx.player.yaw
+    for i in 0u64..4 {
+        if w.arcs[i].t <= 0.0 { continue }
+        w.arcs[i].t = w.arcs[i].t - dt
+        let x = w.arcs[i].x
+        let z = w.arcs[i].z
+        let fwd = (0.0 - x) * yaw.sin() - z * yaw.cos()
+        let right = x * yaw.cos() - z * yaw.sin()
+        host.Js.dom_style(w.arcs[i].el, "transform", "rotate(${fixed(right.atan2(fwd).to_f64(), 3)}rad)")
+        host.Js.dom_style(w.arcs[i].el, "opacity", fixed(core.clamp01(w.arcs[i].t * 1.6).to_f64(), 2))
+    }
+    let want = if k.dot { ((1.0 - core.clamp01(cx.player.ads * 1.6)) * (if cx.player.sprinting { 0.35f32 } else { 0.9f32 }) * 20.0 + 0.5).floor() / 20.0 } else { 0.0f32 }
+    if want != w.dot_o {
+        w.dot_o = want
+        host.Js.dom_style(w.dot, "opacity", js32(want))
+    }
+    let i = w.beacons.len()
+    while i > 0 {
+        i -= 1
+        w.beacons[i].t = w.beacons[i].t + dt
+        if w.beacons[i].t > 30.0 {
+            w.drop_beacon(i)
+            continue
+        }
+        let p = w.beacons[i].pos
+        let s = on_screen(k, cx.engine, core.v3(p.x, p.y + 0.65, p.z))
+        w.beacons[i].el.flag(0, "on", s.visible)
+        if !s.visible { continue }
+        host.Js.dom_style(w.beacons[i].el.h, "transform", "translate3d(${fixed(s.x.to_f64(), 1)}px,${fixed(s.y.to_f64(), 1)}px,0)")
+        let m = round(p.dist_xz(cx.player.pos).to_f64()).to_i32()
+        if m != w.beacons[i].metres {
+            w.beacons[i].metres = m
+            w.beacons[i].d.text("$m m")
+        }
+    }
+}
+fn WorldFx.reset(mut w: WorldFx) needs { host.Js } {
+    for i in 0..NUMS {
+        w.nums[i].on = false
+        host.Js.dom_attr(w.nums[i].el.h, "class", "num")
+        host.Js.dom_style(w.nums[i].el.h, "opacity", "0")
+    }
+    for i in 0u64..4 {
+        w.arcs[i].t = 0.0
+        host.Js.dom_style(w.arcs[i].el, "opacity", "0")
+    }
+    while w.beacons.len() > 0 { w.drop_beacon(w.beacons.len() - 1) }
+}

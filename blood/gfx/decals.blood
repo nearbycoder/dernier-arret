@@ -1,0 +1,446 @@
+/// Box-projected decals: a static set of the level and a ring of dynamic ones. Port of src/engine/decals.ts.
+namespace gfx
+
+/// numbers per decal, most static ones, most dynamic ones
+pub const DF: u64 = 28
+pub const NS: u64 = 4096
+pub const ND: u64 = 512
+
+/// one picture in the atlas
+@derive(Copy)
+struct DecalEntry { layer: u32 = 0, uv: [f32; 4] = [0.0, 0.0, 1.0, 1.0], size: [f32; 2] = [1.0, 1.0], emissive: f32 = 0.0, normal_strength: f32 = 1.0 }
+
+/// layers of one map (albedo, normal or orm) on their way
+struct DecalSet { layers: Vec<BctFetch> = [], tex: Tex = Tex {}, skip: Vec<u32> = [], mips: u32 = 0 }
+@derive(Copy, Eq)
+enum AtlasStage { Idle, Index, Layers, Upload, Done, Failed }
+
+pub struct Decals {
+    pub data: Vec<f32> = []
+    /// bounding spheres
+    pub sph: Vec<f32> = []
+    /// time each ends
+    dead: Vec<f32> = []
+    pub n_static: u32 = 0
+    head: u32 = 0
+    n_dyn: u32 = 0
+    /// visible after `cull`: draw(36, count)
+    pub count: u32 = 0
+    /// storage buffers: `data`, and the numbers of the visible ones
+    pub buf: u32 = 0
+    pub order: u32 = 0
+    pub ord: Vec<u32> = []
+    /// albedo, normal, orm: 2D arrays with array views
+    pub tex: [Tex; 3] = [Tex {}; 3]
+    /// goes up when `tex` changes: rebuild the bind group
+    pub tex_version: u32 = 0
+    /// bytes uploaded per `poll` while the atlas loads
+    pub budget: u32 = 24000000
+    /// pictures by name, in file order; a family lists its variants
+    names: Vec<str> = []
+    lists: Vec<Vec<DecalEntry>> = []
+    index: Map<str, u32> = Map.new()
+    warned: Set<str> = Set.new()
+    rnd: Mulberry = Mulberry { seed: 5 }
+    stage: AtlasStage = AtlasStage.Idle
+    max_size: u32 = 0
+    file: u32 = 0
+    json: std.json.Value = std.json.Value.from_u64(0)
+    sets: Vec<DecalSet> = []
+    at: u64 = 0
+}
+priv const FALLBACK: [str; 8] = ["bullet", "blood_splat", "blood_drip", "blood_pool", "blood_smear", "scorch", "grime", "leak"]
+priv const FB_FORMAT: [str; 3] = ["rgba8unorm-srgb", "rgba8unorm", "rgba8unorm"]
+pub fn Decals.new(mut g: Gpu) -> Decals needs { host.Js } {
+    let n = NS + ND
+    let d = Decals { data: Vec.filled(DF * n, 0.0), sph: Vec.filled(4 * n, 0.0), dead: Vec.filled(n, 0.0), ord: Vec.filled(n, 0) }
+    d.buf = g.buffer("decals", (DF * n * 4).to_u32(), host.B_STORAGE)
+    d.order = g.buffer("decalOrder", (n * 4).to_u32(), host.B_STORAGE)
+    // clear pictures until the atlas is there; `paint_fallback` fills them if it never comes
+    for k in 0u64..3 { d.tex[k] = g.texture("decals", 256, 256, 8, 1, FB_FORMAT[k], host.T_BIND | host.T_COPY_DST) }
+    for i in 0u32..8 { d.entry(FALLBACK[i.to_u64()], [DecalEntry { layer: i }]) }
+    d.entry("blood", [DecalEntry { layer: 1 }])
+    d
+}
+/// like Map.set of the TypeScript: a name that exists keeps its place
+fn Decals.entry(mut d: Decals, name: str, move l: Vec<DecalEntry>) {
+    if d.index.lookup(name) is .Some(i) {
+        d.lists[i.to_u64()] = l
+        return
+    }
+    d.index.insert(name.clone(), d.names.len().to_u32())
+    d.names.push(name.clone())
+    d.lists.push(l)
+}
+
+/// starts loading decals/atlas.json and its layers. `max_size`: 1024 for low and medium, else 2048
+pub fn Decals.load_atlas(mut d: Decals, url: str, max_size: u32) needs { host.Js } {
+    d.max_size = max_size
+    d.file = host.Js.fetch(url)
+    d.stage = AtlasStage.Index
+}
+priv const LAYERS: [str; 3] = ["albedoLayers", "normalLayers", "ormLayers"]
+/// once per frame while loading. FAILED = the procedural set stays
+pub fn Decals.poll(mut d: Decals, mut g: Gpu) -> u32 needs { host.Js } {
+    match d.stage {
+        .Idle | .Done => { return host.READY }
+        .Failed => { return host.FAILED }
+        .Index => {
+            let s = host.Js.state(d.file)
+            if s == host.PENDING { return s }
+            if s == host.FAILED { return d.give_up(host.text(host.Js.error(d.file))) }
+            d.json = core.json_parse(host.bytes(d.file))
+            d.file = 0
+            d.sets.clear()
+            for k in LAYERS {
+                let set = DecalSet {}
+                if d.json.get_view(k) is .Some(l) {
+                    for i in 0..l.len() {
+                        if l.at_view(i) is .Some(u) { set.layers.push(BctFetch.start(u.as_str() ?? "", NO_CAP)) }
+                    }
+                }
+                if set.layers.is_empty() { return d.give_up("no layers") }
+                d.sets.push(set)
+            }
+            d.stage = AtlasStage.Layers
+        }
+        .Layers => {
+            let waiting = false
+            for q in 0..d.sets.len() {
+                for i in 0..d.sets[q].layers.len() {
+                    let s = d.sets[q].layers[i].poll()
+                    if s == host.PENDING { waiting = true }
+                    if s == host.FAILED { return d.give_up("${d.sets[q].layers[i].url} ${d.sets[q].layers[i].error}") }
+                }
+            }
+            if waiting { return host.PENDING }
+            for q in 0..d.sets.len() {
+                if !d.sets[q].open(mut g, if q == 0 { d.max_size } else { d.max_size >> 1 }) { return d.give_up("decal layers have incompatible sizes") }
+            }
+            d.at = 0
+            d.stage = AtlasStage.Upload
+        }
+        .Upload => {
+            let sent: u32 = 0
+            let n: u64 = 0
+            for q in 0..d.sets.len() {
+                for i in 0..d.sets[q].layers.len() {
+                    if n == d.at && sent < d.budget {
+                        sent += write_bct(d.sets[q].tex.tex, d.sets[q].layers[i].bct, i.to_u32(), d.sets[q].mips, d.sets[q].skip[i])
+                        d.sets[q].layers[i].free()
+                        d.at += 1
+                    }
+                    n += 1
+                }
+            }
+            if d.at < n { return host.PENDING }
+            for q in 0u64..3 {
+                g.drop_texture(mut d.tex[q], FB_FORMAT[q])
+                d.tex[q] = d.sets[q].tex
+            }
+            d.sets.clear()
+            d.tex_version += 1
+            d.read_entries()
+            d.stage = AtlasStage.Done
+            return host.READY
+        }
+    }
+    host.PENDING
+}
+/// Layers of mixed size share the smallest: decides size and mips, makes the texture. False when they cannot
+fn DecalSet.open(mut s: DecalSet, mut g: Gpu, cap: u32) -> bool needs { host.Js } {
+    let edge = cap
+    for l in s.layers { edge = min32(edge, l.bct.w) }
+    if edge == 0 { return false }
+    let mips = 1 + log2i(edge)
+    s.skip.clear()
+    for l in s.layers {
+        let k = (l.bct.w.to_f64() / edge.to_f64()).log2().round().to_u32()
+        s.skip.push(k)
+        if l.bct.mips <= k { return false }
+        mips = min32(mips, l.bct.mips - k)
+    }
+    s.mips = mips
+    s.tex = g.texture("decals", edge, edge, s.layers.len().to_u32(), mips, format_of(s.layers[0].bct.kind), host.T_BIND | host.T_COPY_DST)
+    true
+}
+fn Decals.give_up(mut d: Decals, why: str) -> u32 needs { host.Js } {
+    host.warn("decal atlas $why")
+    for q in 0..d.sets.len() { for i in 0..d.sets[q].layers.len() { d.sets[q].layers[i].free() } }
+    d.sets.clear()
+    d.stage = AtlasStage.Failed
+    d.paint_fallback()
+    host.FAILED
+}
+fn Decals.read_entries(mut d: Decals) {
+    let j = std.mem.replace(mut d.json, std.json.Value.from_u64(0))
+    d.set_index(j)
+}
+/// takes names, pictures and families of an atlas.json
+pub fn Decals.set_index(mut d: Decals, j: std.json.Value) {
+    d.names.clear()
+    d.lists.clear()
+    d.index.clear()
+    if j.get_view("entries") is .Some(e) {
+        match e {
+            .Object { keys, values } => {
+                for i in 0..keys.len() { d.entry(keys[i], [parse_entry(values[i])]) }
+            }
+            _ => {}
+        }
+        if j.get_view("families") is .Some(f) {
+            match f {
+                .Object { keys, values } => {
+                    for i in 0..keys.len() {
+                        let l: Vec<DecalEntry> = []
+                        for k in 0..values[i].len() {
+                            if values[i].at_view(k) is .Some(n) && e.get_view(n.as_str() ?? "") is .Some(x) { l.push(parse_entry(x)) }
+                        }
+                        d.entry(keys[i], l)
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+fn parse_entry(v: std.json.Value) -> DecalEntry {
+    let uv = core.jnums(v, "uv")
+    let s = core.jnums(v, "size")
+    DecalEntry {
+        layer: core.jint(v, "layer", 0).to_u32()
+        uv: if uv.len() == 4 { [uv[0], uv[1], uv[2], uv[3]] } else { [0.0, 0.0, 1.0, 1.0] }
+        size: if s.len() == 2 && s[0] > 0.0 { [s[0], s[1]] } else { [1.0, 1.0] }
+        emissive: core.jnum(v, "emissive", 0.0)
+        normal_strength: core.jnum(v, "normalStrength", 1.0)
+    }
+}
+
+/// a picture of that name or family. An unknown name takes the first one that starts like it
+fn Decals.pick(mut d: Decals, kind: str) -> DecalEntry needs { host.Js } {
+    let i: u64 = 0
+    if d.index.lookup(kind) is .Some(k) { i = k.to_u64() } else {
+        let n = try { kind.find("_")? } catch { _ => kind.len() }
+        for k in 0..d.names.len() {
+            if d.names[k].starts_with(kind[0..n]) {
+                i = k
+                break
+            }
+        }
+        if d.warned.insert(kind.clone()) { host.warn("unknown decal $kind") }
+    }
+    let r = d.rnd.next()
+    if i >= d.lists.len() || d.lists[i].is_empty() { return DecalEntry {} }
+    d.lists[i][(r * d.lists[i].len().to_f64()).to_u64()]
+}
+fn Decals.write(mut d: Decals, i: u64, x: core.Decal, size: core.V3, rot: f32, birth: f32, life: f32, grow: f32, dyn: f32) needs { host.Js } {
+    let e = d.pick(x.kind)
+    let n = x.normal.norm()
+    let up: core.V3 = if n.y.abs() > 0.9 { core.v3(0.0, 0.0, -1.0) } else { core.UP }
+    let r0 = up.cross(n).norm()
+    let u0 = n.cross(r0)
+    let c = rot.cos()
+    let s = rot.sin()
+    let color = x.color ?? core.ONE
+    if x.kind.starts_with("blood") { color = color.mul(if x.kind == "blood_pool" { 0.2 } else { 0.26 }) }
+    let o = i * DF
+    d.axis(o, r0.mul(c).add(u0.mul(s)), size.x, x.pos)
+    d.axis(o + 4, u0.mul(c).sub(r0.mul(s)), size.y, x.pos)
+    d.axis(o + 8, n, size.z, x.pos)
+    for k in 0u64..4 { d.data[o + 12 + k] = e.uv[k] }
+    color.put(mut d.data, o + 16)
+    d.data[o + 19] = x.opacity
+    d.data[o + 20] = e.layer.to_f32()
+    d.data[o + 21] = birth
+    d.data[o + 22] = life
+    d.data[o + 23] = grow
+    d.data[o + 24] = e.normal_strength
+    d.data[o + 25] = e.emissive
+    d.data[o + 26] = size.x
+    d.data[o + 27] = dyn
+    x.pos.put(mut d.sph, i * 4)
+    d.sph[i * 4 + 3] = size.length() / 2.0
+    d.dead[i] = if life > 0.0 { birth + life } else { 1.0e30 }
+}
+/// maps a point to -0.5..0.5 along one edge of the box
+@inline fn Decals.axis(mut d: Decals, o: u64, a: core.V3, w: f32, pos: core.V3) {
+    a.mul(1.0 / w).put(mut d.data, o)
+    d.data[o + 3] = 0.0 - a.dot(pos) / w
+}
+/// after the atlas has loaded
+pub fn Decals.set_static(mut d: Decals, ds: [core.Decal]) needs { host.Js } {
+    d.n_static = 0
+    for x in ds {
+        if d.n_static.to_u64() == NS { break }
+        let s = core.v3(x.size.x, x.size.y, if x.size.z != 0.0 { x.size.z } else { 0.3 })
+        d.write(d.n_static.to_u64(), x, s, x.rot ?? 0.0, -10000.0, 0.0, 0.0, 0.0)
+        d.n_static += 1
+    }
+    let n = (if d.n_static > 0 { d.n_static } else { 1 }).to_u64()
+    host.Js.gpu_write_f32(d.buf, 0, d.data[0..n * DF])
+}
+/// `size.y == 0` = the TypeScript's `size: number`: width size.x, height by the picture's shape, depth max(0.12, half the width)
+pub fn Decals.spawn(mut d: Decals, x: core.Decal, time: f64) needs { host.Js } {
+    let i = NS + d.head.to_u64()
+    d.head = (d.head + 1) % ND.to_u32()
+    if d.n_dyn < ND.to_u32() { d.n_dyn += 1 }
+    let e = d.pick(x.kind)
+    let s = x.size
+    if s.y == 0.0 { s = core.v3(s.x, s.x * e.size[1] / e.size[0], core.maxf(0.12, s.x * 0.5)) }
+    let rot: f32 = if x.rot is .Some(r) { r } else { (d.rnd.next() * 6.283).to_f32() }
+    d.write(i, x, s, rot, time.to_f32(), x.life, x.grow_time, 1.0)
+    host.Js.gpu_write_f32(d.buf, (i * DF * 4).to_u32(), d.data[i * DF..(i + 1) * DF])
+}
+pub fn Decals.clear_dynamic(mut d: Decals) {
+    d.n_dyn = 0
+    d.head = 0
+}
+/// writes `order`; answers how many are in view
+pub fn Decals.cull(mut d: Decals, vp: [f32], time: f64) -> u32 needs { host.Js } {
+    let p = frustum(vp)
+    let l: [f32; 5] = [0.0; 5]
+    for k in 0u64..5 { l[k] = (p[k * 4] * p[k * 4] + p[k * 4 + 1] * p[k * 4 + 1] + p[k * 4 + 2] * p[k * 4 + 2]).sqrt() }
+    let t = time.to_f32()
+    d.count = 0
+    for i in 0..d.n_static { d.look(i.to_u64(), p, l, t) }
+    for k in 0..d.n_dyn {
+        // oldest first: later ones lie on top
+        let i = if d.n_dyn < ND.to_u32() { k } else { (d.head + k) % ND.to_u32() }
+        d.look(NS + i.to_u64(), p, l, t)
+    }
+    if d.count > 0 { host.Js.gpu_write_u32(d.order, 0, d.ord[0..d.count.to_u64()]) }
+    d.count
+}
+@inline fn Decals.look(mut d: Decals, i: u64, p: [f32; 20], l: [f32; 5], time: f32) {
+    if d.dead[i] < time { return }
+    let x = d.sph[i * 4]
+    let y = d.sph[i * 4 + 1]
+    let z = d.sph[i * 4 + 2]
+    let r = 0.0 - d.sph[i * 4 + 3]
+    for k in 0u64..5 {
+        if p[k * 4] * x + p[k * 4 + 1] * y + p[k * 4 + 2] * z + p[k * 4 + 3] < r * l[k] { return }
+    }
+    d.ord[d.count.to_u64()] = i.to_u32()
+    d.count += 1
+}
+
+// ── the procedural set, for when the atlas does not load ──
+
+struct Blob { x: f64, y: f64, r: f64, k: f64 }
+/// albedo, normal and orm pixels (256², rgba8) of the 8 pictures; `r` runs through all of them in order
+fn paint(name: str, mut r: Mulberry) -> [Vec<u8>; 3] {
+    let blobs: Vec<Blob> = []
+    if name == "blood_splat" {
+        blobs.push(Blob { x: 0.5, y: 0.5, r: 0.13, k: 1.0 })
+        for _ in 0u64..90 {
+            let a = r.next() * 6.283
+            let d = 0.1 + 0.36 * r.next().pow(0.7)
+            blobs.push(Blob { x: 0.5 + a.cos() * d, y: 0.5 + a.sin() * d, r: 0.035 * (1.0 - d * 1.8) * r.next() + 0.004, k: 1.0 })
+        }
+    }
+    if name == "blood_pool" {
+        blobs.push(Blob { x: 0.5, y: 0.5, r: 0.33, k: 1.0 })
+        for _ in 0u64..14 {
+            let a = r.next() * 6.283
+            blobs.push(Blob { x: 0.5 + a.cos() * 0.25, y: 0.5 + a.sin() * 0.25, r: 0.08 + 0.09 * r.next(), k: 1.0 })
+        }
+    }
+    if name == "blood_drip" {
+        for _ in 0u64..9 {
+            let x = 0.2 + 0.6 * r.next()
+            let l = 0.3 + 0.5 * r.next()
+            for k in 0u64..40 { blobs.push(Blob { x: x + 0.004 * k.to_f64().sin(), y: 0.08 + k.to_f64() / 40.0 * l, r: 0.012 + (if k == 39 { 0.008 } else { 0.0 }), k: 1.0 }) }
+        }
+    }
+    if name == "blood_smear" {
+        for i in 0u64..120 {
+            let y = 0.5 + (r.next() - 0.5) * 0.35
+            blobs.push(Blob { x: 0.08 + 0.84 * i.to_f64() / 120.0, y, r: 0.02 + 0.03 * r.next(), k: 0.6 })
+        }
+    }
+    let hs: Vec<f64> = Vec.with_capacity(65536)
+    let al: Vec<f64> = Vec.with_capacity(65536)
+    for y in 0u64..256 {
+        for x in 0u64..256 {
+            let u = (x.to_f64() + 0.5) / 256.0
+            let v = (y.to_f64() + 0.5) / 256.0
+            let dx = u - 0.5
+            let dy = v - 0.5
+            let d = (dx * dx + dy * dy).sqrt()
+            let a: f64 = 0.0
+            let h: f64 = 0.0
+            if name == "bullet" {
+                let ang = dy.atan2(dx)
+                let jag = (ang * 7.0 + 1.0).sin() * 0.02 + (ang * 13.0).sin() * 0.012
+                let c = 1.0 - d / (0.36 + jag)
+                if c < 0.0 { c = 0.0 }
+                h = 0.0 - c.pow(1.4)
+                if d < 0.42 + jag { a = sat(c * 5.0 + 0.15) }
+            } else if name == "scorch" || name == "grime" {
+                let c = 1.0 - d / 0.5
+                a = (if c > 0.0 { c.pow(1.3) } else { 0.0 }) * (0.7 + 0.3 * r.next())
+            } else if name == "leak" {
+                let c = 1.0 - dx.abs() * 3.0
+                a = (if c > 0.0 { c } else { 0.0 }) * (1.0 - v) * (0.6 + 0.4 * (u * 60.0).sin())
+            } else {
+                for b in blobs {
+                    let p = u - b.x
+                    let q = v - b.y
+                    let e = 1.0 - (p * p + q * q).sqrt() / b.r
+                    if e > 0.0 {
+                        let f = (if e * 6.0 < 1.0 { e * 6.0 } else { 1.0 }) * b.k
+                        if f > a { a = f }
+                    }
+                }
+                h = a
+            }
+            hs.push(h.to_f32().to_f64())
+            al.push(a.to_f32().to_f64())
+        }
+    }
+    let ca: Vec<u8> = Vec.with_capacity(262144)
+    let cn: Vec<u8> = Vec.with_capacity(262144)
+    let co: Vec<u8> = Vec.with_capacity(262144)
+    let blood = name.starts_with("blood")
+    let bullet = name == "bullet"
+    let s: f64 = if bullet { 14.0 } else { 2.5 }
+    for i in 0u64..65536 {
+        let x = i & 255
+        let y = i >> 8
+        let k = 0.8 + 0.4 * r.next()
+        let col: [f64; 3] = [13.0, 12.0, 11.0]
+        if blood { col = [70.0 * k, 9.0, 7.0] }
+        if bullet { col = if hs[i] < -0.6 { [18.0, 16.0, 15.0] } else { [128.0 * k, 122.0 * k, 114.0 * k] } }
+        if name == "leak" { col = [70.0, 50.0, 30.0] }
+        for c in col { ca.push(c.to_u32_sat().to_u8()) }
+        ca.push((al[i] * (if blood { 240.0 } else { 230.0 })).to_u32_sat().to_u8())
+        let e = hs[(if x < 255 { x + 1 } else { x }) + y * 256] - hs[(if x > 0 { x - 1 } else { x }) + y * 256]
+        let f = hs[x + (if y < 255 { y + 1 } else { y }) * 256] - hs[x + (if y > 0 { y - 1 } else { y }) * 256]
+        cn.push((128.0 - e * s * 60.0).clamp(0.0, 255.0).to_u32_sat().to_u8())
+        cn.push((128.0 + f * s * 60.0).clamp(0.0, 255.0).to_u32_sat().to_u8())
+        cn.push(255)
+        cn.push(255)
+        co.push((if bullet { 255.0 + hs[i] * 150.0 } else { 255.0 }).to_u32_sat().to_u8())
+        co.push(if blood { 45 } else { 220 })
+        co.push(0)
+        co.push((al[i] * 255.0).to_u32_sat().to_u8())
+    }
+    [ca, cn, co]
+}
+fn Decals.paint_fallback(mut d: Decals) needs { host.Js } {
+    let r = Mulberry { seed: 11 }
+    for l in 0u32..8 {
+        let p = paint(FALLBACK[l.to_u64()], mut r)
+        for k in 0u64..3 { host.Js.gpu_write_tex(d.tex[k].tex, [0, 0, 0, l, 256, 256, 1, 1024, 256], p[k]) }
+    }
+}
+/// for tests: all pictures of the procedural set, one after the other, albedo, normal, orm
+pub fn fallback_pixels() -> Vec<u8> {
+    let r = Mulberry { seed: 11 }
+    let out: Vec<u8> = []
+    for n in FALLBACK {
+        let p = paint(n, mut r)
+        for k in 0u64..3 { out.append_copy(p[k]) }
+    }
+    out
+}

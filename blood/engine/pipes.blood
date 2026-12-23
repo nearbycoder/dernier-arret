@@ -1,0 +1,251 @@
+/// Bind group layouts, shader modules and pipelines. Port of the "pipelines" part of src/engine/index.ts. Everything compiles while loading.
+namespace engine
+
+// Pipes.c
+const P_LIN0: u64 = 0
+const P_LIND: u64 = 1
+const P_AO: u64 = 2
+const P_AOF: u64 = 3
+const P_SSR: u64 = 4
+const P_SSRF: u64 = 5
+const P_LIGHT: u64 = 6
+const P_CLUSTER: u64 = 7
+const P_BOUNCE: u64 = 8
+const P_MIP: u64 = 9
+
+const HDR: str = "rgba16float"
+
+struct Pipes {
+    /// how much of `Pipes.step` is done
+    at: u32 = 0
+    scene: u32 = 0
+    empty: u32 = 0
+    empty_bg: u32 = 0
+    linz: u32 = 0
+    ao: u32 = 0
+    ssr: u32 = 0
+    light: u32 = 0
+    cluster: u32 = 0
+    mip: u32 = 0
+    lm: u32 = 0
+    shadow: u32 = 0
+    decal: u32 = 0
+    water: u32 = 0
+    bounce: u32 = 0
+    c: [u32; 10] = [0; 10]
+    p_decal: u32 = 0
+    p_water: u32 = 0
+    p_glass: u32 = 0
+    /// skinned 8, mask 4, light map 2, two-sided 1
+    gb: [u32; 16] = [0; 16]
+    /// skinned 2, mask 1
+    sh: [u32; 4] = [0; 4]
+}
+
+fn va(loc: u32, off: u32, format: str) -> str { "{\"shaderLocation\":$loc,\"offset\":$off,\"format\":\"$format\"}" }
+fn vb(stride: u32, attrs: str) -> str { "{\"arrayStride\":$stride,\"attributes\":[$attrs]}" }
+fn tail_attrs() -> str { "${va(4, 8, "float32x2")},${va(5, 16, "unorm16x2")},${va(6, 20, "unorm8x4")}" }
+fn rigid_buffers() -> str { "${vb(12, va(0, 0, "float32x3"))},${vb(ATTR, "${va(2, 0, "snorm16x2")},${va(3, 4, "snorm16x2")},${tail_attrs()}")}" }
+fn skin_buffers() -> str { "${vb(40, "${va(0, 0, "float32x3")},${va(1, 12, "float32x3")},${va(2, 24, "snorm16x4")},${va(3, 32, "snorm16x4")}")},${vb(ATTR, tail_attrs())},${vb(12, va(7, 0, "float32x3"))}" }
+
+fn Pipes.layouts(mut p: Pipes) needs { host.Js } {
+    let c = host.S_COMPUTE
+    let f = host.S_FRAGMENT
+    let uf = "unfilterable-float"
+    let s = gfx.Layout {}
+    s.buf(0, 7, "uniform")
+    for b in 1u32..4 { s.buf(b, 7, "read-only-storage") }
+    s.tex(4, 7, "depth", "2d-array")
+    s.tex(5, 7, "depth", "2d")
+    s.samp(6, 7, "comparison")
+    s.samp(7, 7, "filtering")
+    s.samp(8, 7, "filtering")
+    s.samp(9, 7, "non-filtering")
+    s.tex(10, 7, "float", "3d")
+    s.tex(11, 7, "float", "2d")
+    for b in 12u32..15 { s.tex(b, 7, "float", "3d") }
+    s.tex(15, 7, "float", "cube-array")
+    s.buf(16, 7, "read-only-storage")
+    s.tex(17, 7, "float", "2d")
+    s.buf(18, 7, "read-only-storage")
+    p.scene = s.make("scene")
+    p.empty = gfx.Layout {}.make("empty")
+    p.empty_bg = gfx.Group {}.make("empty", p.empty)
+    let l = gfx.Layout {}
+    l.tex(0, c, "depth", "2d")
+    l.tex(1, c, uf, "2d")
+    l.store(2, c, "r32float", "2d")
+    p.linz = l.make("linz")
+    let a = gfx.Layout {}
+    a.tex(0, c, uf, "2d")
+    for b in 1u32..5 { a.tex(b, c, "float", "2d") }
+    a.store(5, c, HDR, "2d")
+    p.ao = a.make("ao")
+    let r = gfx.Layout {}
+    r.tex(0, c, uf, "2d")
+    for b in 1u32..8 { r.tex(b, c, "float", "2d") }
+    r.store(8, c, HDR, "2d")
+    r.store(9, c, HDR, "2d")
+    p.ssr = r.make("ssr")
+    let g = gfx.Layout {}
+    g.tex(0, c, "depth", "2d")
+    for b in 1u32..7 { g.tex(b, c, "float", "2d") }
+    g.tex(7, c, uf, "2d")
+    g.store(8, c, HDR, "2d")
+    g.tex(9, c, "float", "2d")
+    p.light = g.make("light")
+    let k = gfx.Layout {}
+    k.buf(0, c, "storage")
+    k.buf(1, c, "read-only-storage")
+    k.buf(2, c, "uniform")
+    p.cluster = k.make("cluster")
+    let m = gfx.Layout {}
+    m.tex(3, c, "float", "2d")
+    m.store(4, c, HDR, "2d")
+    p.mip = m.make("mip")
+    let q = gfx.Layout {}
+    for b in 0u32..4 { q.tex(b, f, "float", "2d") }
+    q.buf(4, f, "uniform")
+    p.lm = q.make("lightmap")
+    let h = gfx.Layout {}
+    h.raw("{\"binding\":0,\"visibility\":1,\"buffer\":{\"type\":\"uniform\",\"hasDynamicOffset\":true,\"minBindingSize\":64}}")
+    p.shadow = h.make("shadow")
+    let d = gfx.Layout {}
+    d.buf(0, 3, "read-only-storage")
+    d.buf(1, 1, "read-only-storage")
+    d.tex(2, f, "depth", "2d")
+    d.tex(3, f, "float", "2d")
+    for b in 4u32..7 { d.tex(b, f, "float", "2d-array") }
+    p.decal = d.make("decal")
+    let w = gfx.Layout {}
+    w.buf(0, 1, "read-only-storage")
+    w.tex(1, f, "float", "2d")
+    w.tex(2, f, uf, "2d")
+    p.water = w.make("water")
+    let o = gfx.Layout {}
+    o.buf(0, c, "storage")
+    o.buf(1, c, "read-only-storage")
+    o.buf(2, c, "read-only-storage")
+    o.buf(3, c, "uniform")
+    o.tex(4, c, "depth", "2d")
+    o.tex(5, c, "float", "2d")
+    o.tex(6, c, "float", "2d")
+    o.tex(7, c, uf, "2d")
+    o.buf(8, c, "uniform")
+    o.samp(9, c, "non-filtering")
+    p.bounce = o.make("bounce")
+}
+
+/// One shader file a call: each costs a few milliseconds of text work. True when all pipelines are on their way.
+fn Pipes.step(mut p: Pipes, g: gfx.Gpu, draw: u32, mat: u32) -> bool needs { host.Js } {
+    let k = p.at
+    p.at += 1
+    match k {
+        0 => {
+            let m = g.shader("linz", "linz", [])
+            let l = gfx.pipeline_layout([p.scene, p.linz])
+            p.c[P_LIN0] = gfx.compute_pipeline("first", l, m, "first")
+            p.c[P_LIND] = gfx.compute_pipeline("down", l, m, "down")
+        }
+        1 => {
+            let m = g.shader("ao", "ao", [])
+            let l = gfx.pipeline_layout([p.scene, p.ao])
+            p.c[P_AO] = gfx.compute_pipeline("gtao", l, m, "gtao")
+            p.c[P_AOF] = gfx.compute_pipeline("filt", l, m, "filt")
+        }
+        2 => {
+            let m = g.shader("ssr", "ssr", [])
+            let l = gfx.pipeline_layout([p.scene, p.ssr])
+            p.c[P_SSR] = gfx.compute_pipeline("trace", l, m, "trace")
+            p.c[P_SSRF] = gfx.compute_pipeline("filt", l, m, "filt")
+        }
+        3 => { p.c[P_LIGHT] = gfx.compute_pipeline("main", gfx.pipeline_layout([p.scene, p.light]), g.shader("lighting", "lighting", []), "main") }
+        4 => { p.c[P_CLUSTER] = gfx.compute_pipeline("main", gfx.pipeline_layout([p.empty, p.cluster]), g.shader("cluster", "cluster", []), "main") }
+        5 => { p.c[P_BOUNCE] = gfx.compute_pipeline("main", gfx.pipeline_layout([p.empty, p.bounce]), g.shader("bounce", "bounce", []), "main") }
+        6 => { p.c[P_MIP] = gfx.compute_pipeline("mip", gfx.pipeline_layout([p.scene, p.mip]), g.shader("stub", "stub", []), "mip") }
+        7 => {
+            let m = g.shader("decal", "decal", [])
+            let bl = "\"blend\":{\"color\":{\"srcFactor\":\"src-alpha\",\"dstFactor\":\"one-minus-src-alpha\"},\"alpha\":{\"srcFactor\":\"zero\",\"dstFactor\":\"one\"}},\"writeMask\":7"
+            p.p_decal = render_pipe("decal", gfx.pipeline_layout([p.scene, p.decal]), m, "", "", "none", "", "{\"format\":\"rgba8unorm-srgb\",$bl},{\"format\":\"rgba16float\",$bl},{\"format\":\"rgba8unorm\",$bl}")
+        }
+        8 => {
+            let m = g.shader("water", "water", [])
+            p.p_water = render_pipe("water", gfx.pipeline_layout([p.scene, p.water]), m, "", "", "none", depth_state(false, ""), "{\"format\":\"rgba16float\"}")
+        }
+        9 => {
+            let m = g.shader("glass", "glass", [])
+            p.p_glass = render_pipe("glass", gfx.pipeline_layout([p.scene, draw, mat]), m, "", rigid_buffers(), "none", depth_state(false, ""), "{\"format\":\"rgba16float\",\"blend\":{\"color\":{\"srcFactor\":\"one\",\"dstFactor\":\"one-minus-src-alpha\"},\"alpha\":{\"srcFactor\":\"zero\",\"dstFactor\":\"one\"}}}")
+        }
+        10 => {
+            let m = g.shader("shadow", "shadow", [])
+            let l = gfx.pipeline_layout([p.shadow, draw, mat])
+            let ds = depth_state(true, ",\"depthBias\":-2,\"depthBiasSlopeScale\":-1.6")
+            for v in 0u64..4 {
+                let mask = v & 1 == 1
+                let bufs = "${vb(if v >= 2 { 40 } else { 12 }, va(0, 0, "float32x3"))},${vb(ATTR, if mask { va(4, 8, "float32x2") } else { "" })}"
+                p.sh[v] = if mask { render_pipe2("s$v", l, m, "vsm", "fsm", bufs, "none", ds, "") } else { render_pipe2("s$v", l, m, "vs", "-", bufs, "none", ds, "") }
+            }
+        }
+        _ => {
+            // G-buffer: plain, mask, light map, light map + mask, skinned, skinned + mask
+            let v = [0u32, 4, 2, 6, 8, 12][(k - 11).to_u64()]
+            let defs: Vec<str> = []
+            if v & 8 != 0 { defs.push("SKINNED") }
+            if v & 4 != 0 { defs.push("MASK") }
+            if v & 2 != 0 { defs.push("LIGHTMAP") }
+            let m = g.shader("gbuffer", "gbuffer $v", defs)
+            let l: u32 = if v & 2 != 0 { gfx.pipeline_layout([p.scene, draw, mat, p.lm]) } else { gfx.pipeline_layout([p.scene, draw, mat]) }
+            let gi = if g.rg11 { "rg11b10ufloat" } else { HDR }
+            let to = "{\"format\":\"rgba8unorm-srgb\"},{\"format\":\"rgba16float\"},{\"format\":\"rgba8unorm\"},{\"format\":\"rg16float\"},{\"format\":\"$gi\"}"
+            for two in 0u32..2 { p.gb[(v + two).to_u64()] = render_pipe("g${v + two}", l, m, "", if v & 8 != 0 { skin_buffers() } else { rigid_buffers() }, if two == 1 { "none" } else { "back" }, depth_state(true, ""), to) }
+            return k >= 16
+        }
+    }
+    false
+}
+fn depth_state(write: bool, more: str) -> str { "{\"format\":\"depth32float\",\"depthWriteEnabled\":$write,\"depthCompare\":\"greater\"$more}" }
+fn render_pipe(label: str, layout: u32, m: u32, entry: str, bufs: str, cull: str, ds: str, targets: str) -> u32 needs { host.Js } { render_pipe2(label, layout, m, entry, entry, bufs, cull, ds, targets) }
+/// `fs` "-" = depth only; empty entry = the module's only one
+fn render_pipe2(label: str, layout: u32, m: u32, vs: str, fs: str, bufs: str, cull: str, ds: str, targets: str) -> u32 needs { host.Js } {
+    let j = "{\"label\":\"$label\",\"layout\":\"@$layout\",\"vertex\":{\"module\":\"@$m\""
+    if !vs.is_empty() { j.push(",\"entryPoint\":\"$vs\"") }
+    j.push(",\"buffers\":[$bufs]},\"primitive\":{\"topology\":\"triangle-list\",\"cullMode\":\"$cull\"}")
+    if !ds.is_empty() { j.push(",\"depthStencil\":$ds") }
+    if fs != "-" {
+        j.push(",\"fragment\":{\"module\":\"@$m\"")
+        if !fs.is_empty() { j.push(",\"entryPoint\":\"$fs\"") }
+        j.push(",\"targets\":[$targets]}")
+    }
+    j.push("}")
+    host.Js.gpu_make(host.MK_RENDER_PIPELINE_ASYNC, j)
+}
+/// what the first frame needs, or everything
+fn Pipes.state(p: Pipes) -> u32 needs { host.Js } {
+    let a = gfx.all_ready(p.c)
+    if a != host.READY { return a }
+    let b = gfx.all_ready([p.p_decal, p.p_water, p.p_glass])
+    if b != host.READY { return b }
+    let s = gfx.all_ready(p.sh)
+    if s != host.READY { return s }
+    let r = host.READY
+    for i in 0u64..14 {
+        // skinned surfaces have no light map
+        if i == 10 || i == 11 { continue }
+        let x = host.Js.state(p.gb[i])
+        if x == host.FAILED { return x }
+        if x == host.PENDING { r = x }
+    }
+    r
+}
+/// first failure as text
+fn Pipes.why(p: Pipes) -> str needs { host.Js } {
+    let all: Vec<u32> = []
+    for h in p.c { all.push(h) }
+    for h in p.sh { all.push(h) }
+    for h in p.gb { all.push(h) }
+    for h in [p.p_decal, p.p_water, p.p_glass] { all.push(h) }
+    for h in all {
+        if h != 0 && host.Js.state(h) == host.FAILED { return host.text(host.Js.error(h)) }
+    }
+    "pipelines"
+}

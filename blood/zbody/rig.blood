@@ -1,0 +1,734 @@
+/// A humanoid skeleton seen as roles, hit capsules and a ragdoll definition. Port of src/zombies/rig.ts.
+namespace zbody
+
+/// a role the skeleton does not have
+pub const NO_NODE: u64 = 4294967295
+
+// ragdoll bodies (`B` in the TypeScript game)
+pub const PELVIS: u64 = 0
+pub const BELLY: u64 = 1
+pub const CHEST: u64 = 2
+pub const HEAD: u64 = 3
+pub const UARM_L: u64 = 4
+pub const FARM_L: u64 = 5
+pub const UARM_R: u64 = 6
+pub const FARM_R: u64 = 7
+pub const THIGH_L: u64 = 8
+pub const SHIN_L: u64 = 9
+pub const FOOT_L: u64 = 10
+pub const THIGH_R: u64 = 11
+pub const SHIN_R: u64 = 12
+pub const FOOT_R: u64 = 13
+pub const NB: u64 = 14
+/// contact points of a ragdoll
+pub const NPT: u64 = 18
+/// parent body, -1 for the pelvis
+pub const BPARENT: [i32; 14] = [-1, 0, 1, 2, 2, 4, 2, 6, 0, 8, 9, 0, 11, 12]
+pub const BZONE: [core.HitZone; 14] = [core.HitZone.Gut, core.HitZone.Gut, core.HitZone.Torso, core.HitZone.Head, core.HitZone.ArmL, core.HitZone.ArmL, core.HitZone.ArmR, core.HitZone.ArmR, core.HitZone.LegL, core.HitZone.LegL, core.HitZone.LegL, core.HitZone.LegR, core.HitZone.LegR, core.HitZone.LegR]
+pub const ALL_BODIES: u32 = 16383
+/// bit mask of a body and everything that hangs from it (`SUB` in system.ts)
+pub const SUBTREE: [u32; 14] = [16383, 254, 252, 8, 48, 32, 192, 128, 1792, 1536, 1024, 14336, 12288, 8192]
+
+/// node index of every role (`rig.roleNode`)
+@derive(Copy, Eq)
+pub struct Roles {
+    pub hips: u64 = NO_NODE
+    pub spine1: u64 = NO_NODE
+    pub spine2: u64 = NO_NODE
+    pub chest: u64 = NO_NODE
+    pub neck: u64 = NO_NODE
+    pub head: u64 = NO_NODE
+    pub clav_l: u64 = NO_NODE
+    pub uarm_l: u64 = NO_NODE
+    pub farm_l: u64 = NO_NODE
+    pub hand_l: u64 = NO_NODE
+    pub clav_r: u64 = NO_NODE
+    pub uarm_r: u64 = NO_NODE
+    pub farm_r: u64 = NO_NODE
+    pub hand_r: u64 = NO_NODE
+    pub thigh_l: u64 = NO_NODE
+    pub shin_l: u64 = NO_NODE
+    pub foot_l: u64 = NO_NODE
+    pub toe_l: u64 = NO_NODE
+    pub thigh_r: u64 = NO_NODE
+    pub shin_r: u64 = NO_NODE
+    pub foot_r: u64 = NO_NODE
+    pub toe_r: u64 = NO_NODE
+}
+
+/// `a`, `b` in the node's bind-local frame, `r` in model space
+@derive(Copy)
+pub struct HitCap { pub body: u64, pub node: u64, pub zone: core.HitZone, pub a: core.V3, pub b: core.V3, pub r: f32 }
+/// how a body hangs from its parent `a`
+@derive(Copy)
+pub struct Joint {
+    pub a: u64 = 0
+    pub b: u64 = 0
+    pub hinge: bool = false
+    /// hinge axis, or bone axis (child)
+    pub ax: core.V3 = core.V3 {}
+    /// cone centre (parent)
+    pub cx: core.V3 = core.V3 {}
+    /// twist / hinge reference across `ax`, and the same carried onto the parent
+    pub px: core.V3 = core.V3 {}
+    pub pa: core.V3 = core.V3 {}
+    pub lo: f32 = 0.0
+    pub hi: f32 = 0.0
+    pub cone: f32 = 0.0
+    /// base tone Nm/rad
+    pub k: f32 = 0.0
+    /// passive damping
+    pub c: f32 = 0.0
+}
+@derive(Copy)
+pub struct Point { pub b: u64 = 0, pub o: core.V3 = core.V3 {}, pub r: f32 = 0.0 }
+/// skin vertices whose strongest joint is `node`, raw mesh space xyz (for snapping wounds onto the real surface)
+pub struct Surf { pub node: u64, pub joint: u64, pub pos: Vec<f32> }
+
+pub struct Rig {
+    /// joints; poses are n * 16 numbers
+    pub n: u64 = 0
+    /// -1 for a root
+    pub parent: Vec<i32> = []
+    /// parents first
+    pub order: Vec<u32> = []
+    /// node names of the model (`rig.model.nodes[i].name`)
+    pub names: Vec<str> = []
+    pub rest_pose: Vec<f32> = []
+    pub role: Roles = Roles {}
+    pub jaw: u64 = NO_NODE
+    /// model space, 3 and 4 numbers per node
+    pub bind_p: Vec<f32> = []
+    pub bind_q: Vec<f32> = []
+    /// local rest, and the uniform scale: own and accumulated
+    pub rest_t: Vec<f32> = []
+    pub rest_q: Vec<f32> = []
+    pub scale: Vec<f32> = []
+    pub gscale: Vec<f32> = []
+    /// add to the game yaw so that the model faces -Z at yaw 0
+    pub fwd_yaw: f32 = 0.0
+    /// forward and left in model space
+    pub f: core.V3 = core.V3 {}
+    pub l: core.V3 = core.V3 {}
+    pub hip_h: f32 = 0.0
+    pub height: f32 = 0.0
+    pub leg_len: f32 = 0.0
+    pub caps: Vec<HitCap> = []
+    /// node → ragdoll body that carries it, -1 for none
+    pub bone_body: Vec<i32> = []
+    /// body → node that drives it
+    pub driver: [u64; 14] = [0; 14]
+    pub com: [core.V3; 14] = [core.V3 {}; 14]
+    pub ea: [core.V3; 14] = [core.V3 {}; 14]
+    pub eb: [core.V3; 14] = [core.V3 {}; 14]
+    pub rad: [f32; 14] = [0.0; 14]
+    pub axis: [core.V3; 14] = [core.V3 {}; 14]
+    pub mass: [f32; 14] = [0.0; 14]
+    pub it: [f32; 14] = [0.0; 14]
+    pub ia: [f32; 14] = [0.0; 14]
+    pub anchor: [core.V3; 14] = [core.V3 {}; 14]
+    pub len: [f32; 14] = [0.0; 14]
+    /// index = child body; 0 unused
+    pub joints: [Joint; 14] = [Joint {}; 14]
+    pub pts: [Point; 18] = [Point {}; 18]
+    /// `subtree[body * n + node]` = 1 when the node is the body's driver or below it
+    pub subtree: Vec<u8> = []
+    pub surf: Vec<Surf> = []
+    /// node → joint number in the skin, -1 for none
+    pub skin_of: Vec<i32> = []
+    /// inverse bind matrices of the first skin, 16 numbers per joint; empty without a skin
+    pub ib: Vec<f32> = []
+    /// weight of each node in an upper-body layer
+    pub upper: Vec<f32> = []
+    pub lower: Vec<f32> = []
+    // looked up by the body every frame
+    /// node → spring channel, node → body it drives, -1 for none
+    chan: Vec<i32> = []
+    drives: Vec<i32> = []
+    /// first child of each foot
+    toes: [u64; 2] = [NO_NODE, NO_NODE]
+    /// what follows the leg IK: everything below the thighs but shins and feet
+    leg_l: Vec<u32> = []
+    leg_r: Vec<u32> = []
+}
+/// the names of the roles the skeleton lacks
+pub struct BadRig { pub why: str }
+
+/// role numbers in the order of `ROLES`
+fn Roles.list(r: Roles) -> [u64; 22] {
+    [r.hips, r.spine1, r.spine2, r.chest, r.neck, r.head, r.clav_l, r.uarm_l, r.farm_l, r.hand_l, r.clav_r, r.uarm_r, r.farm_r, r.hand_r, r.thigh_l, r.shin_l, r.foot_l, r.toe_l, r.thigh_r, r.shin_r, r.foot_r, r.toe_r]
+}
+const ROLE_NAMES: [str; 22] = ["hips", "spine1", "spine2", "chest", "neck", "head", "clavL", "uarmL", "farmL", "handL", "clavR", "uarmR", "farmR", "handR", "thighL", "shinL", "footL", "toeL", "thighR", "shinR", "footR", "toeR"]
+
+// ── names ──
+@inline fn is_digit(c: u8) -> bool { c >= 48 && c <= 57 }
+@inline fn is_lower(c: u8) -> bool { c >= 97 && c <= 122 }
+/// lower case, without what precedes the last ':' or '|'
+fn plain(raw: str) -> str {
+    let b: [u8] = raw
+    let from: u64 = 0
+    for i in 0..b.len() {
+        if b[i] == 58 || b[i] == 124 { from = i + 1 }
+    }
+    let s = raw[from..b.len()].clone()
+    std.text.ascii_lower_str(s)
+}
+fn alnum(s: str) -> str {
+    let b: [u8] = s
+    let o: Vec<u8> = []
+    for c in b {
+        if is_lower(c) || is_digit(c) { o.push(c) }
+    }
+    std.text.from_utf8_lossy(o)
+}
+fn name_key(raw: str) -> str { alnum(plain(raw)) }
+/// without rig prefixes (DEF-, ORG-, MCH-, mixamorig1)
+fn name_norm(raw: str) -> str {
+    let s = plain(raw)
+    if s.len() > 3 && (s.starts_with("def") || s.starts_with("org") || s.starts_with("mch")) {
+        let c = s.byte(3)
+        if c == 45 || c == 95 || c == 46 { s = s[4..s.len()].clone() }
+    }
+    let at = index_of(s, "mixamorig")
+    if at >= 0 {
+        let a = at.to_u64()
+        let e = a + 9
+        while e < s.len() && is_digit(s.byte(e)) { e = e + 1 }
+        s = "${s[0..a]}${s[e..s.len()]}"
+    }
+    alnum(s)
+}
+fn index_of(s: str, w: str) -> i64 {
+    try { s.find(w)?.to_i64() } catch { _ => -1 }
+}
+/// a lone letter `c` (lower case) between separators, digits or the ends
+fn has_token(s: [u8], c: u8) -> bool {
+    for i in 0..s.len() {
+        if s[i] != c && s[i] + 32 != c { continue }
+        let before = i == 0 || is_sep(s[i - 1])
+        let after = i + 1 == s.len() || is_sep(s[i + 1]) || is_digit(s[i + 1])
+        if before && after { return true }
+    }
+    false
+}
+@inline fn is_sep(c: u8) -> bool { c == 46 || c == 95 || c == 45 || c == 32 }
+/// 1 left, 2 right, 0 neither
+fn name_side(raw: str) -> u32 {
+    let b: [u8] = raw
+    let from: u64 = 0
+    for i in 0..b.len() {
+        if b[i] == 58 || b[i] == 124 { from = i + 1 }
+    }
+    let s = raw[from..b.len()].clone()
+    let c: [u8] = s
+    let left = s.contains("Left")
+    for i in 0..c.len() {
+        if c.len() - i >= 4 && s[i..i + 4] == "left" && (i == 0 || !is_lower(c[i - 1]) || s.starts_with("mixamorig")) { left = true }
+    }
+    if left || has_token(c, 108) { return 1 }
+    if std.text.ascii_lower_str(s).contains("right") || has_token(c, 114) { return 2 }
+    0
+}
+
+/// what may follow the word
+@derive(Copy, Eq)
+enum Tail { Bare, Digits, One, Neck }
+fn fits(k: str, words: [str], tail: Tail) -> bool {
+    for w in words {
+        if !k.starts_with(w) { continue }
+        let t: view str = k[w.len()..k.len()]
+        if t.is_empty() { return true }
+        let ok = match tail {
+            .Bare => false
+            .Digits => all_digits(t)
+            .One => t == "0" || t == "01" || t == "1"
+            .Neck => t == "1" || t == "01"
+        }
+        if ok { return true }
+    }
+    false
+}
+fn all_digits(s: [u8]) -> bool {
+    for c in s {
+        if !is_digit(c) { return false }
+    }
+    true
+}
+
+struct Named { node: u64, side: u32, k: str, kk: str }
+fn pick(names: Vec<Named>, words: [str], tail: Tail, side: u32) -> u64 {
+    for c in names {
+        if c.side == side && (fits(c.k, words, tail) || fits(c.kk, words, tail)) { return c.node }
+    }
+    NO_NODE
+}
+fn below(m: model.Model, i: u64, anc: u64) -> bool {
+    let k = i.to_i64()
+    while k >= 0 {
+        if k.to_u64() == anc { return true }
+        k = m.nodes[k.to_u64()].parent.to_i64()
+    }
+    false
+}
+fn parent_of(m: model.Model, i: u64) -> u64 {
+    if i == NO_NODE || m.nodes[i].parent < 0 { NO_NODE } else { m.nodes[i].parent.to_u64() }
+}
+
+/// maps any humanoid skeleton (Mixamo, UE, MPFB, Rigify names) to roles
+pub fn find_roles(m: model.Model) -> Roles {
+    let joint: Vec<bool> = Vec.filled(m.nodes.len(), false)
+    let any = false
+    for s in m.skins {
+        for j in s.joints {
+            joint[j.to_u64()] = true
+            any = true
+        }
+    }
+    let names: Vec<Named> = []
+    for i in 0..m.nodes.len() {
+        if any && !joint[i] { continue }
+        let raw: view str = m.nodes[i].name
+        let k = name_norm(raw)
+        let l = index_of(k, "left")
+        let r = index_of(k, "right")
+        if l >= 0 && (r < 0 || l < r) {
+            let a = l.to_u64()
+            k = "${k[0..a]}${k[a + 4..k.len()]}"
+        } else {
+            if r >= 0 {
+                let a = r.to_u64()
+                k = "${k[0..a]}${k[a + 5..k.len()]}"
+            }
+        }
+        let side = name_side(raw)
+        let kk = k.clone()
+        if side > 0 {
+            let b0: u8 = if raw.len() > 1 { raw.byte(0) } else { 0 }
+            if (b0 == 108 || b0 == 114 || b0 == 76 || b0 == 82) && raw.byte(1) == 95 {
+                kk = if k.is_empty() { k.clone() } else { k[1..k.len()].clone() }
+            } else {
+                // the last l or r before trailing digits
+                let e = k.len()
+                while e > 0 && is_digit(k.byte(e - 1)) { e = e - 1 }
+                if e > 0 && (k.byte(e - 1) == 108 || k.byte(e - 1) == 114) { kk = "${k[0..e - 1]}${k[e..k.len()]}" }
+            }
+        }
+        names.push(Named { node: i, side, k: move k, kk: move kk })
+    }
+    let r = Roles {}
+    r.hips = pick(names, ["hip", "hips", "pelvis", "roothips", "root0hips", "root1hips", "root01hips"], Tail.Bare, 0)
+    for sd in 1u32..3 {
+        let clav = pick(names, ["shoulder", "clavicle", "collar"], Tail.Digits, sd)
+        let uarm = pick(names, ["arm", "upperarm", "uparm", "uarm"], Tail.One, sd)
+        let farm = pick(names, ["forearm", "lowerarm", "lowarm", "farm"], Tail.One, sd)
+        let hand = pick(names, ["hand", "wrist"], Tail.Bare, sd)
+        let thigh = pick(names, ["upleg", "thigh", "upperleg", "hip"], Tail.One, sd)
+        let shin = pick(names, ["leg", "calf", "shin", "lowerleg", "knee"], Tail.One, sd)
+        let foot = pick(names, ["foot", "ankle"], Tail.Bare, sd)
+        let toe = pick(names, ["toebase", "ball", "toe", "toes", "toe1", "toe0", "toe01"], Tail.Bare, sd)
+        if sd == 1 {
+            r = Roles { clav_l: clav, uarm_l: uarm, farm_l: farm, hand_l: hand, thigh_l: thigh, shin_l: shin, foot_l: foot, toe_l: toe, ..r }
+        } else {
+            r = Roles { clav_r: clav, uarm_r: uarm, farm_r: farm, hand_r: hand, thigh_r: thigh, shin_r: shin, foot_r: foot, toe_r: toe, ..r }
+        }
+    }
+    r.neck = pick(names, ["neck"], Tail.Neck, 0)
+    r.head = pick(names, ["head"], Tail.Bare, 0)
+    let top: u64 = if r.neck != NO_NODE { r.neck } else { r.head }
+    if r.hips == NO_NODE && r.thigh_l != NO_NODE && top != NO_NODE {
+        let p = parent_of(m, r.thigh_l)
+        while p != NO_NODE && !below(m, top, p) { p = parent_of(m, p) }
+        r.hips = p
+    }
+    // spine = the way from the hips to the neck
+    let chain: Vec<u64> = []
+    let p = parent_of(m, top)
+    while p != NO_NODE && p != r.hips {
+        chain.push(p)
+        p = parent_of(m, p)
+    }
+    chain.reverse()
+    if chain.len() > 0 {
+        r.spine1 = chain[0]
+        r.chest = chain[chain.len() - 1]
+        r.spine2 = chain[chain.len() / 2]
+    }
+    if r.neck == NO_NODE { r.neck = r.head }
+    r
+}
+
+const MASS: [f32; 14] = [11.5, 11.0, 19.0, 5.2, 2.2, 1.9, 2.2, 1.9, 9.2, 3.9, 1.2, 9.2, 3.9, 1.2]
+const RAD: f32 = 0.017453293
+/// degrees per radian, as rounded in the TypeScript game
+const DEG57: f32 = 57.3
+
+@inline fn mixv(a: core.V3, b: core.V3, t: f32) -> core.V3 { a.lerp(b, t) }
+fn perp(a: core.V3) -> core.V3 {
+    let h: core.V3 = if a.x.abs() < 0.8 { core.v3(1.0, 0.0, 0.0) } else { core.UP }
+    h.sub(a.mul(a.dot(h))).norm()
+}
+/// ball joint; the parent's reference is the child's carried along the arc ax → cx, so that twist 0 = least swing from the bind pose
+fn ball(b: u64, ax0: core.V3, cx0: core.V3, cone: f32, tw_lo: f32, tw_hi: f32, k: f32, c: f32) -> Joint {
+    let ax = ax0.norm()
+    let cx = cx0.norm()
+    let px = perp(ax)
+    let h = ax.cross(cx)
+    let s = h.length()
+    let co = ax.dot(cx)
+    let pa = px
+    if s > 0.00001 {
+        let u = h.mul(1.0 / s)
+        pa = px.mul(co).add(u.cross(px).mul(s)).add(u.mul(u.dot(px) * (1.0 - co)))
+    }
+    Joint { a: BPARENT[b].to_u64(), b, hinge: false, ax, cx, px, pa, lo: tw_lo * RAD, hi: tw_hi * RAD, cone: cone * RAD, k, c }
+}
+fn hinge(b: u64, ax0: core.V3, lo: f32, hi: f32, k: f32, c: f32) -> Joint {
+    let ax = ax0.norm()
+    let px = perp(ax)
+    Joint { a: BPARENT[b].to_u64(), b, hinge: true, ax, cx: ax, px, pa: px, lo: lo * RAD, hi: hi * RAD, cone: 0.0, k, c }
+}
+
+@inline fn Rig.p(r: Rig, i: u64) -> core.V3 { core.v3_from(r.bind_p, i * 3) }
+/// end 0 or 1 of a body's segment in model space
+@inline fn Rig.end(r: Rig, b: u64, k: u64) -> core.V3 { r.com[b].add(if k == 1 { r.eb[b] } else { r.ea[b] }) }
+
+/// adds a hit capsule whose radius fits the skinned surface around it
+fn add_cap(mut r: Rig, ms: [f32], body: u64, node: u64, zone: core.HitZone, a: core.V3, b: core.V3, r0: f32, pct: f32, lo: f32, hi: f32) {
+    let ab = b.sub(a)
+    let ll = ab.dot(ab)
+    if ll == 0.0 { ll = 0.000001 }
+    let ds: Vec<f32> = []
+    for s in r.surf {
+        if s.node != node { continue }
+        let i: u64 = 0
+        while i < s.pos.len() {
+            let w = core.m4_point(ms, 0, core.v3_from(s.pos, i))
+            i = i + 9
+            let t = w.sub(a).dot(ab) / ll
+            if t < -0.05 || t > 1.05 { continue }
+            ds.push(w.sub(a.add(ab.mul(core.clamp01(t)))).length())
+        }
+    }
+    let rad = r0
+    if ds.len() > 20 {
+        sort_f32(mut ds)
+        rad = core.minf(r0 * hi, core.maxf(r0 * lo, ds[(ds.len().to_f64() * pct.to_f64()).floor().to_u64()]))
+    }
+    let q = core.q_from(r.bind_q, node * 4).conj()
+    let o = r.p(node)
+    r.caps.push(HitCap { body, node, zone, a: q.rot(a.sub(o)), b: q.rot(b.sub(o)), r: rad })
+}
+fn sort_f32(mut v: Vec<f32>) {
+    v.sort_unstable_by { (a: f32, b: f32) -> std.Ordering => if a < b { std.Ordering.Less } else { if a > b { std.Ordering.Greater } else { std.Ordering.Equal } } }
+}
+fn skip_material(name: str) -> bool {
+    let s = std.text.ascii_lower_str(name)
+    s.contains("hair") || s.contains("eye") || s.contains("lash") || s.contains("teeth") || s.contains("tongue")
+}
+
+pub fn build_rig(m: model.Model) -> Rig fails { BadRig } {
+    let n = m.nodes.len()
+    if m.skins.len() > 0 && m.skins[0].joints.len() > 0 {
+        let top: u32 = 0
+        for j in m.skins[0].joints { top = std.num.max(top, j) }
+        if top.to_u64() + 1 == m.skins[0].joints.len() { n = m.skins[0].joints.len() }
+    }
+    let rn = find_roles(m)
+    let list = rn.list()
+    let miss = ""
+    for i in 0u64..22 {
+        if list[i] == NO_NODE && !ROLE_NAMES[i].starts_with("toe") && !ROLE_NAMES[i].starts_with("clav") { miss = "$miss ${ROLE_NAMES[i]}" }
+    }
+    if !miss.is_empty() { fail BadRig { why: "zombie rig ${m.url}: missing$miss" } }
+
+    let r = Rig { n, role: rn }
+    r.bind_p = Vec.filled(n * 3, 0.0)
+    r.bind_q = Vec.filled(n * 4, 0.0)
+    r.rest_t = Vec.filled(n * 3, 0.0)
+    r.rest_q = Vec.filled(n * 4, 0.0)
+    r.scale = Vec.filled(n, 0.0)
+    r.gscale = Vec.filled(n, 0.0)
+    r.parent = Vec.filled(n, 0)
+    r.skin_of = Vec.filled(n, -1)
+    for i in 0..n {
+        r.names.push(m.nodes[i].name.clone())
+        if r.jaw == NO_NODE && std.text.ascii_lower_str(m.nodes[i].name) == "jaw" { r.jaw = i }
+    }
+    r.rest_pose = Vec.with_capacity(n * 16)
+    for i in 0..n * 16 { r.rest_pose.push(m.rest_pose[i]) }
+    for o in m.order {
+        let i = o.to_u64()
+        if i >= n { continue }
+        r.order.push(o)
+        core.m4_pos(m.rest_pose, i * 16).put(mut r.bind_p, i * 3)
+        put_q(core.m4_quat(m.rest_pose, i * 16), mut r.bind_q, i * 4)
+        m.nodes[i].t.put(mut r.rest_t, i * 3)
+        put_q(m.nodes[i].r, mut r.rest_q, i * 4)
+        let s = m.nodes[i].s.x
+        let p = m.nodes[i].parent
+        r.scale[i] = s
+        r.parent[i] = p
+        r.gscale[i] = if p < 0 { s } else { r.gscale[p.to_u64()] * s }
+    }
+
+    let up = core.UP
+    let l = r.p(rn.thigh_l).sub(r.p(rn.thigh_r))
+    l.y = 0.0
+    l = l.norm()
+    let f = l.cross(up).norm()
+    r.l = l
+    r.f = f
+    r.fwd_yaw = -((-f.x).atan2(-f.z))
+    let head = r.p(rn.head)
+    let crown = core.maxf(m.max.y, head.y + 0.2)
+    let foot_y = core.minf(r.p(rn.foot_l).y, r.p(rn.foot_r).y)
+    r.height = crown - core.minf(0.0, m.min.y)
+    r.leg_len = r.p(rn.thigh_l).dist(r.p(rn.shin_l)) + r.p(rn.shin_l).dist(r.p(rn.foot_l))
+    r.hip_h = r.p(rn.hips).y
+    let s = r.height / 1.78
+
+    // vertices by dominant joint
+    let ms: [f32; 16] = [0.0; 16]
+    if m.skins.len() > 0 {
+        r.ib = m.skins[0].inverse_bind.clone()
+        for j in 0..m.skins[0].joints.len() {
+            let nd = m.skins[0].joints[j].to_u64()
+            if nd < n { r.skin_of[nd] = j.to_i32() }
+        }
+        ms = core.m4_mul(m.rest_pose, m.skins[0].joints[0].to_u64() * 16, r.ib, 0)
+        let total: u64 = 0
+        for me in m.meshes {
+            for p in me.primitives { total = total + p.verts() }
+        }
+        let step = std.num.max(1u64, total / 40000)
+        let slot: Vec<i32> = Vec.filled(m.nodes.len(), -1)
+        for nd in m.nodes {
+            if nd.mesh < 0 || nd.skin < 0 { continue }
+            for p in m.meshes[nd.mesh.to_u64()].primitives {
+                if p.joints.is_empty() || p.weights.is_empty() || (p.material.to_u64() < m.materials.len() && skip_material(m.materials[p.material.to_u64()].name)) { continue }
+                let v: u64 = 0
+                while v < p.verts() {
+                    let bj: u64 = 0
+                    let bw: f32 = -1.0
+                    for k in 0u64..4 {
+                        if p.weights[v * 4 + k] > bw {
+                            bw = p.weights[v * 4 + k]
+                            bj = p.joints[v * 4 + k].to_u64()
+                        }
+                    }
+                    let node = m.skins[nd.skin.to_u64()].joints[bj].to_u64()
+                    if slot[node] < 0 {
+                        slot[node] = r.surf.len().to_i32()
+                        r.surf.push(Surf { node, joint: bj, pos: [] })
+                    }
+                    let e = slot[node].to_u64()
+                    r.surf[e].pos.push(p.position[v * 3])
+                    r.surf[e].pos.push(p.position[v * 3 + 1])
+                    r.surf[e].pos.push(p.position[v * 3 + 2])
+                    v = v + step
+                }
+            }
+        }
+    }
+
+    // bodies
+    r.driver = [rn.hips, rn.spine1, rn.chest, rn.head, rn.uarm_l, rn.farm_l, rn.uarm_r, rn.farm_r, rn.thigh_l, rn.shin_l, rn.foot_l, rn.thigh_r, rn.shin_r, rn.foot_r]
+    let ends: [core.V3; 4] = [core.ZERO; 4]
+    for k in 0u64..2 {
+        let toe: u64 = if k == 0 { rn.toe_l } else { rn.toe_r }
+        let foot = r.p(if k == 0 { rn.foot_l } else { rn.foot_r })
+        ends[k] = if toe != NO_NODE { r.p(toe) } else { foot.add(core.v3(f.x * 0.14 * s, -0.05 * s, f.z * 0.14 * s)) }
+        let e = r.p(if k == 0 { rn.farm_l } else { rn.farm_r })
+        let h = r.p(if k == 0 { rn.hand_l } else { rn.hand_r })
+        ends[2 + k] = h.add(h.sub(e).norm().mul(0.11 * s))
+    }
+    let toe_l = ends[0]
+    let toe_r = ends[1]
+    let hand_l = ends[2]
+    let hand_r = ends[3]
+    let head_c = core.v3(head.x + f.x * 0.02 * s, head.y + (crown - head.y) * 0.46, head.z + f.z * 0.02 * s)
+    let hips = r.p(rn.hips)
+    let chest = r.p(rn.chest)
+    let sp1 = r.p(rn.spine1)
+    let sa: [core.V3; 14] = [
+        mixv(r.p(rn.thigh_l), hips, 0.35).mad(up, 0.03 * s), sp1, mixv(r.p(rn.uarm_l), chest, 0.55).mad(up, -0.06 * s), head_c.mad(up, -0.035 * s),
+        r.p(rn.uarm_l), r.p(rn.farm_l), r.p(rn.uarm_r), r.p(rn.farm_r),
+        r.p(rn.thigh_l), r.p(rn.shin_l), r.p(rn.foot_l).mad(f, -0.03 * s), r.p(rn.thigh_r), r.p(rn.shin_r), r.p(rn.foot_r).mad(f, -0.03 * s)
+    ]
+    let se: [core.V3; 14] = [
+        mixv(r.p(rn.thigh_r), hips, 0.35).mad(up, 0.03 * s), mixv(sp1, chest, 0.8), mixv(r.p(rn.uarm_r), chest, 0.55).mad(up, -0.06 * s), head_c.mad(up, 0.035 * s),
+        r.p(rn.farm_l), hand_l, r.p(rn.farm_r), hand_r,
+        r.p(rn.shin_l), r.p(rn.foot_l), toe_l, r.p(rn.shin_r), r.p(rn.foot_r), toe_r
+    ]
+    let sr: [f32; 14] = [0.125, 0.125, 0.135, 0.095, 0.05, 0.042, 0.05, 0.042, 0.08, 0.055, 0.04, 0.08, 0.055, 0.04]
+    for b in 0u64..14 {
+        let a = sa[b]
+        let e = se[b]
+        let rr = sr[b] * s
+        let limb = b >= 4 && b != FOOT_L && b != FOOT_R
+        let c = mixv(a, e, if limb { 0.44 } else { 0.5 })
+        let len = e.dist(a)
+        let ll = len + rr
+        r.com[b] = c
+        r.ea[b] = a.sub(c)
+        r.eb[b] = e.sub(c)
+        r.rad[b] = rr
+        r.axis[b] = e.sub(a).norm()
+        r.mass[b] = MASS[b]
+        // slightly inflated along the thin axis so that the solver is well conditioned
+        r.it[b] = MASS[b] * (ll * ll / 12.0 + rr * rr / 4.0) * 1.15
+        r.ia[b] = core.maxf(MASS[b] * rr * rr * 0.5 * 1.6, r.it[b] * 0.22)
+        let an: core.V3 = if b == HEAD { r.p(rn.neck) } else { r.p(r.driver[b]) }
+        r.anchor[b] = an
+        r.len[b] = core.maxf(core.maxf(core.maxf(0.12, len), e.dist(an)), a.dist(an))
+    }
+    // the trunk is one big soft mass: nearly round inertia
+    for b in 0u64..3 {
+        let i = MASS[b] * 0.022 * s * s * (if b == 2 { 1.25 } else { 1.0 })
+        r.it[b] = i
+        r.ia[b] = i
+    }
+    r.joints[BELLY] = ball(BELLY, up, comb(l, f, 0.0, 1.0, 0.14), 30.0, -22.0, 22.0, 260.0, 6.0)
+    r.joints[CHEST] = ball(CHEST, up, comb(l, f, 0.0, 1.0, 0.12), 28.0, -24.0, 24.0, 260.0, 6.0)
+    r.joints[HEAD] = ball(HEAD, up, comb(l, f, 0.0, 1.0, 0.12), 52.0, -58.0, 58.0, 34.0, 1.1)
+    for k in 0u64..2 {
+        let sg: f32 = if k == 0 { 1.0 } else { -1.0 }
+        let arm: u64 = if k == 0 { UARM_L } else { UARM_R }
+        let leg: u64 = if k == 0 { THIGH_L } else { THIGH_R }
+        let hand = r.p(if k == 0 { rn.hand_l } else { rn.hand_r })
+        let farm = r.p(r.driver[arm + 1])
+        let ua = farm.sub(r.p(r.driver[arm])).norm()
+        let fa = hand.sub(farm).norm()
+        r.joints[arm] = ball(arm, ua, comb(l, f, sg * 0.75, -0.35, 0.55), 98.0, -85.0, 85.0, 60.0, 0.35)
+        // the authored elbow bend gives the true hinge axis
+        let bend = core.minf(1.0, ua.dot(fa)).acos() * DEG57
+        r.joints[arm + 1] = hinge(arm + 1, if bend > 6.0 { ua.cross(fa) } else { fa.cross(f) }, 0.0 - bend - 2.0, 146.0 - bend, 34.0, 0.2)
+        let shin = r.p(r.driver[leg + 1])
+        let th = shin.sub(r.p(r.driver[leg])).norm()
+        r.joints[leg] = ball(leg, th, comb(l, f, sg * 0.22, -0.85, 0.52), 66.0, -38.0, 38.0, 240.0, 3.2)
+        let sh = r.p(r.driver[leg + 2]).sub(shin).norm()
+        let kb = th.cross(sh).dot(l).atan2(th.dot(sh)) * DEG57
+        r.joints[leg + 1] = hinge(leg + 1, l, 0.0 - kb - 3.0, 146.0 - kb, 150.0, 1.6)
+        r.joints[leg + 2] = ball(leg + 2, core.v3(0.0, -1.0, 0.0), comb(l, f, 0.0, -1.0, -0.12), 38.0, -18.0, 18.0, 34.0, 0.5)
+    }
+
+    // contact points
+    let pb: [u64; 18] = [0, 0, 1, 2, 2, 3, 4, 6, 5, 7, 8, 11, 9, 12, 10, 10, 13, 13]
+    let pr: [f32; 18] = [0.11, 0.11, 0.115, 0.115, 0.115, 0.1, 0.045, 0.045, 0.032, 0.032, 0.058, 0.058, 0.05, 0.05, 0.035, 0.028, 0.035, 0.028]
+    for i in 0u64..18 {
+        let b = pb[i]
+        let w: core.V3 = match i {
+            0 | 3 => r.end(b, 0)
+            2 => mixv(r.end(1, 0), r.end(1, 1), 0.5)
+            5 => head_c
+            12 | 13 => mixv(r.end(b, 0), r.end(b, 1), 0.55)
+            14 | 16 => r.end(b, 0).mad(up, foot_y * -0.35 + 0.01)
+            _ => r.end(b, 1)
+        }
+        r.pts[i] = Point { b, o: w.sub(r.com[b]), r: pr[i] * s }
+    }
+
+    // node → body
+    r.bone_body = Vec.filled(n, -1)
+    for o in r.order {
+        let i = o.to_u64()
+        let d: i32 = -1
+        for b in 0u64..14 {
+            if d < 0 && r.driver[b] == i { d = b.to_i32() }
+        }
+        r.bone_body[i] = if d >= 0 { d } else { if r.parent[i] >= 0 { r.bone_body[r.parent[i].to_u64()] } else { -1 } }
+        if i == rn.neck && i != rn.head { r.bone_body[i] = 2 }
+    }
+
+    // hit capsules, radii fitted to the skin
+    let hh = crown - head.y
+    let hx = head.x + f.x * 0.012 * s
+    let hz = head.z + f.z * 0.012 * s
+    let neck = r.p(rn.neck)
+    add_cap(mut r, ms, HEAD, rn.head, core.HitZone.Head, core.v3(hx, head.y + hh * 0.32, hz), core.v3(hx, crown - 0.088 * s, hz), 0.088 * s, 0.8, 0.85, 1.25)
+    add_cap(mut r, ms, HEAD, rn.neck, core.HitZone.Neck, neck, head, 0.058 * s, 0.7, 0.7, 1.45)
+    let sp2 = r.p(rn.spine2)
+    // three upright capsules side by side follow a real rib cage far better than one fat one
+    for k in 0u64..3 {
+        let o: f32 = k.to_f32() - 1.0
+        let x = l.mul(o * 0.085 * s)
+        add_cap(mut r, ms, CHEST, rn.chest, core.HitZone.Torso, chest.mad(up, -0.05 * s).add(x), mixv(chest, neck, 0.72).add(x).mad(up, if k == 1 { 0.0 } else { -0.05 * s }), 0.105 * s, 0.8, 0.9, 1.12)
+        if rn.spine2 != rn.chest && rn.spine2 != rn.spine1 { add_cap(mut r, ms, BELLY, rn.spine2, core.HitZone.Torso, sp2.add(x), chest.add(x), 0.1 * s, 0.8, 0.9, 1.12) }
+        add_cap(mut r, ms, BELLY, rn.spine1, core.HitZone.Gut, sp1.add(x), (if rn.spine2 != rn.chest { sp2 } else { chest }).add(x), 0.1 * s, 0.8, 0.9, 1.15)
+        add_cap(mut r, ms, PELVIS, rn.hips, core.HitZone.Gut, hips.mad(up, -0.05 * s).add(x), sp1.add(x), 0.105 * s, 0.8, 0.9, 1.15)
+    }
+    for k in 0u64..2 {
+        let left = k == 0
+        let z: core.HitZone = if left { core.HitZone.ArmL } else { core.HitZone.ArmR }
+        let zl: core.HitZone = if left { core.HitZone.LegL } else { core.HitZone.LegR }
+        let ua: u64 = if left { rn.uarm_l } else { rn.uarm_r }
+        let fa: u64 = if left { rn.farm_l } else { rn.farm_r }
+        let ha: u64 = if left { rn.hand_l } else { rn.hand_r }
+        let th: u64 = if left { rn.thigh_l } else { rn.thigh_r }
+        let sh: u64 = if left { rn.shin_l } else { rn.shin_r }
+        let ft: u64 = if left { rn.foot_l } else { rn.foot_r }
+        let arm: u64 = if left { UARM_L } else { UARM_R }
+        let leg: u64 = if left { THIGH_L } else { THIGH_R }
+        let pua = r.p(ua)
+        let pfa = r.p(fa)
+        let pha = r.p(ha)
+        let pth = r.p(th)
+        let psh = r.p(sh)
+        let pft = r.p(ft)
+        add_cap(mut r, ms, arm, ua, z, pua, pfa, 0.05 * s, 0.82, 0.7, 1.45)
+        add_cap(mut r, ms, arm + 1, fa, z, pfa, pha, 0.04 * s, 0.82, 0.7, 1.45)
+        add_cap(mut r, ms, arm + 1, ha, z, pha, if left { hand_l } else { hand_r }, 0.04 * s, 0.9, 0.7, 1.45)
+        add_cap(mut r, ms, leg, th, zl, pth, psh, 0.078 * s, 0.82, 0.7, 1.45)
+        add_cap(mut r, ms, leg + 1, sh, zl, psh, pft, 0.055 * s, 0.82, 0.7, 1.45)
+        add_cap(mut r, ms, leg + 2, ft, zl, pft, if left { toe_l } else { toe_r }, 0.042 * s, 0.82, 0.7, 1.45)
+    }
+
+    for i in 0..n {
+        let u: f32 = if below(m, i, rn.spine1) { if i == rn.spine1 { 0.35 } else { if i == rn.spine2 { 0.7 } else { 1.0 } } } else { 0.0 }
+        r.upper.push(u)
+        r.lower.push(1.0 - u)
+    }
+    for b in 0u64..14 {
+        for i in 0..n { r.subtree.push(if below(m, i, r.driver[b]) { 1 } else { 0 }) }
+    }
+    r.chan = Vec.filled(n, -1)
+    let ch: [u64; 11] = [rn.hips, rn.spine1, rn.chest, rn.neck, rn.head, rn.uarm_l, rn.uarm_r, rn.farm_l, rn.farm_r, rn.thigh_l, rn.thigh_r]
+    for c in 0u64..11 {
+        if r.chan[ch[c]] < 0 { r.chan[ch[c]] = c.to_i32() }
+    }
+    r.drives = Vec.filled(n, -1)
+    for b in 0u64..14 { r.drives[r.driver[b]] = b.to_i32() }
+    let feet: [u64; 2] = [rn.foot_l, rn.foot_r]
+    for k in 0u64..2 {
+        for i in 0..n {
+            if r.toes[k] == NO_NODE && r.parent[i] == feet[k].to_i32() { r.toes[k] = i }
+        }
+    }
+    for o in r.order {
+        let i = o.to_u64()
+        if i == rn.shin_l || i == rn.shin_r || i == rn.foot_l || i == rn.foot_r || i == rn.thigh_l || i == rn.thigh_r { continue }
+        if r.under(THIGH_L, i) { r.leg_l.push(o) }
+        if r.under(THIGH_R, i) { r.leg_r.push(o) }
+    }
+    r
+}
+fn comb(l: core.V3, f: core.V3, a: f32, u: f32, b: f32) -> core.V3 { core.v3(l.x * a + f.x * b, u, l.z * a + f.z * b) }
+@inline fn put_q(q: core.Quat, mut o: [f32], at: u64) {
+    o[at] = q.x
+    o[at + 1] = q.y
+    o[at + 2] = q.z
+    o[at + 3] = q.w
+}
+
+/// is this node the body's driver or below it?
+@inline pub fn Rig.under(r: Rig, body: u64, node: u64) -> bool { r.subtree[body * r.n + node] != 0 }
+/// rest height of the hips in a skeleton-only file (`hipHeight` in assets.ts), 0 without hips
+pub fn hip_height(m: model.Model) -> f32 {
+    let i = find_roles(m).hips
+    let y: f32 = 0.0
+    while i != NO_NODE {
+        y = y + m.nodes[i].t.y
+        i = parent_of(m, i)
+    }
+    y
+}

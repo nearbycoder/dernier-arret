@@ -1,0 +1,464 @@
+/// The page over the picture: boot, menus, HUD, results. Port of src/ui/**; see docs/UI.md. Styles stay in web/ui.css.
+///
+/// Each part keeps the last value it wrote, so a quiet frame costs a handful of calls. An element whose last animation is
+/// running belongs to `Kit.leaving` and is removed when the browser says that the animation has ended (tags from TAG_FIN).
+namespace ui
+
+pub struct Ui {
+    pub gate_open: bool = false
+    kit: Kit = Kit {}
+    ready: bool = false
+    phase: core.Phase = core.Phase.Boot
+    active: Scr = Scr.None
+    /// a restart was asked for: the next Playing phase starts from zero
+    fresh: bool = false
+    /// the Results event has filled in the receipt
+    recorded: bool = false
+    /// the boot screen's fade
+    fade: u32 = 0
+    /// leaderboard answers somebody waits for
+    want_best: bool = false
+    want_board: bool = false
+    want_submit: bool = false
+    wrap: El = El {}
+    hud: El = El {}
+    fx: El = El {}
+    sig: El = El {}
+    sig_t: El = El {}
+    scr: u32 = 0
+    boot: Boot = Boot {}
+    menu: Menu = Menu {}
+    pause: Pause = Pause {}
+    settings: Settings = Settings {}
+    controls: Panel = Panel {}
+    credits: Credits = Credits {}
+    board: Board = Board {}
+    results: Results = Results {}
+    score: Score = Score {}
+    map: LineMap = LineMap {}
+    osd: Osd = Osd {}
+    tickets: Tickets = Tickets {}
+    stubs: Stubs = Stubs {}
+    vitals: Vitals = Vitals {}
+    ammo: Ammo = Ammo {}
+    plates: Plates = Plates {}
+    prompt: Prompt = Prompt {}
+    world: WorldFx = WorldFx {}
+}
+pub fn Ui.new() -> Ui { Ui {} }
+
+/// builds the page; tags 0x2000..0x2fff belong to `ui`
+pub fn Ui.init(mut u: Ui, cx: sim.Ctx) needs { host.Js } {
+    u.kit.rng = core.Rng.new(host.Js.seed())
+    u.kit.load()
+    u.boot.init(mut u.kit)
+    let w = build(host.UI_ROOT, "<div class='da'><div class='fx'></div><div class='hud z'></div><div class='signal'><i class='sn'></i><i class='tear'></i><div class='sg-t'><b>Signal perdu</b><span></span></div><i class='blk'></i></div><div class='screens z'></div></div>")
+    u.fx = at(w, ".fx")
+    u.hud = at(w, ".hud")
+    u.sig = at(w, ".signal")
+    u.sig_t = at(w, ".sg-t span")
+    u.scr = host.Js.dom_query(w, ".screens")
+    u.wrap = el(w)
+    u.kit.save()
+    u.resize()
+    host.Js.listen(host.WINDOW, "resize", TAG_RESIZE, 0)
+    u.show(cx, Scr.Boot)
+
+    let hud = u.hud.h
+    u.score.init(hud)
+    u.map.init(hud)
+    u.osd.init(hud)
+    u.tickets.init(hud)
+    u.stubs.init(hud)
+    u.vitals.init(hud)
+    u.ammo.init(hud)
+    u.plates.init(hud)
+    u.prompt.init(hud)
+    u.world.init(u.fx.h)
+    u.map.reset()
+    u.menu.init()
+    u.board.init()
+    u.results.init()
+    u.pause.init()
+    u.settings.init(cx.settings)
+    u.controls.init(1, "Commandes", "Controls", "controls")
+    fill_controls(u.controls)
+    u.credits.init()
+    // capture: a key that a screen uses never reaches the game
+    host.Js.listen(host.WINDOW, "keydown", TAG_KEY, 4)
+    u.ready = true
+}
+
+fn Ui.resize(u: Ui) needs { host.Js } {
+    let z = std.f64.min(host.Js.num(host.WINDOW, "innerWidth") / 1600.0, host.Js.num(host.WINDOW, "innerHeight") / 900.0)
+    host.Js.dom_style(u.wrap.h, "--z", fixed(clamp(z, 0.72, 2.2), 4))
+}
+
+// ── screens ──
+fn Ui.screen(u: Ui, s: Scr) -> u32 {
+    match s {
+        .None => 0, .Boot => u.boot.el, .Menu => u.menu.el, .Board => u.board.el, .Results => u.results.el, .Pause => u.pause.el
+        .Settings => u.settings.p.el, .Controls => u.controls.el, .Credits => u.credits.p.el
+    }
+}
+/// takes one screen off and puts another on
+fn Ui.swap(mut u: Ui, s: Scr) needs { host.Js } {
+    let prev = u.active
+    if prev == Scr.Board { u.board.leave() }
+    if prev == Scr.Results { u.results.state = Desk.Gone }
+    u.active = s
+    if prev == Scr.Boot && !u.kit.reduced {
+        u.boot.over = true
+        host.Js.dom_class(u.boot.el, "bye", true)
+        if u.fade != 0 { host.Js.drop(u.fade) }
+        u.fade = u.kit.start_then(Fin.Boot, u.boot.el, "[{\"opacity\":1},{\"opacity\":0}]", Opt { dur: 700.0, easing: "ease-in", fill: "forwards" })
+    } else { if prev != Scr.None { detach(u.screen(prev)) } }
+    if s == Scr.None { return }
+    if s == Scr.Boot {
+        host.Js.dom_class(u.boot.el, "bye", false)
+        if u.fade != 0 {
+            host.Js.drop(host.Js.call(u.fade, "cancel", ""))
+            host.Js.drop(u.fade)
+            u.fade = 0
+        }
+    }
+    host.Js.drop(host.Js.call(u.scr, "prepend", "[\"@${u.screen(s)}\"]"))
+}
+fn Ui.show(mut u: Ui, cx: sim.Ctx, s: Scr) needs { host.Js } {
+    if s == u.active { return }
+    u.swap(s)
+    match s {
+        .Menu => u.menu.enter(u.kit)
+        .Pause => u.pause.enter(cx.stats)
+        .Settings => u.settings.enter(u.kit, cx.settings)
+        .Controls => u.controls.enter(u.kit)
+        .Credits => u.credits.enter(u.kit)
+        .Results => u.results.enter(mut u.kit)
+        .Board => {
+            u.board.enter(u.kit)
+            u.want_board = true
+            u.act(core.Action.Board { scope: "all" })
+        }
+        _ => {}
+    }
+    u.wrap.flag(0, "modal", s != Scr.None)
+}
+fn Ui.home(mut u: Ui, cx: sim.Ctx) needs { host.Js } {
+    u.show(cx, match u.phase { .Paused => Scr.Pause, .Menu => Scr.Menu, .Results => Scr.Board, _ => Scr.None })
+}
+fn Ui.act(mut u: Ui, move a: core.Action) { u.kit.out.push(core.Event.Act(move a)) }
+/// follows a control
+fn Ui.go(mut u: Ui, cx: sim.Ctx, g: Go) needs { host.Js } {
+    match g {
+        .Stay => {}
+        .Home => u.home(cx)
+        .To(s) => u.show(cx, s)
+        .Start => u.act(core.Action.Start)
+        .Resume => u.act(core.Action.Resume)
+        .Restart => {
+            u.fresh = true
+            u.act(core.Action.Restart)
+        }
+        .Quit => u.act(core.Action.Menu)
+        .Submit => {
+            u.want_submit = true
+            u.act(core.Action.SubmitScore { name: u.results.name.clone() })
+        }
+        .Skip => u.show(cx, Scr.Board)
+        .Apply => u.act(core.Action.Settings { settings: u.settings.s })
+    }
+}
+fn Ui.board_back(u: Ui) -> Go { if u.phase == core.Phase.Results { Go.Quit } else { Go.Home } }
+fn Ui.board_replay(u: Ui) -> Go { if u.phase == core.Phase.Results { Go.Restart } else { Go.Start } }
+
+// ── loading ──
+pub fn Ui.boot_progress(mut u: Ui, f: f32, label: str) needs { host.Js } { u.boot.progress(mut u.kit, exact(f), label) }
+/// "WEBGPU_UNSUPPORTED", "device lost…" or what went wrong; may come in the middle of a run
+pub fn Ui.boot_error(mut u: Ui, msg: str) needs { host.Js } {
+    if u.active != Scr.Boot {
+        u.swap(Scr.Boot)
+        u.wrap.flag(0, "modal", true)
+    }
+    host.Js.drop(host.Js.call(host.DOCUMENT, "exitPointerLock", ""))
+    u.boot.fail(msg)
+}
+/// first visit to the hosted game: says how much will be downloaded; `gate_open` turns true on the player's click
+pub fn Ui.boot_gate(mut u: Ui, megabytes: u32) needs { host.Js } {
+    u.gate_open = false
+    u.boot.ask(megabytes)
+}
+
+// ── contextual prompt ──
+/// says which key does what here, until `prompt_off`
+pub fn Ui.prompt_on(mut u: Ui, key: str, text: str, sub: str) needs { host.Js } { u.prompt.set(key, text, sub) }
+pub fn Ui.prompt_off(mut u: Ui) needs { host.Js } { u.prompt.hide() }
+
+// ── phases ──
+fn Ui.reset_run(mut u: Ui) needs { host.Js } {
+    u.score.reset(mut u.kit)
+    u.map.reset()
+    u.tickets.reset(mut u.kit)
+    u.stubs.reset()
+    u.ammo.reset()
+    u.plates.reset()
+    u.world.reset()
+    u.prompt.hide()
+    u.kit.clock = 0.0
+    u.recorded = false
+}
+fn Ui.set_phase(mut u: Ui, cx: sim.Ctx, p: core.Phase) needs { host.Js } {
+    let prev = u.phase
+    if p == prev { return }
+    u.phase = p
+    let dying = p == core.Phase.Dying
+    u.hud.flag(0, "on", p == core.Phase.Playing || dying)
+    u.fx.flag(0, "on", p == core.Phase.Playing)
+    u.sig.flag(0, "on", dying)
+    u.hud.flag(1, "dead", dying)
+    u.osd.stop(dying)
+    match p {
+        .Playing => {
+            if prev != core.Phase.Paused || u.fresh { u.reset_run() }
+            u.fresh = false
+            u.show(cx, Scr.None)
+            let a = host.Js.get(host.DOCUMENT, "activeElement")
+            if a != 0 {
+                host.Js.drop(host.Js.call(a, "blur", ""))
+                host.Js.drop(a)
+            }
+        }
+        .Menu => {
+            u.show(cx, Scr.Menu)
+            u.want_best = true
+            u.act(core.Action.Board { scope: "all" })
+        }
+        .Paused => u.show(cx, Scr.Pause)
+        .Dying => u.sig_t.text("ORPHÉE C2 · ${u.kit.date()} ${u.kit.full()}")
+        .Results => {
+            if !u.recorded { u.results.open(u.kit, cx.stats, 0) }
+            u.show(cx, Scr.Results)
+        }
+        .Boot => {}
+    }
+}
+
+/// hands the leaderboard's answer to whoever asked
+fn Ui.board_news(mut u: Ui, cx: sim.Ctx, g: game.Game) needs { host.Js } {
+    if u.want_submit && g.submit.state != game.Sending.Busy {
+        // Idle: the run was not taken
+        let ok = g.submit.state == game.Sending.Done
+        u.want_submit = false
+        if u.results.state == Desk.Send {
+            if ok {
+                u.results.state = Desk.Gone
+                let name = u.results.name.clone()
+                u.show(cx, Scr.Board)
+                // the rows are here already
+                u.want_board = false
+                u.kit.out.retain { e => !(e is .Act(a) && a is .Board { .. }) }
+                u.board.show(mut u.kit, g.board.entries, name, u.results.stats.score)
+            } else { u.results.send_failed() }
+        }
+    }
+    if !(u.want_best || u.want_board) || g.board.state == host.PENDING { return }
+    let ok = g.board.state == host.READY
+    if u.want_best {
+        u.want_best = false
+        if ok { u.menu.show_best(g.board.entries) }
+    }
+    if u.want_board {
+        u.want_board = false
+        if u.active == Scr.Board { if ok { u.board.show(mut u.kit, g.board.entries, "", 0) } else { u.board.unreachable() } }
+    }
+}
+
+fn Ui.flush(mut u: Ui, mut cx: sim.Ctx) {
+    if u.kit.out.is_empty() { return }
+    let out = std.mem.take(mut u.kit.out)
+    for e in move out { cx.push(move e) }
+}
+
+// ── what the app calls ──
+pub fn Ui.update(mut u: Ui, mut cx: sim.Ctx, g: game.Game, real_dt: f32) needs { host.Js } {
+    if !u.ready { return }
+    // before anything can ask again: a question asked below reaches `game` after this update
+    u.board_news(cx, g)
+    if cx.phase != u.phase { u.set_phase(cx, cx.phase) }
+    u.kit.tick(real_dt)
+    let sim = cx.time.dt
+    let playing = u.phase == core.Phase.Playing
+    if playing || u.phase == core.Phase.Dying {
+        if playing { u.kit.clock = u.kit.clock + sim.to_f64() }
+        u.score.update(mut u.kit, cx.stats.score, real_dt, sim)
+        u.map.update(mut u.kit, sim)
+        u.osd.update(u.kit, cx, !playing, real_dt)
+        u.tickets.update(mut u.kit, real_dt)
+        u.stubs.update(mut u.kit, sim)
+        u.vitals.update(cx.player, real_dt)
+        u.ammo.update(u.kit, cx.arms)
+        u.plates.update(mut u.kit, real_dt)
+        u.world.update(u.kit, cx, real_dt)
+    }
+    if u.active == Scr.Results { u.results.update(mut u.kit, real_dt) }
+    if u.active == Scr.Board { u.board.update(mut u.kit, real_dt) }
+    if u.active == Scr.Credits { u.credits.update() }
+    u.flush(mut cx)
+}
+
+pub fn Ui.on_event(mut u: Ui, mut cx: sim.Ctx, g: game.Game, e: core.Event) needs { host.Js } {
+    match e {
+        .Phase { phase, .. } => u.set_phase(cx, phase)
+        .PlayerDeath { .. } => u.osd.glitch(mut u.kit, 1.0)
+        .Score { delta, total, label, pos, tier } => {
+            u.score.on_score(u.kit, delta, total)
+            u.world.on_score(mut u.kit, delta, label, pos, tier)
+        }
+        .Combo { mult, chain, window, left } => u.score.on_combo(mut u.kit, mult, chain, window, left)
+        .ComboEnd { mult, chain } => u.score.on_combo_end(mut u.kit, mult, chain)
+        .Reward { id, title, subtitle, points, tier, .. } => u.tickets.push(Reward { id: id.clone(), title: title.clone(), subtitle: subtitle.clone(), points, tier })
+        .WaveStart { wave, count, title, special } => {
+            u.map.wave_start(u.kit, wave, count, !special.is_empty())
+            u.plates.wave(mut u.kit, wave, title, special)
+        }
+        .WaveClear { bonus, accuracy, .. } => {
+            u.map.clear()
+            u.plates.wave_clear(bonus, accuracy)
+        }
+        .Intermission { seconds, next_wave } => u.map.intermission(seconds.to_f64(), next_wave)
+        .ZombieHit { zone, pos, killed, .. } => u.world.on_hit(u.kit, zone, pos, killed)
+        .ZombieKill { zone, .. } => {
+            u.world.on_kill(u.kit, zone)
+            u.map.kill(u.kit)
+        }
+        .PlayerHit { damage, dir, from, .. } => {
+            u.world.on_player_hit(cx, damage, dir, from)
+            u.vitals.hurt(u.kit)
+            u.osd.glitch(mut u.kit, std.f64.min(1.0, 0.3 + damage.to_f64() / 40.0))
+        }
+        .Explosion { .. } => u.osd.glitch(mut u.kit, 0.35)
+        .Dryfire { .. } => u.ammo.dry(u.kit)
+        .Reload { stage, .. } => { u.ammo.reloading = stage != core.ReloadStage.End }
+        .WeaponSwitch { .. } => { u.ammo.reloading = false }
+        .PowerupSpawn { kind, pos, .. } => u.world.beacon(kind, pos)
+        .PowerupTake { kind, duration, pos } => {
+            u.world.unbeacon(kind, pos)
+            u.stubs.take(mut u.kit, kind, duration)
+        }
+        .PowerupEnd { kind } => u.stubs.end(mut u.kit, kind)
+        .Announce { text, sub, tier } => u.plates.announce(text, sub, tier)
+        .Results { stats, rank } => {
+            u.recorded = true
+            u.results.open(u.kit, stats, rank)
+            if u.active == Scr.Results { u.results.enter(mut u.kit) }
+        }
+        _ => {}
+    }
+    u.flush(mut cx)
+}
+
+pub fn Ui.on_dom(mut u: Ui, mut cx: sim.Ctx, tag: u32, x: f32, y: f32, cx_px: f32, cy_px: f32, mods: u32) needs { host.Js } {
+    if tag >= TAG_FIN {
+        let l = u.kit.finished(tag - TAG_FIN)
+        match l.what {
+            .Gone => { if l.el != 0 { host.Js.dom_remove(l.el) } }
+            .Ticket => host.Js.dom_remove(l.el)
+            .Boot => { if u.active != Scr.Boot { detach(l.el) } }
+            .Tip => u.boot.next_tip(u.kit)
+        }
+        return
+    }
+    let go = Go.Stay
+    if tag == TAG_KEY { go = u.on_key(mods) }
+    if tag == TAG_RESIZE { u.resize() }
+    if tag == TAG_GATE {
+        u.boot.descend()
+        u.gate_open = true
+    }
+    if tag == TAG_RELOAD {
+        let l = host.Js.get(host.WINDOW, "location")
+        host.Js.drop(host.Js.call(l, "reload", ""))
+        host.Js.drop(l)
+    }
+    if tag >= TAG_CHOICE && tag < TAG_CHOICE + 0x100 { go = u.settings.pick(mut u.kit, ((tag - TAG_CHOICE) / 8).to_u64(), (tag % 8).to_u64()) }
+    if tag >= TAG_CHOICE_KEY && tag < TAG_CHOICE_KEY + 0x100 { go = u.settings.key(mut u.kit, ((tag - TAG_CHOICE_KEY) / 8).to_u64(), (tag % 8).to_u64()) }
+    if tag >= TAG_SLIDER && tag < TAG_SLIDER + 0x100 { go = u.settings.slid(mut u.kit, (tag - TAG_SLIDER).to_u64()) }
+    if tag >= TAG_STOP && tag < TAG_STOP + 0x100 { go = u.on_stop((tag - TAG_STOP) / 0x40, (tag % 32 / 16) == 1, (tag % 16).to_u64()) }
+    if tag >= TAG_BACK && tag < TAG_BACK + 16 {
+        u.kit.sfx("click", 0.0)
+        go = Go.Home
+    }
+    if tag >= TAG_BACK_OVER && tag < TAG_BACK_OVER + 16 { u.kit.sfx("hover", 0.0) }
+    if tag == TAG_TAB || tag == TAG_TAB + 1 { u.board.pick(mut u.kit, (tag - TAG_TAB).to_u64(), false) }
+    if tag == TAG_TAB_OVER || tag == TAG_TAB_OVER + 1 { u.kit.sfx("hover", 0.0) }
+    if tag == TAG_BOARD_REPLAY || tag == TAG_BOARD_BACK {
+        u.kit.sfx("click", 0.0)
+        go = if tag == TAG_BOARD_BACK { u.board_back() } else { u.board_replay() }
+    }
+    if tag == TAG_SIGN { go = u.results.send(mut u.kit) }
+    if tag == TAG_AGAIN { go = u.results.again(mut u.kit) }
+    if tag == TAG_SKIP {
+        u.kit.sfx("click", 0.0)
+        u.results.state = Desk.Gone
+        go = Go.Skip
+    }
+    if tag == TAG_PAPER_BUTTON { u.results.on_button = true }
+    if tag == TAG_PAPER { u.results.pointer(mut u.kit) }
+    u.go(cx, go)
+    u.flush(mut cx)
+}
+/// `what` 0 click, 1 pointer, 2 focus on stop `i` of the main menu or the pause menu
+fn Ui.on_stop(mut u: Ui, what: u32, pause: bool, i: u64) -> Go needs { host.Js } {
+    if pause {
+        if what == 0 { return u.pause.line.click(mut u.kit, i) }
+        if what == 1 { focus(u.pause.line.btns[i].h) } else { u.pause.line.focused(mut u.kit, i) }
+    } else {
+        if what == 0 { return u.menu.line.click(mut u.kit, i) }
+        if what == 1 { focus(u.menu.line.btns[i].h) } else { u.menu.line.focused(mut u.kit, i) }
+    }
+    Go.Stay
+}
+fn Ui.on_key(mut u: Ui, mods: u32) -> Go needs { host.Js } {
+    if u.active == Scr.None || u.active == Scr.Boot { return Go.Stay }
+    let code = event_word("code")
+    if mods & 4096 != 0 && !code.starts_with("Arrow") && code != "Backspace" { return Go.Stay }
+    let used: Option<Go> = .None
+    match u.active {
+        .Menu => {
+            if arrow(code) != 0 {
+                u.menu.line.step(arrow(code))
+                used = .Some(Go.Stay)
+            }
+        }
+        .Pause => {
+            if arrow(code) != 0 {
+                u.pause.line.step(arrow(code))
+                used = .Some(Go.Stay)
+            }
+            if code == "Escape" { used = .Some(Go.Resume) }
+        }
+        .Board => {
+            if code == "ArrowLeft" || code == "ArrowRight" {
+                u.board.pick(mut u.kit, 1 - u.board.tab, false)
+                used = .Some(Go.Stay)
+            }
+            if code == "KeyR" || (code == "Enter" && !focus_in(".bk,.tabs")) { used = .Some(u.board_replay()) }
+            if code == "Escape" { used = .Some(u.board_back()) }
+        }
+        .Results => { used = u.results.key(mut u.kit, code, event_word("key"), mods & (512 | 2048) != 0) }
+        _ => {
+            if code == "Escape" {
+                u.kit.sfx("click", 0.0)
+                used = .Some(Go.Home)
+            }
+        }
+    }
+    let .Some(g) = used else { return Go.Stay }
+    host.Js.event_stop()
+    g
+}
+
+/// Parity tests: known dice, and `flat` pixels per metre in place of the camera (0 = the camera).
+pub fn Ui.for_tests(mut u: Ui, seed: u32, flat: f32) {
+    u.kit.rng = core.Rng.new(seed)
+    u.kit.flat = flat
+}

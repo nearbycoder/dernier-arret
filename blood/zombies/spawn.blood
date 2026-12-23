@@ -1,0 +1,194 @@
+/// Bringing one into the world.
+namespace zombies
+
+@derive(Copy)
+pub struct SpawnOpts { pub health: f32 = 1.0, pub speed: f32 = 1.0, pub damage: f32 = 1.0 }
+
+/// `at` is an index into cx.level.spawns; answers the zombie's id
+pub fn Zombies.spawn_at(mut s: Zombies, mut cx: sim.Ctx, kind: core.ZombieKind, at: u64, o: SpawnOpts) -> u32 {
+    let pos = cx.level.spawns[at].pos
+    let yaw = cx.level.spawns[at].yaw
+    let how = cx.level.spawns[at].kind
+    s.bring(mut cx, kind, pos, .Some(yaw), how, o)
+}
+pub fn Zombies.spawn(mut s: Zombies, mut cx: sim.Ctx, kind: core.ZombieKind, pos: core.V3, o: SpawnOpts) -> u32 { s.bring(mut cx, kind, pos, .None, core.SpawnKind.Corridor, o) }
+
+/// the clip whose own speed fits best, with some luck
+fn choose(a: Assets, mut rng: core.Rng, set: [u32], sp: f32) -> u32 {
+    let b = NONE
+    let bs: f32 = 1.0e9
+    for c in set {
+        let v = a.clips.clip(c).speed
+        let s = ((if v != 0.0 { v } else { 0.3 }) / sp).ln().abs() + rng.next() * 0.45
+        if s < bs {
+            bs = s
+            b = c
+        }
+    }
+    b
+}
+fn Zed.tilt(mut z: Zed, mut rng: core.Rng, c: u64, x: f32, y: f32, w: f32) {
+    let a = (rng.next() - 0.5) * 2.0 * x
+    let b = (rng.next() - 0.5) * 2.0 * y
+    let d = (rng.next() - 0.5) * 2.0 * w
+    z.body.bias[c] = core.v3(a, b, d)
+}
+
+fn Zombies.bring(mut s: Zombies, mut cx: sim.Ctx, kind: core.ZombieKind, pos: core.V3, yaw: Option<f32>, how: core.SpawnKind, o: SpawnOpts) -> u32 {
+    if s.e.a.bodies.is_empty() { return 0 }
+    let k = kind_index(kind)
+    let def = KINDS[k]
+    let brute = kind == core.ZombieKind.Brute
+    let z = Zed { id: s.e.next_id, kind, def }
+    s.e.next_id += 1
+    z.seed = (cx.rng.next() * 9999.0).to_i32()
+    z.max_hp = def.hp * o.health
+    z.hp = z.max_hp
+    z.dmg = def.dmg * o.damage
+    z.speed = cx.rng.range(def.sp0, def.sp1)
+    z.spd = o.speed
+    z.crawl = kind == core.ZombieKind.Crawler
+    z.reach_k = cx.rng.range(0.25, 1.0)
+    z.flank = cx.rng.range(-1.0, 1.0)
+    // the least used body that suits the kind
+    let any = !s.e.a.bodies.any { b => b.kinds.contains(kind) }
+    let best: f32 = 1.0e9
+    for i in 0..s.e.a.bodies.len() {
+        if !any && !s.e.a.bodies[i].kinds.contains(kind) { continue }
+        let v = s.e.a.bodies[i].uses.to_f32() + cx.rng.next() * 0.8
+        if v < best {
+            best = v
+            z.bd = i
+        }
+    }
+    s.e.a.bodies[z.bd].uses += 1
+    let ph = s.e.a.placeholder
+    let lo = s.e.a.bodies[z.bd].lo
+    let hi = s.e.a.bodies[z.bd].hi
+    z.body = zbody.Body.new(s.e.a.bodies[z.bd].rig)
+    z.body.seed = z.seed
+    z.body.scale = def.scale * (if ph { cx.rng.range(0.95, 1.05) } else { cx.rng.range(lo, hi) })
+    if brute && !ph && s.e.a.bodies[z.bd].kinds.contains(kind) { z.body.scale = cx.rng.range(lo, hi) }
+    z.body.pos = pos
+    z.body.yaw = yaw ?? yaw_to(cx.player.pos.x - pos.x, cx.player.pos.z - pos.z)
+    let blood = if ph { 0.0 } else { cx.rng.range(0.0, 0.2) }
+    let tn = cx.rng.range(0.86, 1.06)
+    let tg = tn * cx.rng.range(0.95, 1.02)
+    let tb = tn * cx.rng.range(0.92, 1.02)
+    let tint: [f32; 4] = [tn, tg, tb, 0.0]
+    // plain slate mannequin
+    if ph { tint = [0.1, 0.13, 0.14, 0.3] }
+    if kind == core.ZombieKind.Burning { tint = [0.5, 0.42, 0.38, 0.1] }
+    for q in 0u64..3 {
+        let m = s.e.a.bodies[z.bd].model[q]
+        if m != NONE { z.inst[q] = cx.engine.add_instance(engine.Instance { model: m, cast_shadow: true, visible: q == 0, tint, bloodiness: blood }) }
+    }
+    // individual posture: head tilt, dropped shoulder, twisted spine
+    z.tilt(mut cx.rng, zbody.C_SPINE, 0.06, 0.08, 0.07)
+    z.tilt(mut cx.rng, zbody.C_CHEST, 0.06, 0.1, 0.07)
+    z.tilt(mut cx.rng, zbody.C_NECK, 0.06, 0.1, 0.12)
+    z.tilt(mut cx.rng, zbody.C_HEAD, 0.08, 0.12, 0.2)
+    z.tilt(mut cx.rng, zbody.C_UARM_L, 0.1, 0.08, 0.08)
+    z.tilt(mut cx.rng, zbody.C_UARM_R, 0.1, 0.08, 0.08)
+    z.body.twitch = if kind == core.ZombieKind.Burning { 2.4 } else { cx.rng.range(0.5, 1.35) }
+    let want = z.speed * z.spd
+    let run = (def.run || want > 2.2) && !s.e.a.clips.run.is_empty()
+    z.loco = if run || s.e.a.walk[k].is_empty() { choose(s.e.a, mut cx.rng, s.e.a.clips.run, want) } else { choose(s.e.a, mut cx.rng, s.e.a.walk[k], want) }
+    z.slow = if def.run { choose(s.e.a, mut cx.rng, s.e.a.walk[k], 1.1) } else { z.loco }
+    z.idle = pick(mut cx.rng, s.e.a.idle[k])
+    z.crawl_c = pick(mut cx.rng, s.e.a.crawl[k])
+    if kind == core.ZombieKind.Burning {
+        let role = s.e.a.bodies[z.bd].rig.role
+        z.attach(mut cx, core.EmitterKind.Fire, role.chest, 1.0e9, false, 0.55)
+        z.attach(mut cx, core.EmitterKind.FireSmall, role.head, 1.0e9, false, 0.5)
+        z.attach(mut cx, core.EmitterKind.FireSmall, role.uarm_l, 1.0e9, false, 0.5)
+        z.attach(mut cx, core.EmitterKind.FireSmall, role.thigh_r, 1.0e9, false, 0.5)
+        z.light = cx.engine.add_light(core.Light { pos: core.v3(pos.x, pos.y + 1.2, pos.z), color: core.v3(1.0, 0.42, 0.12), intensity: 9.0, range: 7.0, volumetric: 0.6, flicker: core.Flicker.Fire, flicker_seed: z.seed.to_f32() })
+    }
+    z.body.play(s.e.a.clips, if z.crawl { z.crawl_c } else { z.loco }, 0.0)
+    z.body.phase = cx.rng.next()
+    z.lx = pos.x
+    z.lz = pos.z
+    z.gy = pos.y
+    z.pose(s.e, cx, 1.0 / 60.0, false)
+    z.enter(mut s.e, mut cx, how, pos)
+    if z.st != St.Fall { z.pose(s.e, cx, 1.0 / 60.0, true) }
+    z.sync(mut cx)
+    let id = z.id
+    s.zs.push(move z)
+    s.write_horde(mut cx)
+    id
+}
+
+/// first state, by the kind of spawn point
+fn Zed.enter(mut z: Zed, mut e: Env, mut cx: sim.Ctx, how: core.SpawnKind, pos: core.V3) {
+    let ground = cx.phys.ground_height(pos.x, pos.z, pos.y + 0.4)
+    z.from0 = pos
+    z.t = 0.0
+    let fx = z.fx()
+    let fz = z.fz()
+    if ground is .Some(g) {
+        if pos.y - g > 1.8 {
+            // out of thin air: falls as a ragdoll
+            z.set(St.Fall)
+            z.airborne = true
+            z.body.play(e.a.clips, z.idle, 0.0)
+            z.body.to_ragdoll(e.a.bodies[z.bd].rig, 0.0, zbody.ALL_BODIES)
+            for k in 0..zbody.NB {
+                let vx = fx * 0.8 + (cx.rng.next() - 0.5)
+                let vz = fz * 0.8 + (cx.rng.next() - 0.5)
+                z.body.rag.set_vel(k, core.v3(vx, -0.5, vz))
+            }
+            let sx = cx.rng.range(-1.6, 2.4)
+            let sz = cx.rng.range(-1.2, 1.2)
+            let o = z.body.rag.pos(0)
+            for k in 0..zbody.NB {
+                let r = z.body.rag.pos(k).sub(o)
+                z.body.rag.add_vel(k, core.v3(0.0 - sz * r.y, sz * r.x - sx * r.z, sx * r.y))
+                z.body.rag.set_spin(k, core.v3(sx, z.body.rag.spin(k).y, sz))
+            }
+            z.body.rag.set_tone(0.22)
+            z.touched = true
+            cx.engine.emit(core.Fx.DustFall, core.v3(pos.x, pos.y + 1.0, pos.z), core.FxOpts { scale: 0.8 })
+            return
+        }
+        z.gy = g
+        z.body.pos.y = g
+    }
+    let y = z.body.pos.y
+    if how == core.SpawnKind.Climb {
+        // ends standing on pos; starts hanging below the edge behind
+        let lo = cx.phys.ground_height(pos.x - fx * 0.75, pos.z - fz * 0.75, y - 0.2) ?? y
+        let ahead = core.v3(pos.x + fx * 0.75, 0.0, pos.z + fz * 0.75)
+        if cx.phys.ground_height(ahead.x, ahead.z, y + 1.6) is .Some(near) {
+            if near - y > 0.5 {
+                ahead.y = near
+                let up: f32 = if cx.nav.sample(ahead) is .Some(a) { a.dist } else { 0.0 }
+                let dn: f32 = if cx.nav.sample(core.v3(pos.x, y, pos.z)) is .Some(a) { a.dist } else { 99.0 }
+                // the way to the player stays down here
+                if dn < up - 0.5 { z.set(St.Move) } else { z.traverse(mut e, physics.LinkKind.Climb, core.v3(pos.x, y, pos.z), ahead, physics.Via.Ledge) }
+                return
+            }
+        }
+        if y - lo > 0.5 {
+            z.traverse(mut e, physics.LinkKind.Climb, core.v3(pos.x - fx * 0.62, lo, pos.z - fz * 0.62), core.v3(pos.x, y, pos.z), physics.Via.Ledge)
+            return
+        }
+    }
+    if how == core.SpawnKind.Floor || how == core.SpawnKind.Train {
+        let floor = how == core.SpawnKind.Floor
+        z.body.play(e.a.clips, if z.crawl { z.crawl_c } else { z.idle }, 0.0)
+        z.dur = 0.8
+        if !z.crawl && !e.a.clips.up_front.is_empty() {
+            let up = e.a.clips.up_front[0]
+            z.body.action(up, 1.2, 0.01, 0.35, false)
+            z.dur = e.a.clips.clip(up).dur / 1.2
+        }
+        z.to = core.v3(pos.x, y, pos.z)
+        z.from = core.v3(pos.x, y - (if floor { 0.42 } else { 0.12 }), pos.z)
+        z.set(St.Spawn)
+        if floor { cx.engine.emit(core.Fx.DustFall, core.v3(pos.x, y + 0.1, pos.z), core.FxOpts { scale: 0.5 }) }
+        return
+    }
+    z.set(St.Move)
+}

@@ -1,0 +1,7 @@
+// Bundles ts.ts and puts the test page into a folder made by `pack.mjs`:  node blood/parity/gfx/build.mjs OUTDIR
+import { build } from 'vite'; import path from 'node:path'; import fs from 'node:fs';
+const here = import.meta.dirname, R = path.resolve(here, '../../..'), out = path.resolve(process.argv[2]);
+const shim = 'export async function assetFetch(u) { const r = await fetch(u); if (!r.ok) return { ok: false, status: r.status }; const b = await r.arrayBuffer(), z = new Uint8Array(b, 0, 2), d = z[0] === 31 && z[1] === 139 ? await new Response(new Blob([b]).stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer() : b; return { ok: true, status: 200, arrayBuffer: async () => d, json: async () => JSON.parse(new TextDecoder().decode(d)) }; }';
+await build({ root: R, configFile: false, logLevel: 'error', publicDir: false, plugins: [{ name: 'plain-assets', enforce: 'pre', resolveId: s => (/assets\.ts$/.test(s) ? '\0assets' : null), load: i => (i === '\0assets' ? shim : null) }],
+  build: { outDir: out, emptyOutDir: false, assetsDir: "ts", /* not `assets`: that is a link to public/assets */ minify: false, target: 'esnext', lib: { entry: path.join(here, 'ts.ts'), formats: ['es'], fileName: () => 'ts.mjs' } } });
+fs.copyFileSync(path.join(here, 'page.js'), path.join(out, 'page.js')); fs.writeFileSync(path.join(out, 'gpu.html'), '<!doctype html><canvas id="c"></canvas><script type="module" src="./page.js"></script>');

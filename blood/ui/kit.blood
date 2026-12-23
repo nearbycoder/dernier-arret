@@ -1,0 +1,266 @@
+/// Small DOM toolkit of the overlay: elements that remember what was last written, animations, sounds, formatting. Port of src/ui/dom.ts.
+namespace ui
+
+// ── tags (0x2000..0x2fff) ──
+const TAG_KEY: u32 = 0x2000
+const TAG_RESIZE: u32 = 0x2001
+const TAG_GATE: u32 = 0x2010
+const TAG_RELOAD: u32 = 0x2011
+const TAG_CHOICE: u32 = 0x2100
+const TAG_CHOICE_KEY: u32 = 0x2200
+const TAG_SLIDER: u32 = 0x2300
+const TAG_STOP: u32 = 0x2400
+const TAG_STOP_OVER: u32 = 0x2440
+const TAG_STOP_FOCUS: u32 = 0x2480
+const TAG_BACK: u32 = 0x2500
+const TAG_BACK_OVER: u32 = 0x2510
+const TAG_TAB: u32 = 0x2520
+const TAG_TAB_OVER: u32 = 0x2528
+const TAG_BOARD_REPLAY: u32 = 0x2530
+const TAG_BOARD_BACK: u32 = 0x2531
+const TAG_SIGN: u32 = 0x2540
+const TAG_AGAIN: u32 = 0x2541
+const TAG_SKIP: u32 = 0x2542
+const TAG_PAPER: u32 = 0x2543
+const TAG_PAPER_BUTTON: u32 = 0x2544
+/// one per animation whose end matters, up to 0x2fff
+const TAG_FIN: u32 = 0x2800
+const FINS: u32 = 2048
+
+/// where a control leads
+@derive(Copy, Eq)
+enum Scr { None, Boot, Menu, Board, Results, Pause, Settings, Controls, Credits }
+@derive(Copy, Eq)
+enum Go { Stay, Home, To(Scr), Start, Resume, Restart, Quit, Submit, Skip, Apply }
+
+// ── elements ──
+/// an element that skips identical writes
+struct El {
+    h: u32 = 0
+    t: str = ""
+    /// `t` is what the page shows
+    known: bool = false
+    /// classes that are on, one bit each; the owner numbers them
+    f: u32 = 0
+}
+fn el(h: u32) -> El { El { h } }
+fn at(root: u32, sel: str) -> El needs { host.Js } { El { h: host.Js.dom_query(root, sel) } }
+fn El.text(mut e: El, s: str) needs { host.Js } {
+    if e.known && e.t == s { return }
+    e.known = true
+    e.t = s.clone()
+    host.Js.dom_text(e.h, s)
+}
+fn El.flag(mut e: El, bit: u32, cls: str, on: bool) needs { host.Js } {
+    let m = 1u32 << bit
+    if (e.f & m != 0) == on { return }
+    e.f = e.f ^ m
+    host.Js.dom_class(e.h, cls, on)
+}
+
+/// creates an element inside `parent` and answers its handle
+fn put(parent: u32, tag: str, cls: str, text: str) -> u32 needs { host.Js } {
+    let h = host.Js.dom_create(tag, cls)
+    if !text.is_empty() { host.Js.dom_text(h, text) }
+    host.Js.dom_append(parent, h)
+    h
+}
+/// the same for elements nobody asks for again
+fn add(parent: u32, tag: str, cls: str, text: str) needs { host.Js } { host.Js.drop(put(parent, tag, cls, text)) }
+/// authored markup, appended; answers its handle
+fn build(parent: u32, markup: str) -> u32 needs { host.Js } {
+    let h = host.Js.dom_template(markup)
+    host.Js.dom_append(parent, h)
+    h
+}
+/// writes the text of the first match inside `root`
+fn fill_in(root: u32, sel: str, text: str) needs { host.Js } {
+    let h = host.Js.dom_query(root, sel)
+    host.Js.dom_text(h, text)
+    host.Js.drop(h)
+}
+/// takes an element off the page but keeps it
+fn detach(h: u32) needs { host.Js } { host.Js.drop(host.Js.call(h, "remove", "")) }
+fn focus(h: u32) needs { host.Js } { host.Js.drop(host.Js.call(h, "focus", "[{\"preventScroll\":true}]")) }
+/// element.matches / closest on the focused element
+fn focus_in(sel: str) -> bool needs { host.Js } {
+    let a = host.Js.get(host.DOCUMENT, "activeElement")
+    if a == 0 { return false }
+    let m = host.Js.call(a, "closest", "[${core.jquote(sel)}]")
+    let yes = m != 0
+    host.Js.drop(m)
+    host.Js.drop(a)
+    yes
+}
+fn event_word(what: str) -> str needs { host.Js } { host.text(host.Js.event_text(what)) }
+
+// ── kit ──
+@derive(Copy, Eq)
+enum Fin { Gone, Ticket, Boot, Tip }
+/// an element that waits for its last animation
+@derive(Copy)
+struct Leaving { what: Fin = Fin.Gone, el: u32 = 0 }
+struct Later { t: f32, sound: str, value: f32 }
+
+/// what every part of the overlay shares
+struct Kit {
+    /// the overlay's own dice (Math.random in the TypeScript), so that the run's stay in step
+    rng: core.Rng = core.Rng {}
+    reduced: bool = false
+    dot: bool = true
+    /// In-fiction clock, seconds: the recording starts at 23:47:00 on the last night of service.
+    clock: f64 = 0.0
+    /// pixels per metre of a flat projection for parity tests; 0 = the real camera
+    flat: f32 = 0.0
+    leaving: Vec<Leaving> = []
+    seq: u32 = 0
+    later: Vec<Later> = []
+    out: Vec<core.Event> = []
+}
+
+struct Opt { dur: f64, delay: f64 = 0.0, easing: str = "", fill: str = "" }
+
+fn Kit.sfx(mut k: Kit, sound: str, value: f32) { k.out.push(core.Event.Ui { sound: sound.clone(), value }) }
+
+/// element.animate; with reduced motion only opacity changes stay. Answers the Animation.
+fn Kit.start(k: Kit, el: u32, frames: str, o: Opt) -> u32 needs { host.Js } {
+    let s = "{\"duration\":${if k.reduced { core.minf(o.dur.to_f32(), 160.0).to_f64() } else { o.dur }}"
+    if o.delay != 0.0 { s.push(",\"delay\":${o.delay}") }
+    if !o.easing.is_empty() { s.push(",\"easing\":\"${o.easing}\"") }
+    if !o.fill.is_empty() { s.push(",\"fill\":\"${o.fill}\"") }
+    s.push("}")
+    if k.reduced { host.Js.dom_animate(el, calm(frames), s) } else { host.Js.dom_animate(el, frames, s) }
+}
+fn Kit.anim(k: Kit, el: u32, frames: str, o: Opt) needs { host.Js } { host.Js.drop(k.start(el, frames, o)) }
+/// animates, and hands `el` over: `finished` answers it when the animation has ended. Answers the Animation.
+fn Kit.start_then(mut k: Kit, what: Fin, el: u32, frames: str, o: Opt) -> u32 needs { host.Js } {
+    if k.leaving.is_empty() { k.leaving = Vec.filled(FINS.to_u64(), Leaving {}) }
+    let i = k.seq % FINS
+    k.seq = (k.seq + 1) % FINS
+    let old = k.leaving[i.to_u64()]
+    if old.el != 0 && old.what != Fin.Boot && old.what != Fin.Tip { host.Js.dom_remove(old.el) }
+    k.leaving[i.to_u64()] = Leaving { what, el }
+    let a = k.start(el, frames, o)
+    host.Js.listen(a, "finish", TAG_FIN + i, 8)
+    a
+}
+/// last animation of an element; it is removed when that ends
+fn Kit.leave(mut k: Kit, el: u32, frames: str, o: Opt) needs { host.Js } { host.Js.drop(k.start_then(Fin.Gone, el, frames, o)) }
+fn Kit.finished(mut k: Kit, i: u32) -> Leaving {
+    let l = k.leaving[i.to_u64()]
+    k.leaving[i.to_u64()] = Leaving {}
+    l
+}
+fn Kit.later(mut k: Kit, t: f32, sound: str, value: f32) { k.later.push(Later { t, sound: sound.clone(), value }) }
+fn Kit.tick(mut k: Kit, dt: f32) {
+    if k.later.is_empty() { return }
+    let l = std.mem.take(mut k.later)
+    for x in l {
+        if x.t - dt <= 0.0 { k.sfx(x.sound, x.value) } else { k.later.push(Later { t: x.t - dt, sound: x.sound.clone(), value: x.value }) }
+    }
+}
+
+/// Math.random()
+fn Kit.random(mut k: Kit) -> f64 { k.rng.next().to_f64() }
+
+fn Kit.save(k: Kit) needs { host.Js } {
+    host.Js.dom_class(host.HTML, "da-calm", k.reduced)
+    host.Js.store_set("da.ui", "{\"dot\":${k.dot},\"calm\":${k.reduced}}")
+}
+fn Kit.load(mut k: Kit) needs { host.Js } {
+    let m = host.Js.call(host.WINDOW, "matchMedia", "[\"(prefers-reduced-motion: reduce)\"]")
+    let system = m != 0 && host.Js.num(m, "matches") > 0.0
+    host.Js.drop(m)
+    let v = core.json_parse((host.store_get("da.ui") ?? "{}").clone())
+    k.dot = core.jbool(v, "dot", true)
+    k.reduced = core.jbool(v, "calm", system)
+}
+
+/// keyframes without travel, scale and shake; empty when opacity does not change
+fn calm(frames: str) -> str {
+    let v = core.json_parse(frames)
+    let out = "["
+    let opacity = false
+    for i in 0u64..v.len() {
+        if i > 0 { out.push(",") }
+        out.push("{")
+        let first = true
+        if v.at_view(i) is .Some(f) && f is .Object { keys, values } {
+            for j in 0u64..keys.len() {
+                let key: view str = keys[j]
+                if key == "transform" || key == "clipPath" { continue }
+                if key == "opacity" { opacity = true }
+                if !first { out.push(",") }
+                first = false
+                out.push(core.jquote(key))
+                out.push(":")
+                out.push(std.json.encode<std.json.Value>(values[j]))
+            }
+        }
+        out.push("}")
+    }
+    out.push("]")
+    if opacity { out } else { "[]" }
+}
+
+// ── numbers and text, as JavaScript writes them ──
+fn clamp(x: f64, a: f64, b: f64) -> f64 { if x < a { a } else { if x > b { b } else { x } } }
+fn clamp1(x: f64) -> f64 { clamp(x, 0.0, 1.0) }
+/// Math.round
+fn round(x: f64) -> f64 { (x + 0.5).floor() }
+/// String(x)
+fn js(x: f64) -> str { bare("$x") }
+fn js32(x: f32) -> str { bare("$x") }
+fn bare(s: str) -> str { if s.ends_with(".0") { s[0..s.len() - 2].clone() } else { s.clone() } }
+/// the decimal number an f32 stands for: 0.9 and not 0.8999999761581421
+fn exact(x: f32) -> f64 { try { std.num.parse_f64("$x")? } catch { _ => x.to_f64() } }
+/// x.toFixed(d)
+fn fixed(x: f64, d: u8) -> str {
+    let s = ""
+    std.text.push_f64(mut s, x, d)
+    s
+}
+/// thousands apart by a narrow space
+fn fmt(n: i64) -> str {
+    let digits = "${if n < 0 { 0 - n } else { n }}"
+    let s = if n < 0 { "-" } else { "" }
+    let l = digits.len()
+    for i in 0..l {
+        if i > 0 && (l - i) % 3 == 0 { s.push("\u{202f}") }
+        s.push(digits[i..i + 1])
+    }
+    s
+}
+fn pad2(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+fn mmss(s: f64) -> str { "${pad2((s / 60.0).to_u64())}:${pad2(s.to_u64() % 60)}" }
+fn Kit.hhmm(k: Kit) -> str {
+    let m = 23 * 60 + 47 + (k.clock / 60.0).to_u64()
+    "${pad2(m / 60 % 24)}:${pad2(m % 60)}"
+}
+fn Kit.full(k: Kit) -> str { "${k.hhmm()}:${pad2(k.clock.to_u64() % 60)}" }
+fn Kit.date(k: Kit) -> str { if k.clock >= 780.0 { "15-11-2027" } else { "14-11-2027" } }
+
+fn upper_char(c: u32) -> u32 {
+    if c >= 97 && c <= 122 { return c - 32 }
+    if c < 0xe0 { return c }
+    if c <= 0xfe && c != 0xf7 { return c - 32 }
+    if c == 0xff { return 0x178 }
+    if (c >= 0x100 && c <= 0x137 && c != 0x131) || (c >= 0x14a && c <= 0x177) { return c - c % 2 }
+    if (c >= 0x139 && c <= 0x148) || (c >= 0x179 && c <= 0x17e) { return if c % 2 == 0 { c - 1 } else { c } }
+    if c >= 0x3b1 && c <= 0x3c9 && c != 0x3c2 { return c - 32 }
+    if c >= 0x430 && c <= 0x44f { return c - 32 }
+    if c >= 0x450 && c <= 0x45f { return c - 80 }
+    c
+}
+/// toUpperCase for the scripts players write in
+fn upper(s: str) -> str {
+    let out = ""
+    for c: u32 in s.chars() { if c == 0xdf { out.push("SS") } else { std.text.push_scalar(mut out, upper_char(c)) } }
+    out
+}
+fn count_chars(s: str) -> u64 {
+    let n: u64 = 0
+    for c: u32 in s.chars() { n += 1 }
+    n
+}
+fn is_house(name: str) -> bool { name.starts_with("MAISON ·") }

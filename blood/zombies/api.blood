@@ -1,0 +1,97 @@
+/// The horde. Port of src/zombies/system.ts and its helpers.
+namespace zombies
+
+pub struct Zombies {
+    pub speed_scale: f32 = 1.0
+    pub zs: Vec<Zed> = []
+    pub e: Env = Env {}
+    pub loader: Loader = Loader {}
+}
+
+pub fn Zombies.new() -> Zombies {
+    let s = Zombies {}
+    s.e.head = Vec.filled(1024, -1)
+    s
+}
+
+/// runs while playing or dying; ends by rewriting cx.horde
+pub fn Zombies.update(mut s: Zombies, mut cx: sim.Ctx, dt: f32) {
+    if s.e.a.bodies.is_empty() || dt <= 0.0 { return }
+    s.e.speed_scale = s.speed_scale
+    s.e.frame += 1
+    s.e.time += dt.to_f64()
+    let pl = cx.player.pos
+    s.e.nav_t -= dt
+    if s.e.nav_t <= 0.0 || core.hypot2(pl.x - s.e.tgx, pl.z - s.e.tgz) > 0.3 {
+        s.e.nav_t = 0.2
+        s.e.tgx = pl.x
+        s.e.tgz = pl.z
+        cx.nav.set_target(pl)
+    } else { cx.nav.work(1500) }
+    std.slice.fill(mut s.e.head, -1)
+    let engaged: u32 = 0
+    for i in 0..s.zs.len() {
+        if s.zs[i].dead { continue }
+        let p = s.zs[i].body.pos
+        if i < 256 {
+            let h = cell(grid(p.x), grid(p.z))
+            s.e.next[i] = s.e.head[h]
+            s.e.head[h] = i.to_i32()
+        }
+        s.zs[i].dist = p.dist_xz(pl)
+        // attackers currently engaged, front ranks first
+        if s.zs[i].st == St.Attack { engaged += 1 }
+    }
+    for i in 0..s.zs.len() {
+        s.zs[i].t += dt
+        s.zs[i].age += dt
+        if s.zs[i].dead { s.zs[i].corpse(mut s.e, mut cx, dt) } else { s.live(mut cx, i, dt, engaged) }
+    }
+    s.ragdolls(mut cx, dt)
+    s.overlap(cx)
+    for i in 0..s.zs.len() {
+        s.zs[i].lod(s.e, mut cx, dt)
+        s.zs[i].attachments(s.e, mut cx, dt)
+        s.zs[i].sync(mut cx)
+    }
+    let k = s.e.pieces.len()
+    while k > 0 {
+        k -= 1
+        s.e.piece(mut cx, k, dt)
+    }
+    s.e.gibs.update(cx.phys, mut cx.rng, dt, mut s.e.gib_fx)
+    s.e.carry_gibs(mut cx)
+    s.cull(mut cx, dt)
+    s.write_horde(mut cx)
+}
+pub fn Zombies.on_event(mut s: Zombies, mut cx: sim.Ctx, e: core.Event) {}
+
+fn Zombies.write_horde(s: Zombies, mut cx: sim.Ctx) {
+    cx.horde.clear()
+    for z in s.zs {
+        if !z.dead { cx.horde.push(sim.Walker { id: z.id, kind: z.kind, pos: z.body.pos, hp: z.hp }) }
+    }
+}
+pub fn Zombies.alive(s: Zombies) -> u32 {
+    let n: u32 = 0
+    for z in s.zs {
+        if !z.dead { n += 1 }
+    }
+    n
+}
+pub fn Zombies.clear(mut s: Zombies, mut cx: sim.Ctx) {
+    while !s.zs.is_empty() { s.free(mut cx, s.zs.len() - 1) }
+    while !s.e.pieces.is_empty() { s.e.free_piece(mut cx, 0) }
+    s.e.gibs.clear(mut s.e.gib_fx)
+    s.e.carry_gibs(mut cx)
+    s.e.busy.clear()
+    cx.horde.clear()
+}
+/// silently deletes a stuck, unseen zombie: no kill event
+pub fn Zombies.remove(mut s: Zombies, mut cx: sim.Ctx, id: u32) {
+    let at = s.zs.find_index { z => z.id == id }
+    if at is .Some(i) {
+        s.free(mut cx, i)
+        s.write_horde(mut cx)
+    }
+}

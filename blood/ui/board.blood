@@ -1,0 +1,375 @@
+/// Leaderboard: a split-flap departures board drawn on one canvas (530 flaps). Port of src/ui/screens/board.ts.
+namespace ui
+
+const SET: str = " ABCDEFGHIJKLMNOPQRSTUVWXYZÀÂÉÈÊÔÎÇ0123456789-’:+.%"
+const SETN: u64 = 51
+const ROWS: u64 = 10
+struct Column { head: str, n: u64, right: bool }
+const COLS: [Column; 6] = [
+    Column { head: "Rank", n: 2, right: true }, Column { head: "Name", n: 15, right: false }, Column { head: "Reached", n: 20, right: false }
+    Column { head: "Headshots", n: 4, right: true }, Column { head: "Time", n: 5, right: false }, Column { head: "Score", n: 7, right: true }
+]
+const NC: u64 = 53
+const FLAPS: u64 = 530
+const CW: f64 = 22.0
+const CH: f64 = 35.0
+const PIT: f64 = 23.6
+const COL_GAP: f64 = 20.0
+const RH: f64 = 44.0
+const BW: f64 = 1350.8
+const BH: f64 = 440.0
+const INKS: [str; 3] = ["#f0ecdf", "#f7c02f", "#a5a8ae"]
+const NOWHERE: u64 = 0xffffffff
+
+struct Row { name: str, score: u32, wave: u32, kills: u32, heads: u32, secs: f32, house: bool, today: bool }
+
+struct Board {
+    el: u32 = 0
+    frame: u32 = 0
+    canvas: u32 = 0
+    g: u32 = 0
+    tabs: [u32; 2] = [0, 0]
+    time: El = El {}
+    empty: El = El {}
+    note: u32 = 0
+    table: u32 = 0
+    rj: u32 = 0
+    /// canvas pixels per CSS pixel
+    d: f64 = 2.0
+    x: Vec<f64> = []
+    cur: Vec<u8> = []
+    goal: Vec<u8> = []
+    steps: Vec<u8> = []
+    wait: Vec<f32> = []
+    ph: Vec<f32> = []
+    hue: [u8; 10] = [0; 10]
+    dirty: Vec<bool> = []
+    ops: Vec<f64> = []
+    all: Vec<Row> = []
+    /// index in `all` of the run just signed
+    me: u64 = NOWHERE
+    tab: u64 = 1
+    /// document.fonts.load
+    font: u32 = 0
+    atlas: [u32; 3] = [0, 0, 0]
+    busy: bool = false
+    snd: f32 = 0.0
+}
+
+fn Board.init(mut b: Board) needs { host.Js } {
+    b.el = host.Js.dom_template("<section class='screen veil boardS'><div class='board'><header><h2>Départs</h2><span>Leaderboard</span><div class='tabs' role='tablist'><button role='tab' type='button'>Aujourd’hui<small>Today</small></button><button role='tab' type='button'>Toujours<small>All time</small></button></div><time></time></header><div class='b-cols'></div><canvas role='img' aria-label='Departures board'></canvas><p class='b-empty'></p><p class='b-note'>Grey rows are house scores to beat.</p></div><footer class='acts'><button type='button' class='btn pri rj'><kbd>R</kbd>Rejouer</button><button type='button' class='btn bk'><kbd>Esc</kbd>Menu</button></footer><table class='sr'></table></section>")
+    b.frame = host.Js.dom_query(b.el, ".board")
+    b.canvas = host.Js.dom_query(b.el, "canvas")
+    b.g = host.Js.call(b.canvas, "getContext", "[\"2d\",{\"alpha\":false}]")
+    b.time = at(b.el, "time")
+    b.empty = at(b.el, ".b-empty")
+    b.note = host.Js.dom_query(b.el, ".b-note")
+    b.table = host.Js.dom_query(b.el, ".sr")
+    b.rj = host.Js.dom_query(b.el, ".rj")
+    for i in 0u64..2 {
+        b.tabs[i] = host.Js.dom_query(b.el, ".tabs button:nth-child(${i + 1})")
+        host.Js.listen(b.tabs[i], "click", TAG_TAB + i.to_u32(), 0)
+        host.Js.listen(b.tabs[i], "pointerenter", TAG_TAB_OVER + i.to_u32(), 0)
+    }
+    host.Js.listen(b.rj, "click", TAG_BOARD_REPLAY, 0)
+    let bk = host.Js.dom_query(b.el, ".bk")
+    host.Js.listen(bk, "click", TAG_BOARD_BACK, 0)
+    host.Js.drop(bk)
+    let x: f64 = 0.0
+    let heads = host.Js.dom_query(b.el, ".b-cols")
+    for i in 0..COLS.len() {
+        let from = x
+        for j in 0..COLS[i].n {
+            b.x.push(x)
+            x += PIT
+        }
+        let last = b.x[b.x.len() - 1]
+        x += COL_GAP
+        host.Js.drop(build(heads, "<span${if COLS[i].right { " class='r'" } else { "" }} style='left:${js(if COLS[i].right { last + CW } else { from })}px'>${COLS[i].head}</span>"))
+    }
+    host.Js.drop(heads)
+    b.d = std.f64.min(2.5, std.f64.max(1.5, host.Js.num(host.WINDOW, "devicePixelRatio") * 1.1))
+    host.Js.set_num(b.canvas, "width", BW * b.d)
+    host.Js.set_num(b.canvas, "height", BH * b.d)
+    host.Js.dom_style(b.canvas, "width", "${js(BW)}px")
+    host.Js.dom_style(b.canvas, "height", "${js(BH)}px")
+    b.cur = Vec.filled(FLAPS, 0u8)
+    b.goal = Vec.filled(FLAPS, 0u8)
+    b.steps = Vec.filled(FLAPS, 0u8)
+    b.wait = Vec.filled(FLAPS, 0.0f32)
+    b.ph = Vec.filled(FLAPS, 0.0f32)
+    b.dirty = Vec.filled(FLAPS, true)
+}
+
+/// every character in one ink, side by side; answers the canvas
+fn Board.strip(b: Board, ink: str) -> u32 needs { host.Js } {
+    let a = host.Js.dom_create("canvas", "")
+    host.Js.set_num(a, "width", SETN.to_f64() * CW * b.d)
+    host.Js.set_num(a, "height", CH * b.d)
+    let c = host.Js.call(a, "getContext", "[\"2d\"]")
+    host.Js.drop(host.Js.call(c, "scale", "[${b.d},${b.d}]"))
+    host.Js.set_str(c, "textAlign", "center")
+    host.Js.set_str(c, "textBaseline", "alphabetic")
+    host.Js.set_str(c, "font", "700 33px \"DA Num\"")
+    let t = host.Js.call(c, "createLinearGradient", "[0,0,0,$CH]")
+    for s in (["[0,\"#24272d\"]", "[0.49,\"#1b1e23\"]", "[0.5,\"#101216\"]", "[1,\"#191c21\"]"]) { host.Js.drop(host.Js.call(t, "addColorStop", s)) }
+    let i: f64 = 0.0
+    for u: u32 in SET.chars() {
+        let x = i * CW
+        i += 1.0
+        host.Js.set(c, "fillStyle", "\"@$t\"")
+        host.Js.drop(host.Js.call(c, "beginPath", ""))
+        host.Js.drop(host.Js.call(c, "roundRect", "[${x + 0.3},0.3,${CW - 0.6},${CH - 0.6},2.5]"))
+        host.Js.drop(host.Js.call(c, "fill", ""))
+        host.Js.set_str(c, "fillStyle", ink)
+        host.Js.drop(host.Js.call(c, "fillText", "[${core.jquote(std.text.from_scalar(u))},${x + CW / 2.0},28.6]"))
+        host.Js.set_str(c, "fillStyle", "rgba(0,0,0,.75)")
+        host.Js.drop(host.Js.call(c, "fillRect", "[$x,${CH / 2.0 - 0.6},$CW,1.2]"))
+        host.Js.set_str(c, "fillStyle", "rgba(255,255,255,.07)")
+        host.Js.drop(host.Js.call(c, "fillRect", "[$x,${CH / 2.0 + 0.6},$CW,0.6]"))
+    }
+    host.Js.drop(t)
+    host.Js.drop(c)
+    a
+}
+
+fn Board.op(mut b: Board, v: [f64]) { for x in v { b.ops.push(x) } }
+/// part `k` of the upper or lower half of character `ch`
+fn Board.half(mut b: Board, a: f64, ch: u8, top: bool, k: f64, x: f64, y: f64) {
+    let sw = CW * b.d
+    let h2 = CH / 2.0
+    let hh = h2 * k
+    b.op([1.0, a, ch.to_f64() * sw, if top { 0.0 } else { h2 * b.d }, sw, h2 * b.d, x, if top { y + h2 - hh } else { y + h2 }, CW, hh])
+}
+fn Board.cell(mut b: Board, i: u64) {
+    let r = i / NC
+    let x = b.x[i % NC]
+    let y = r.to_f64() * RH + (RH - CH) / 2.0
+    let a = b.atlas[b.hue[r].to_u64()].to_f64()
+    let sw = CW * b.d
+    b.op([0.0, x - 0.8, y - 1.0, CW + 1.6, CH + 2.0])
+    let c = b.cur[i]
+    if b.steps[i] == 0 || b.wait[i] > 0.0 {
+        b.op([1.0, a, c.to_f64() * sw, 0.0, sw, CH * b.d, x, y, CW, CH])
+        return
+    }
+    let nx = b.next(i)
+    let p = b.ph[i].to_f64()
+    b.half(a, nx, true, 1.0, x, y)
+    b.half(a, c, false, 1.0, x, y)
+    if p < 0.5 { b.half(a, c, true, 1.0 - p * 2.0, x, y) } else { b.half(a, nx, false, p * 2.0 - 1.0, x, y) }
+}
+fn Board.next(b: Board, i: u64) -> u8 { if b.steps[i] == 1 { b.goal[i] } else { ((b.cur[i].to_u64() + 1) % SETN).to_u8() } }
+
+fn flap_of(c: u32) -> u8 {
+    let i: u64 = 0
+    for u: u32 in SET.chars() {
+        if u == c { return i.to_u8() }
+        i += 1
+    }
+    0
+}
+
+/// sends every flap of row `r` on its way to `v`, one text per column
+fn Board.write(mut b: Board, k: Kit, r: u64, v: [str], mine: bool) {
+    let i: u64 = 0
+    for c in 0..COLS.len() {
+        let cs: Vec<u32> = []
+        for u: u32 in upper(v[c]).chars() { if cs.len() < COLS[c].n { cs.push(u) } }
+        let n = COLS[c].n
+        let lead = if COLS[c].right { n - cs.len() } else { 0 }
+        for j in 0..n {
+            let t = if j >= lead && j - lead < cs.len() { flap_of(cs[j - lead]) } else { 0u8 }
+            let q = r * NC + i
+            i += 1
+            b.goal[q] = t
+            b.dirty[q] = true
+            if k.reduced {
+                b.cur[q] = t
+                b.steps[q] = 0
+                continue
+            }
+            if b.cur[q] == t && !mine { continue }
+            let s = 3 + q * 7919 % 6 + (if mine { 7 } else { 0 })
+            b.steps[q] = s.to_u8()
+            b.wait[q] = r.to_f32() * 0.045 + (i - 1).to_f32() / NC.to_f32() * 0.22 + (if mine { 0.5f32 } else { 0.0f32 })
+            b.ph[q] = 0.0
+            b.cur[q] = ((t.to_u64() + SETN * 2 - s) % SETN).to_u8()
+        }
+    }
+}
+
+fn Board.pick(mut b: Board, mut k: Kit, tab: u64, quiet: bool) needs { host.Js } {
+    b.tab = tab
+    for j in 0u64..2 {
+        host.Js.dom_attr(b.tabs[j], "aria-selected", if j == tab { "true" } else { "false" })
+        host.Js.dom_attr(b.tabs[j], "tabindex", if j == tab { "0" } else { "-1" })
+    }
+    if !quiet { k.sfx("click", 0.0) }
+    let full: Vec<u64> = []
+    for i in 0..b.all.len() { if tab == 1 || b.all[i].today { full.push(i) } }
+    let rows: Vec<u64> = []
+    let ranks: Vec<u64> = []
+    for i in 0..full.len() {
+        if i < ROWS {
+            rows.push(full[i])
+            ranks.push(i + 1)
+        }
+        if i >= ROWS && full[i] == b.me {
+            rows[ROWS - 1] = b.me
+            ranks[ROWS - 1] = i + 1
+        }
+    }
+    if b.atlas[0] != 0 {
+        for r in 0..ROWS {
+            if r >= rows.len() {
+                b.hue[r] = 2
+                b.write(k, r, ["", "", "", "", "", ""], false)
+                continue
+            }
+            let e = rows[r]
+            let mine = e == b.me
+            b.hue[r] = if mine { 1u8 } else { if b.all[e].house { 2u8 } else { 0u8 } }
+            let n = b.all[e].name.clone()
+            if n.starts_with("MAISON · ") { n = n["MAISON · ".len()..n.len()].clone() }
+            let heads = round(b.all[e].heads.to_f64() / (if b.all[e].kills < 1 { 1.0 } else { b.all[e].kills.to_f64() }) * 100.0).to_i64()
+            let v: [str; 6] = ["${ranks[r]}", n.replace("'", "’"), station(b.all[e].wave), "$heads%", if b.all[e].secs > 0.0 { mmss(b.all[e].secs.to_f64()) } else { "--:--" }, "${b.all[e].score}"]
+            b.write(k, r, v, mine)
+        }
+        b.busy = true
+    }
+    let house = false
+    for e in rows { if b.all[e].house { house = true } }
+    host.Js.dom_style(b.note, "visibility", if house { "visible" } else { "hidden" })
+    b.empty.text(if rows.len() > 0 { "" } else { if tab == 1 { "No departures yet. The first run you finish goes up here." } else { "Nobody has come back up today." } })
+    host.Js.dom_clear(b.table)
+    for i in 0..rows.len() {
+        let t = put(b.table, "tr", "", "")
+        add(t, "td", "", "${ranks[i]}")
+        add(t, "td", "", b.all[rows[i]].name)
+        add(t, "td", "", "station ${b.all[rows[i]].wave}")
+        add(t, "td", "", "${b.all[rows[i]].score}")
+        host.Js.drop(t)
+    }
+}
+
+/// Compares days in the player's own time zone, with the browser's calendar.
+struct Calendar { date: u32, fmt: u32, today: str }
+fn Calendar.now() -> Calendar needs { host.Js } {
+    let intl = host.Js.get(host.WINDOW, "Intl")
+    let c = Calendar { date: host.Js.get(host.WINDOW, "Date"), fmt: host.Js.call(intl, "DateTimeFormat", "[\"en-US\"]"), today: "" }
+    host.Js.drop(intl)
+    let n = host.Js.call(c.date, "now", "")
+    c.today = c.day(host.Js.num(n, ""))
+    host.Js.drop(n)
+    c
+}
+fn Calendar.day(c: Calendar, ms: f64) -> str needs { host.Js } {
+    let s = host.Js.call(c.fmt, "format", "[${js(ms)}]")
+    let l = host.Js.call(s, "split", "[\"|\"]")
+    let t = host.text(host.Js.str(l, "0"))
+    host.Js.drop(l)
+    host.Js.drop(s)
+    t
+}
+fn Calendar.is_today(c: Calendar, iso: str) -> bool needs { host.Js } {
+    if iso.is_empty() { return false }
+    let n = host.Js.call(c.date, "parse", "[${core.jquote(iso)}]")
+    let ms = host.Js.num(n, "")
+    host.Js.drop(n)
+    if !ms.is_finite() { return false }
+    c.day(ms) == c.today
+}
+fn Calendar.close(c: Calendar) needs { host.Js } {
+    host.Js.drop(c.date)
+    host.Js.drop(c.fmt)
+}
+
+/// `mine` = name and score of the run just signed, "" = none
+fn Board.show(mut b: Board, mut k: Kit, rows: [game.BoardEntry], mine: str, score: u32) needs { host.Js } {
+    let c = Calendar.now()
+    b.all.clear()
+    for r in rows {
+        b.all.push(Row { name: r.name.clone(), score: r.stats.score, wave: r.stats.wave, kills: r.stats.kills, heads: r.stats.headshots, secs: r.stats.time_sec, house: r.house || is_house(r.name), today: c.is_today(r.date) })
+    }
+    c.close()
+    b.all.sort_by { (x: Row, y: Row) -> Ordering => y.score.cmp(x.score) }
+    b.me = NOWHERE
+    if !mine.is_empty() {
+        for i in 0..b.all.len() { if b.me == NOWHERE && b.all[i].score == score && b.all[i].name == mine { b.me = i } }
+    }
+    b.pick(mut k, b.tab, true)
+}
+fn Board.enter(mut b: Board, k: Kit) needs { host.Js } {
+    k.anim(b.frame, "[{\"opacity\":0,\"transform\":\"translate3d(0,-26px,0)\"},{\"opacity\":1,\"transform\":\"none\"}]", Opt { dur: 260.0, easing: "cubic-bezier(.2,.8,.2,1)" })
+    focus(b.rj)
+    let f = host.Js.get(host.DOCUMENT, "fonts")
+    if b.font != 0 { host.Js.drop(b.font) }
+    b.font = host.Js.call(f, "load", "[\"700 33px \\\"DA Num\\\"\",\"A0É\"]")
+    host.Js.drop(f)
+    b.empty.text("")
+}
+fn Board.leave(mut b: Board) {
+    b.me = NOWHERE
+    b.all.clear()
+}
+fn Board.unreachable(mut b: Board) needs { host.Js } { b.empty.text("The board is unreachable. Your run is still counted here.") }
+
+fn Board.update(mut b: Board, mut k: Kit, dt: f32) needs { host.Js } {
+    if b.font != 0 && host.Js.state(b.font) != host.PENDING {
+        let ok = host.Js.state(b.font) == host.READY
+        host.Js.drop(b.font)
+        b.font = 0
+        if ok {
+            if b.atlas[0] == 0 { for i in 0u64..3 { b.atlas[i] = b.strip(INKS[i]) } }
+            host.Js.set_str(b.g, "fillStyle", "#0a0b0d")
+            host.Js.drop(host.Js.call(b.g, "setTransform", "[${b.d},0,0,${b.d},0,0]"))
+            host.Js.drop(host.Js.call(b.g, "fillRect", "[0,0,$BW,$BH]"))
+            for i in 0..FLAPS {
+                b.dirty[i] = true
+                b.cur[i] = 0
+            }
+            b.pick(mut k, b.tab, true)
+        }
+    }
+    b.time.text(k.hhmm())
+    if !b.busy || b.atlas[0] == 0 { return }
+    let n: u64 = 0
+    let moved: u64 = 0
+    b.ops.clear()
+    for i in 0..FLAPS {
+        if b.steps[i] > 0 {
+            n += 1
+            if b.wait[i] > 0.0 {
+                b.wait[i] = b.wait[i] - dt
+                if b.dirty[i] {
+                    b.cell(i)
+                    b.dirty[i] = false
+                }
+                continue
+            }
+            b.ph[i] = b.ph[i] + dt * 17.0
+            if b.ph[i] >= 1.0 {
+                b.cur[i] = b.next(i)
+                b.steps[i] = b.steps[i] - 1
+                b.ph[i] = 0.0
+                moved += 1
+            }
+            b.cell(i)
+        } else {
+            if b.dirty[i] {
+                b.cell(i)
+                b.dirty[i] = false
+            }
+        }
+    }
+    if b.ops.len() > 0 { host.Js.canvas(b.g, b.ops) }
+    if moved > 0 {
+        b.snd = b.snd - dt
+        if b.snd <= 0.0 {
+            b.snd = 0.035
+            k.sfx("flap", core.minf(1.0, moved.to_f32() / 40.0))
+        }
+    }
+    b.busy = n > 0
+}

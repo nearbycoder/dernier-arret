@@ -1,0 +1,115 @@
+/// Loading, first visit, unsupported and fault screens: all on the same tiled wall, before any WebGPU exists. Port of src/ui/screens/boot.ts.
+namespace ui
+
+const TIPS: [str; 7] = [
+    "Headshots end the conversation. Aim for the lamp of the eyes, not the coat."
+    "Keep the chain alive: the ring around the line bullet is your transfer time."
+    "The trench is slow and wet. The train car is dry, lit and loud."
+    "A dead end is only a dead end if you walk into it backwards."
+    "Reload behind something. Ils entendent."
+    "Every fifth station is an interchange. Something else gets off there."
+    "Fire is the only thing on this line that still runs on time."
+]
+const TIP_MS: f64 = 6500.0
+
+struct Boot {
+    el: u32 = 0
+    plate: u32 = 0
+    load: u32 = 0
+    train: u32 = 0
+    done: u32 = 0
+    label: El = El {}
+    pc: El = El {}
+    stops: Vec<El> = []
+    tip: u32 = 0
+    tip_i: u64 = 0
+    /// performance.now() of the last change of tip
+    tip_at: f64 = 0.0
+    f: f64 = -1.0
+    over: bool = false
+    failed: bool = false
+    gate: u32 = 0
+}
+
+fn Boot.init(mut b: Boot, mut k: Kit) needs { host.Js } {
+    let stops = ""
+    for i in 0u64..6 { stops.push("<b style='left:${js(i.to_f64() / 5.0 * 100.0)}%'></b>") }
+    b.el = host.Js.dom_template("<section class='screen boot'><div class='wall'></div><div class='lamp'></div><div class='enamel plate wallplate'>$CHIPS<div class='pl-in'><strong>Croix-Noire</strong></div></div></section>")
+    b.load = build(b.el, "<div class='load'><div class='ld-line'><i class='r'></i><i class='r d'></i>$stops<div class='ld-train'><svg viewBox='0 0 92 30'><path class='bd' d='M4 26V9Q4 3 11 3H74Q86 4 90 20V26Z'/><path class='wn' d='M11 9h13v8H11zM29 9h13v8H29zM47 9h13v8H47zM66 9h9q6 1 8 8H66z'/><path class='tr' d='M4 21h86'/></svg></div></div>\n    <div class='ld-cap'><span class='ld-l'></span><span class='ld-p'><b>0</b> %</span></div><p class='ld-tip'></p></div>")
+    b.plate = host.Js.dom_query(b.el, ".plate")
+    b.train = host.Js.dom_query(b.load, ".ld-train")
+    b.done = host.Js.dom_query(b.load, ".r.d")
+    b.label = at(b.load, ".ld-l")
+    b.pc = at(b.load, ".ld-p b")
+    for i in 0u64..6 { b.stops.push(at(b.load, ".ld-line b:nth-of-type(${i + 1})")) }
+    b.tip = host.Js.dom_query(b.load, ".ld-tip")
+    b.tip_i = (k.random() * 7.0).to_u64()
+    host.Js.dom_text(b.tip, TIPS[b.tip_i])
+    b.tip_at = host.Js.now()
+}
+fn Boot.progress(mut b: Boot, mut k: Kit, f0: f64, label: str) needs { host.Js } {
+    if b.failed { return }
+    let f = clamp1(f0)
+    if f != b.f {
+        b.f = f
+        host.Js.dom_style(b.train, "transform", "translate3d(${js(f * 1080.0)}px,0,0)")
+        host.Js.dom_style(b.done, "transform", "scaleX(${js(f)})")
+        b.pc.text("${round(f * 100.0).to_i64()}")
+        for i in 0u64..6 { b.stops[i].flag(0, "ok", f >= i.to_f64() / 5.0 - 0.001) }
+    }
+    b.label.text(label)
+    if b.over || host.Js.now() - b.tip_at < TIP_MS { return }
+    b.tip_at = host.Js.now()
+    let n = b.tip_i
+    while n == b.tip_i { n = (k.random() * 7.0).to_u64() }
+    b.tip_i = n
+    host.Js.drop(k.start_then(Fin.Tip, b.tip, "[{\"opacity\":1},{\"opacity\":0}]", Opt { dur: 200.0 }))
+}
+/// the old tip has faded
+fn Boot.next_tip(b: Boot, k: Kit) needs { host.Js } {
+    if b.failed { return }
+    host.Js.dom_text(b.tip, TIPS[b.tip_i])
+    k.anim(b.tip, "[{\"opacity\":0},{\"opacity\":1}]", Opt { dur: 300.0 })
+}
+fn Boot.ask(mut b: Boot, mb: u32) needs { host.Js } {
+    host.Js.dom_style(b.load, "visibility", "hidden")
+    b.gate = build(b.el, "<div class='fault-c gate'><h2>Dernier Arrêt</h2><p>A free, open-source zombie shooter that runs in your browser. The station is about $mb MB to download the first time; after that it stays on this computer. Best with a mouse, headphones and a recent graphics card.</p><div class='gate-b'><button class='btn pri' type='button'>Download and descend</button><a class='btn' href='https://github.com/nearbycoder/dernier-arret' target='_blank' rel='noreferrer noopener'>Source on GitHub</a></div></div>")
+    let go = host.Js.dom_query(b.gate, "button")
+    host.Js.drop(host.Js.call(go, "focus", ""))
+    host.Js.listen(go, "click", TAG_GATE, 8)
+    host.Js.drop(go)
+}
+fn Boot.descend(mut b: Boot) needs { host.Js } {
+    if b.gate == 0 { return }
+    host.Js.dom_remove(b.gate)
+    b.gate = 0
+    host.Js.dom_style(b.load, "visibility", "")
+}
+fn Boot.fail(mut b: Boot, msg: str) needs { host.Js } {
+    let m = upper(msg)
+    let no = m.contains("WEBGPU_UNSUPPORTED")
+    if !no && m.contains("WEBGPU") {
+        let after = m.find("WEBGPU") ?? 0
+        let rest = m[after + 6..m.len()].clone()
+        no = rest.contains("SUPPORT") || rest.contains("AVAIL")
+    }
+    let lost = m.contains("DEVICE LOST")
+    if !b.failed {
+        b.failed = true
+        host.Js.dom_remove(b.load)
+    }
+    let old = host.Js.dom_query(b.el, ".fault-c")
+    if old != 0 { host.Js.dom_remove(old) }
+    host.Js.dom_class(b.el, "fault", true)
+    host.Js.dom_class(b.plate, "red", true)
+    fill_in(b.plate, "strong", "Service interrompu")
+    let title = if no { "This browser can’t run WebGPU" } else { if lost { "The graphics card stopped responding" } else { "The game could not start" } }
+    let why = if no { "Dernier Arrêt draws everything with WebGPU. Open it in a current desktop version of Chrome or Edge, with hardware acceleration turned on." } else { if lost { "The browser lost its connection to the graphics card, so the run cannot continue. Reload to go back down." } else { "Something failed while the station was loading. Reloading usually clears it. If it comes back, the line below says what broke." } }
+    let card = build(b.el, "<div class='fault-c'><h2>$title</h2><p>$why</p>${if no || lost { "" } else { "<code></code>" }}<button class='btn pri' type='button'>Reload</button></div>")
+    if !no && !lost { fill_in(card, "code", msg) }
+    let r = host.Js.dom_query(card, "button")
+    host.Js.listen(r, "click", TAG_RELOAD, 0)
+    host.Js.drop(host.Js.call(r, "focus", ""))
+    host.Js.drop(r)
+    host.Js.drop(card)
+}

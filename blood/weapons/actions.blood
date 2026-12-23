@@ -1,0 +1,388 @@
+/// What the hands do: reload, check, switch, strike, throw, plant a hand on a ledge, drop everything.
+namespace weapons
+
+fn Weapons.go(mut w: Weapons, st: State) {
+    w.state = st
+    w.state_t = 0.0
+}
+/// world position of a node of gun `i`
+@inline fn Weapons.world(w: Weapons, i: u64, node: u64) -> core.V3 { core.m4_point(w.root, 0, w.vms[i].point(node, core.ZERO)) }
+fn Weapons.say(w: Weapons, mut cx: sim.Ctx, stage: core.ReloadStage) {
+    let i = w.current.index()
+    let node = if stage == core.ReloadStage.MagOut || stage == core.ReloadStage.MagIn { w.vms[i].mag } else { w.vms[i].gun }
+    cx.push(core.Event.Reload { weapon: w.current, stage, pos: w.world(i, node) })
+}
+fn or1(x: f32) -> f64 { if x > 0.0 { x.to_f64() } else { 1.0 } }
+
+@inline fn Weapons.can_act(w: Weapons) -> bool { w.state == State.Ready || w.state == State.Check }
+fn Weapons.start_reload(mut w: Weapons, mut cx: sim.Ctx) {
+    let i = w.current.index()
+    if !w.can_act() { return }
+    // never swap a magazine for one round
+    if w.slots[i].mag >= DEFS[i].mag {
+        if w.state == State.Ready && w.last_shot > 0.6 { w.start_check() }
+        return
+    }
+    if w.slots[i].reserve <= 0 && !w.mods.infinite_ammo { return }
+    let rate = or1(w.mods.reload_speed)
+    w.semi_queue = 0.0
+    w.say(mut cx, core.ReloadStage.Start)
+    w.want_stop = false
+    if w.current == core.Weapon.Shotgun {
+        w.loaded_was = w.slots[i].mag > 0
+        w.go(State.Shell)
+        w.vms[i].play(ClipId.ShellStart, 1.25 * rate, 0.09, 0.0)
+    } else {
+        w.go(State.Reload)
+        w.vms[i].play(if w.slots[i].mag > 0 { ClipId.ReloadTac } else { ClipId.ReloadFull }, rate, 0.1, 0.0)
+    }
+}
+fn Weapons.start_check(mut w: Weapons) {
+    w.go(State.Check)
+    let i = w.current.index()
+    if w.vms[i].has(ClipId.Check) { w.vms[i].play(ClipId.Check, 1.0, 0.12, 0.0) } else { w.check_t = 1.15 }
+}
+fn Weapons.take(mut w: Weapons, i: u64, n: i32) -> i32 {
+    if w.mods.infinite_ammo { return n }
+    let k = if n < w.slots[i].reserve { n } else { w.slots[i].reserve }
+    w.slots[i].reserve = w.slots[i].reserve - k
+    k
+}
+/// The spent magazine leaves the hand or well and becomes a real object: falls, clatters, stays on the floor.
+fn Weapons.drop_mag(mut w: Weapons, mut cx: sim.Ctx) {
+    let i = w.current.index()
+    let model = w.vms[i].model
+    let .Some(l) = w.vms[i].mag_only(cx.engine.models[model.to_u64()].data) else { return }
+    let at = w.mags.len()
+    if at >= 3 {
+        at = w.mag_n % 3
+        w.mag_n = w.mag_n + 1
+        cx.engine.remove_instance(w.mags[at].inst)
+    }
+    let m = core.m4_mul(w.root, 0, l.frame, 0)
+    let shape = l.shape
+    let Loose { pose, .. } = move l
+    let inst = cx.engine.add_instance(engine.Instance { model, cast_shadow: false, pose })
+    let down: f32 = if w.current == core.Weapon.Pistol { -1.6 } else { -0.7 }
+    let v = core.m4_quat(w.root, 0).rot(core.v3(-0.25 - cx.rng.next() * 0.2, 0.0, 0.1)).add(core.v3(0.0, down, 0.0).mad(cx.player.vel, 0.8))
+    let wx = (cx.rng.next() - 0.5) * 5.0
+    let wy = (cx.rng.next() - 0.5) * 3.0
+    let wz = (cx.rng.next() - 0.5) * 5.0
+    let b = Bit { inst, p: core.m4_pos(m, 0), q: core.m4_quat(m, 0), v, w: core.v3(wx, wy, wz), r: shape.r, half: shape.half, e: 0.24, mu: 0.5, wid: w.current, clink: Clink.Magazine }
+    b.show(mut cx)
+    if at < w.mags.len() { w.mags[at] = b } else { w.mags.push(b) }
+}
+
+/// advances the clip of gun `i`, then hands out what it passed
+fn Weapons.tick(mut w: Weapons, mut cx: sim.Ctx, i: u64, dt: f64) {
+    w.vms[i].fade_t = w.vms[i].fade_t + dt
+    if !w.vms[i].playing { return }
+    let c = w.vms[i].clip
+    let ci = c.index()
+    let from = w.vms[i].t
+    let to = from + dt * w.vms[i].rate
+    w.vms[i].t = to
+    for k in 0..w.vms[i].meta.clips[ci].cues.len() {
+        let q = w.vms[i].meta.clips[ci].cues[k]
+        if from <= q.at && to > q.at { w.on_cue(mut cx, q.cue, c) }
+    }
+    let end = w.vms[i].dur(c)
+    if to >= end {
+        w.vms[i].t = end
+        w.vms[i].playing = false
+        w.on_clip_end(mut cx, c)
+    }
+}
+fn Weapons.on_cue(mut w: Weapons, mut cx: sim.Ctx, cue: Cue, clip: ClipId) {
+    let i = w.current.index()
+    w.body.effort(cue, DEFS[i].weight)
+    match cue {
+        .MagOut => {
+            w.say(mut cx, core.ReloadStage.MagOut)
+            let mag = w.slots[i].mag
+            if mag > 1 || (mag == 1 && !DEFS[i].chamber) {
+                let keep: i32 = if DEFS[i].chamber { 1 } else { 0 }
+                if !w.mods.infinite_ammo { w.refill(i, mag - keep) }
+                w.slots[i].mag = keep
+            }
+        }
+        .MagDrop => w.drop_mag(mut cx)
+        .MagIn => {
+            w.say(mut cx, core.ReloadStage.MagIn)
+            let mag = w.slots[i].mag
+            let extra: i32 = if clip == ClipId.ReloadTac && mag > 0 { 1 } else { 0 }
+            w.slots[i].mag = mag + w.take(i, DEFS[i].mag + extra - mag)
+        }
+        .Bolt => w.say(mut cx, core.ReloadStage.Bolt)
+        .ShellIn => {
+            w.say(mut cx, core.ReloadStage.ShellIn)
+            let got = w.take(i, 1)
+            w.slots[i].mag = w.slots[i].mag + got
+        }
+        .Pump => {
+            w.say(mut cx, core.ReloadStage.Pump)
+            if w.need_pump {
+                w.eject(mut cx)
+                w.need_pump = false
+            }
+        }
+        .CheckOpen => w.say(mut cx, core.ReloadStage.Bolt)
+        .PumpFwd | .CheckClose => {}
+    }
+}
+fn Weapons.on_clip_end(mut w: Weapons, mut cx: sim.Ctx, clip: ClipId) {
+    let i = w.current.index()
+    let rate = or1(w.mods.reload_speed)
+    match clip {
+        .ReloadTac | .ReloadFull => {
+            w.say(mut cx, core.ReloadStage.End)
+            w.vms[i].play(ClipId.Idle, 1.0, 0.12, 0.0)
+            w.go(State.Ready)
+        }
+        .ShellStart | .ShellLoop => {
+            let mag = w.slots[i].mag
+            let more = mag < DEFS[i].mag && (w.slots[i].reserve > 0 || w.mods.infinite_ammo)
+            if more && !(w.want_stop && mag > 0) { w.vms[i].play(ClipId.ShellLoop, 1.42 * rate, 0.03, if clip == ClipId.ShellLoop { 0.03 } else { 0.0 }) } else { w.vms[i].play(ClipId.ShellEnd, 1.3 * rate, 0.05, 0.0) }
+        }
+        .ShellEnd => {
+            w.say(mut cx, core.ReloadStage.End)
+            if !w.loaded_was {
+                w.need_pump = false
+                w.vms[i].play(ClipId.Pump, 1.12, 0.08, 0.0)
+                w.go(State.Pump)
+            } else {
+                w.vms[i].play(ClipId.Idle, 1.0, 0.1, 0.0)
+                w.go(State.Ready)
+            }
+        }
+        .Pump => {
+            w.vms[i].play(ClipId.Idle, 1.0, 0.1, 0.0)
+            w.go(State.Ready)
+        }
+        .Hide => {
+            cx.engine.instances[w.vms[i].inst.to_u64()].visible = false
+            w.equip(mut cx, w.next ?? w.current)
+        }
+        .Draw | .Raise | .Melee | .Check => {
+            w.vms[i].play(ClipId.Idle, 1.0, 0.14, 0.0)
+            w.go(State.Ready)
+        }
+        .Idle | .Fire => {}
+    }
+}
+fn Weapons.equip(mut w: Weapons, mut cx: sim.Ctx, k: core.Weapon) {
+    let from = w.current
+    cx.engine.instances[w.vms[from.index()].inst.to_u64()].visible = false
+    w.current = k
+    w.next = .None
+    let i = k.index()
+    // shown by the next update, once it has been posed: its transform is still that of its last use
+    cx.engine.instances[w.vms[i].inst.to_u64()].visible = false
+    w.r_p.set(0.0)
+    w.r_y.set(0.0)
+    w.r_r.set(0.0)
+    w.r_b.set(0.0)
+    w.r_u.set(0.0)
+    w.shots_in_row = 0
+    w.bloom = 0.0
+    w.semi_queue = 0.0
+    w.need_pump = false
+    let first = !w.slots[i].seen
+    w.slots[i].seen = true
+    w.vms[i].play(if first { ClipId.Draw } else { ClipId.Raise }, if first { 1.05 } else { 1.15 }, 0.0, 0.0)
+    w.go(State.Draw)
+    if from != k { cx.push(core.Event.WeaponSwitch { from: .Some(from), to: k }) }
+}
+fn Weapons.start_switch(mut w: Weapons, mut cx: sim.Ctx, k: core.Weapon) {
+    if !w.up() || (k == w.current && w.next.is_none()) || !w.owned[k.index()] || w.state == State.Throw { return }
+    // k may be the weapon being put away: it is then simply drawn again
+    w.next = .Some(k)
+    if w.state == State.Hide { return }
+    if w.state == State.Reload || w.state == State.Shell { w.say(mut cx, core.ReloadStage.End) }
+    w.go(State.Hide)
+    w.vms[w.current.index()].play(ClipId.Hide, 1.55, 0.06, 0.0)
+}
+fn Weapons.start_melee(mut w: Weapons, mut cx: sim.Ctx) {
+    if w.state == State.Melee || w.state == State.Hide || w.state == State.Throw || (w.state == State.Draw && w.state_t < 0.25) { return }
+    if w.state == State.Reload || w.state == State.Shell { w.say(mut cx, core.ReloadStage.End) }
+    w.go(State.Melee)
+    w.melee_hit = false
+    let i = w.current.index()
+    w.vms[i].play(ClipId.Melee, w.vms[i].dur(ClipId.Melee) / DEFS[i].melee_time.to_f64(), 0.09, 0.0)
+    w.body.c_yaw.hit(-1.6)
+    w.body.c_pitch.hit(-0.8)
+}
+fn Weapons.start_throw(mut w: Weapons) {
+    if w.grenades == 0 || !(w.can_act() || w.state == State.Pump) { return }
+    w.go(State.Throw)
+    w.thrown = false
+    w.vms[w.current.index()].play(ClipId.Idle, 1.0, 0.12, 0.0)
+}
+
+// ── grenade: the left hand drops off the gun, comes up with the grenade, cocks and throws
+const THROW: f32 = 0.86
+const RELEASE: f32 = 0.52
+/// time; camera space (m); finger direction as pitch, yaw, roll: 0 = fingers forward, palm down, thumb right
+const THROW_KEYS: [[f32; 7]; 10] = [
+    [0.0, -0.12, -0.26, -0.42, 10.0, 0.0, 40.0], [0.13, -0.22, -0.46, -0.22, -20.0, 10.0, 60.0], [0.2, -0.22, -0.44, -0.24, 10.0, 5.0, 70.0]
+    [0.31, -0.17, -0.17, -0.42, 48.0, -12.0, 62.0], [0.36, -0.18, -0.15, -0.41, 55.0, -12.0, 55.0], [0.45, -0.38, 0.06, -0.2, 98.0, 14.0, 10.0]
+    [0.53, -0.13, 0.06, -0.55, 38.0, -4.0, 4.0], [0.61, 0.0, -0.17, -0.55, -42.0, -14.0, -8.0], [0.7, 0.0, -0.36, -0.42, -70.0, -14.0, 0.0], [0.88, -0.14, -0.42, -0.3, -30.0, 0.0, 20.0],
+]
+/// progress; camera space; pitch
+const PLANT_KEYS: [[f32; 5]; 5] = [[0.0, -0.1, -0.4, -0.3, 25.0], [0.16, -0.13, -0.15, -0.44, 12.0], [0.26, -0.13, -0.2, -0.43, -14.0], [0.55, -0.14, -0.34, -0.36, -24.0], [0.85, -0.17, -0.62, -0.18, -40.0]]
+
+/// camera space → root space
+fn Bodycam.to_root(b: Bodycam, p: core.V3) -> core.V3 { b.root_q.conj().rot(b.cam_pos.add(b.cam_q.rot(p)).sub(b.root_pos)) }
+
+fn Weapons.throw_update(mut w: Weapons, mut cx: sim.Ctx, i: u64) {
+    let t = w.state_t.to_f32()
+    let k: u64 = 0
+    while k < 8 && THROW_KEYS[k + 1][0] < t { k += 1 }
+    let a = THROW_KEYS[k]
+    let b = THROW_KEYS[k + 1]
+    let f = core.smooth(a[0], b[0], t)
+    let q = q_deg(core.lerp(a[4], b[4], f), core.lerp(a[5], b[5], f), core.lerp(a[6], b[6], f))
+    let p = w.body.to_root(core.v3(core.lerp(a[1], b[1], f), core.lerp(a[2], b[2], f), core.lerp(a[3], b[3], f)))
+    let hand = w.body.root_q.conj().mul(w.body.cam_q).mul(q)
+    w.vms[i].left.at = .None
+    w.vms[i].left.w = core.smooth(0.0, 0.16, t) * (1.0 - core.smooth(THROW - 0.14, THROW + 0.12, t))
+    w.vms[i].left.m = core.m4_trs(p, hand.mul(w.vms[i].palm_q.conj()), core.ONE)
+    w.vms[i].left.curl = if t < RELEASE { core.smooth(0.14, 0.24, t) } else { 1.0 - core.smooth(RELEASE, RELEASE + 0.05, t) }
+    if t > 0.42 && t < RELEASE { w.body.c_pitch.x = core.damp(w.body.c_pitch.at(), 0.8, 8.0, cx.time.dt).to_f64() }
+    if !w.thrown && w.state_t >= 0.52 { w.release_grenade(mut cx) }
+    if w.state_t >= 0.98 {
+        w.vms[i].left.w = 0.0
+        w.hold_grenade(mut cx, false)
+        w.go(State.Ready)
+    }
+}
+fn Weapons.release_grenade(mut w: Weapons, mut cx: sim.Ctx) {
+    w.thrown = true
+    if !w.mods.infinite_ammo && w.grenades > 0 { w.grenades -= 1 }
+    w.body.c_pitch.hit(-1.8)
+    w.body.c_yaw.hit(1.2)
+    let dir = core.q_yaw_pitch(cx.player.yaw, core.clamp(cx.player.pitch + 0.13, -1.4, 1.4), 0.0).rot(core.v3(0.0, 0.0, -1.0))
+    let eye = w.body.cam_pos
+    let from = eye.add(w.body.cam_q.rot(core.v3(-0.14, 0.05, -0.35)))
+    let blocked = cx.phys.raycast(eye, from.sub(eye).norm(), 0.45).is_some()
+    let .Some(model) = w.grenade_model else { return }
+    let inst = cx.engine.add_instance(engine.Instance { model })
+    w.nades.push(Bit {
+        inst, p: if blocked { eye } else { from }, v: dir.mul(NADE_SPEED).add(cx.player.vel.mul(0.7)), q: w.body.cam_q, w: core.v3(-14.0 + cx.rng.next() * 5.0, 3.0, 5.0)
+        r: 0.03, half: 0.018, e: 0.36, mu: 0.42, wid: core.Weapon.Pistol, clink: Clink.Nade, fuse: NADE_FUSE
+    })
+}
+fn Weapons.hold_grenade(w: Weapons, mut cx: sim.Ctx, show: bool) { if w.hand_grenade is .Some(g) { cx.engine.instances[g.to_u64()].visible = show } }
+/// the grenade in the throwing hand; after the gun has been posed
+fn Weapons.place_grenade(w: Weapons, mut cx: sim.Ctx, i: u64) {
+    let .Some(g) = w.hand_grenade else { return }
+    let show = w.state_t > 0.2 && w.state_t < 0.52
+    w.hold_grenade(mut cx, show)
+    if !show { return }
+    let m = core.m4_mul(w.root, 0, w.vms[i].pose, w.vms[i].sides[0].wrist * 16)
+    let q = core.m4_quat(m, 0).mul(w.vms[i].palm_q).mul(core.q_axis(core.v3(0.0, 0.0, 1.0), 1.45))
+    cx.engine.instances[g.to_u64()].transform = core.m4_trs(core.m4_point(m, 0, w.vms[i].palm_p), q, core.ONE)
+    cx.engine.instances[g.to_u64()].moved = true
+}
+/// Climbing: the free hand slaps down on the edge, takes the weight and is left behind as the body rises. `m` = progress 0..1.
+fn Weapons.plant_hand(mut w: Weapons, i: u64, m: f32) {
+    let k: u64 = 0
+    while k < 3 && PLANT_KEYS[k + 1][0] < m { k += 1 }
+    let a = PLANT_KEYS[k]
+    let b = PLANT_KEYS[k + 1]
+    let f = core.smooth(a[0], b[0], m)
+    let p = w.body.to_root(core.v3(core.lerp(a[1], b[1], f), core.lerp(a[2], b[2], f), core.lerp(a[3], b[3], f)))
+    let q = core.q_axis(core.UP, -0.25).mul(core.q_axis(core.v3(1.0, 0.0, 0.0), core.lerp(a[4], b[4], f) * core.DEG))
+    let hand = w.body.root_q.conj().mul(w.body.cam_q).mul(q)
+    w.vms[i].left.w = core.smooth(0.0, 0.14, m) * (1.0 - core.smooth(0.66, 0.92, m))
+    w.vms[i].left.curl = 0.05
+    w.vms[i].left.at = .Some(w.body.to_root(core.v3(-0.2, -0.27, 0.06)))
+    w.vms[i].left.m = core.m4_trs(p, hand.mul(w.vms[i].palm_q.conj()), core.ONE)
+}
+
+// ── death: the arms go limp, the gun clatters away with its light still burning, the lens ends up on the floor
+fn Weapons.die(mut w: Weapons, mut cx: sim.Ctx) {
+    w.dead = true
+    w.dead_t = 0.0
+    let i = w.current.index()
+    w.dropped_of = i
+    let model = w.vms[i].model
+    let pose = w.vms[i].gun_only(cx.engine.models[model.to_u64()].data)
+    let inst = cx.engine.add_instance(engine.Instance { model, pose })
+    let b = Bit {
+        inst, p: w.world(i, w.vms[i].gun), q: core.m4_quat(w.root, 0).mul(w.vms[i].meta.rest_q.norm())
+        v: w.body.cam_q.rot(core.v3(0.5, 0.5, -1.1)).add(cx.player.vel.mul(0.5)), w: w.body.cam_q.rot(core.v3(1.5, -2.6, 1.2))
+        r: 0.035, half: 0.13, e: 0.22, mu: 0.6, wid: w.current, clink: Clink.Gun
+    }
+    b.show(mut cx)
+    w.dropped = .Some(b)
+    w.vms[i].hide_node(w.vms[i].gun.to_i32(), true)
+    w.vms[i].left.w = 0.0
+    w.vms[i].play(ClipId.Idle, 1.0, 0.0, 0.0)
+    w.vms[i].playing = false
+    w.hold_grenade(mut cx, false)
+    w.body.vibrate(1.4)
+}
+fn Weapons.revive(mut w: Weapons, mut cx: sim.Ctx) {
+    w.dead = false
+    w.dead_t = 0.0
+    for i in 0..w.vms.len() { w.vms[i].hide_node(w.vms[i].gun.to_i32(), false) }
+    if w.dropped is .Some(b) { cx.engine.remove_instance(b.inst) }
+    w.dropped = .None
+}
+fn Weapons.dying(mut w: Weapons, mut cx: sim.Ctx, dt: f32) {
+    w.dead_t = w.dead_t + dt.to_f64()
+    let t = w.dead_t.to_f32()
+    if w.dropped is .Some(b0) {
+        let b = b0
+        b.step(mut cx, dt)
+        w.dropped = .Some(b)
+    }
+    if t <= dt { w.fall = Fall {} }
+    // inverted pendulum toward the right shoulder, bounces once on the ground, then only breath
+    let g = core.clamp01(t / 0.7)
+    if dt > 0.0 {
+        w.fall.vr = w.fall.vr + 2.1 * core.maxf(0.12, w.fall.roll).sin() * 4.2 * dt
+        w.fall.roll = w.fall.roll + w.fall.vr * dt
+        if w.fall.roll > 1.33 {
+            w.fall.roll = 1.33
+            if w.fall.vr > 0.5 {
+                w.body.vibrate(1.8)
+                w.body.c_y.hit(0.02)
+            }
+            w.fall.vr = w.fall.vr * -0.24
+        }
+        w.fall.pitch = core.damp(w.fall.pitch, if g < 1.0 { -0.35 * (g * core.PI).sin() } else { 0.16 }, 5.0, dt)
+    }
+    let i = w.current.index()
+    w.body.update(mut cx, dt, DEFS[i], Aim { reload: 1.0, lowered: true })
+    let p = cx.player
+    let gy = cx.phys.ground_height(p.pos.x, p.pos.z, p.pos.y + 0.6) ?? p.pos.y
+    let y = core.maxf(gy + 0.13, p.eye.y - 0.17 * (1.0 - g))
+    let br = (t * 1.9).sin() * (t * -0.35).exp()
+    let pos = core.v3(p.eye.x, y + br * 0.004 + w.body.c_y.at() * 0.5, p.eye.z)
+    let q = core.q_yaw_pitch(p.yaw + fbm(w.dead_t * 0.3, 5) * 0.02, core.lerp(p.pitch, 0.0, g) + w.fall.pitch + br * 0.01, fbm(w.dead_t * 31.0, 6) * 0.004 - w.fall.roll)
+    cx.engine.camera.pos = pos
+    cx.engine.camera.quat = q
+    cx.engine.camera.fov_y = w.body.fov
+    // empty hands fall out of the picture with the body
+    let show = w.dead_t < 0.45
+    cx.engine.instances[w.vms[i].inst.to_u64()].visible = show
+    if show {
+        w.vms[i].solve(cx.engine.models[w.vms[i].model.to_u64()].data, core.m4_ident(), cx.time.t, 1.0)
+        let rel = q.mul(w.body.cam_q.conj())
+        let k = t * t
+        let at = pos.add(rel.rot(w.body.root_pos.sub(w.body.cam_pos))).add(q.rot(core.v3(0.02, -1.5 * k, 0.1 * k)))
+        w.root = core.m4_trs(at, rel.mul(w.body.root_q), core.ONE)
+        w.show(mut cx, i)
+    }
+    if w.dropped is .Some(b) {
+        let l = w.light.to_u64()
+        cx.engine.lamps[l].desc.pos = b.p.add(b.q.rot(w.vms[w.dropped_of].meta.lamp))
+        cx.engine.lamps[l].desc.dir = b.q.rot(core.v3(0.0, 0.0, -1.0))
+        cx.engine.lamps[l].enabled = true
+        let dim: f32 = if t > 1.4 && fbm(w.dead_t * 9.0, 77) > 0.28 { 0.25 } else { 1.0 }
+        cx.engine.lamps[l].gain = dim * (1.0 - 0.6 * core.smooth(3.0, 7.0, t))
+    }
+    cx.engine.lamps[w.flash.to_u64()].enabled = false
+}

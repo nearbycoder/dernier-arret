@@ -1,0 +1,239 @@
+/// Auto exposure, bloom and the lens / sensor pass that writes the canvas. Port of src/engine/passes/{exposure,bloom,lens}.ts.
+namespace fx
+
+/// a bind group and the image it reads
+@derive(Copy)
+struct ForView { view: u32, bg: u32 }
+
+// ── histogram auto-exposure with a camera-like loop ──
+
+struct Exposure {
+    build: u32 = 0
+    resolve: u32 = 0
+    bgl: u32 = 0
+    ub: u32 = 0
+    histogram: u32 = 0
+    /// f32[0] = linear exposure multiplier; layout in web/shaders/exposure_buf.wgsl
+    result: u32 = 0
+    groups: Vec<ForView> = []
+}
+fn Exposure.start(mut e: Exposure, mut g: gfx.Gpu, c: gfx.PassCtx) needs { host.Js } {
+    let m = g.shader("exposure", "exposure", [])
+    e.ub = uniform(mut g, "exposure.params", 32)
+    e.histogram = g.buffer("exposure.histogram", 512, host.B_STORAGE)
+    e.result = g.buffer("exposure", 32, host.B_STORAGE | host.B_COPY_SRC)
+    host.Js.gpu_write_f32(e.result, 0, [1.0, 1.0, 0.0, 0.0, 0.1, 0.0, 0.4, 0.0])
+    let l = gfx.Layout {}
+    l.buf(0, host.S_COMPUTE, "uniform")
+    l.tex(1, host.S_COMPUTE, "float", "2d")
+    l.buf(2, host.S_COMPUTE, "storage")
+    l.buf(3, host.S_COMPUTE, "storage")
+    e.bgl = l.make("exposure")
+    let lay = gfx.pipeline_layout([c.scene_bgl, e.bgl])
+    e.build = gfx.compute_pipeline("exposure.build", lay, m, "build")
+    e.resolve = gfx.compute_pipeline("exposure.resolve", lay, m, "resolve")
+    host.Js.drop(lay)
+    host.Js.drop(m)
+}
+fn drop_groups(mut v: Vec<ForView>) needs { host.Js } {
+    for k in v { host.Js.drop(k.bg) }
+    v.clear()
+}
+fn Exposure.encode(mut e: Exposure, mut g: gfx.Gpu, enc: u32, fr: gfx.Frame, color: u32, out_w: u32, out_h: u32) needs { host.Js } {
+    // real_dt, bias, cut, up, down, min, max, key
+    host.Js.gpu_write_f32(e.ub, 0, [fr.real_dt, fr.post.exposure_bias, if fr.camera_cut { 1.0 } else { 0.0 }, 2.1, 5.5, 0.12, 9.0, 1.5])
+    let bg: u32 = 0
+    for k in e.groups {
+        if k.view == color { bg = k.bg }
+    }
+    if bg == 0 {
+        let k = gfx.Group {}
+        k.buf(0, e.ub)
+        k.res(1, color)
+        k.buf(2, e.histogram)
+        k.buf(3, e.result)
+        bg = k.make("exposure", e.bgl)
+        e.groups.push(ForView { view: color, bg })
+    }
+    let c = host.Js.begin_compute(enc, "exposure", g.timer.query_set, g.timer.pass("exposure"))
+    host.Js.pass_group(c, 0, fr.scene)
+    host.Js.pass_group(c, 1, bg)
+    host.Js.pass_pipeline(c, e.build)
+    host.Js.pass_dispatch(c, div_up(out_w, 48), div_up(out_h, 48), 1)
+    host.Js.pass_pipeline(c, e.resolve)
+    host.Js.pass_dispatch(c, 1, 1, 1)
+    host.Js.pass_end(c)
+}
+
+// ── bloom ──
+
+const BLOOM_SCATTER: f32 = 0.72
+struct Bloom {
+    first: u32 = 0
+    down: u32 = 0
+    up: u32 = 0
+    bgl: u32 = 0
+    format: str = "rgba16float"
+    s_linear: u32 = 0
+    tex: gfx.Tex = gfx.Tex {}
+    /// per mip: view, bind group reading it, descriptors that clear and that keep it
+    views: Vec<u32> = []
+    groups: Vec<u32> = []
+    clear: Vec<u32> = []
+    keep: Vec<u32> = []
+    source: Vec<ForView> = []
+}
+fn Bloom.start(mut b: Bloom, mut g: gfx.Gpu, c: gfx.PassCtx) needs { host.Js } {
+    let m = g.shader("bloom", "bloom", [])
+    b.format = if g.rg11 { RG11.clone() } else { HALF4.clone() }
+    b.s_linear = c.s_linear
+    let l = gfx.Layout {}
+    l.tex(0, host.S_FRAGMENT, "float", "2d")
+    l.samp(1, host.S_FRAGMENT, "filtering")
+    b.bgl = l.make("bloom")
+    let k = "{\"srcFactor\":\"constant\",\"dstFactor\":\"one-minus-constant\",\"operation\":\"add\"}"
+    b.first = screen_pipeline("bloom.first", [b.bgl], m, "first", "{\"format\":\"${b.format}\"}")
+    b.down = screen_pipeline("bloom.dn", [b.bgl], m, "dn", "{\"format\":\"${b.format}\"}")
+    b.up = screen_pipeline("bloom.up", [b.bgl], m, "up", "{\"format\":\"${b.format}\",\"blend\":{\"color\":$k,\"alpha\":$k}}")
+    host.Js.drop(m)
+}
+fn Bloom.group(b: Bloom, view: u32) -> u32 needs { host.Js } {
+    let k = gfx.Group {}
+    k.res(0, view)
+    k.res(1, b.s_linear)
+    k.make("bloom", b.bgl)
+}
+/// mip count for half the output height
+fn bloom_mips(h: u32) -> u32 {
+    // floor(log2(h)) - 1, kept in 3..7
+    let n: u32 = 0
+    let x = h
+    while x > 1 {
+        x = x / 2
+        n += 1
+    }
+    if n < 4 { 3 } else { if n > 8 { 7 } else { n - 1 } }
+}
+fn Bloom.resize(mut b: Bloom, mut g: gfx.Gpu, c: gfx.PassCtx) needs { host.Js } {
+    drop_all(mut b.groups)
+    drop_all(mut b.views)
+    drop_all(mut b.clear)
+    drop_all(mut b.keep)
+    b.groups.clear()
+    b.views.clear()
+    b.clear.clear()
+    b.keep.clear()
+    drop_groups(mut b.source)
+    g.drop_texture(mut b.tex, b.format)
+    let w = c.out_w >> 1
+    let h = c.out_h >> 1
+    b.tex = g.texture("bloom", w, h, 1, bloom_mips(h), b.format, host.T_BIND | host.T_RENDER)
+    for i in 0..b.tex.mips {
+        let v = host.Js.gpu_view(b.tex.tex, "{\"baseMipLevel\":$i,\"mipLevelCount\":1}")
+        b.views.push(v)
+        b.groups.push(b.group(v))
+        b.clear.push(pass_desc("bloom", v, "clear"))
+        b.keep.push(pass_desc("bloom", v, "load"))
+    }
+}
+/// wide mip for halation and lens dirt; 0 before `resize`
+fn Bloom.wide(b: Bloom) -> u32 { if b.views.len() > 3 { b.views[3] } else { if b.views.len() > 0 { b.views[b.views.len() - 1] } else { 0 } } }
+fn Bloom.run(b: Bloom, mut g: gfx.Gpu, enc: u32, desc: u32, pipe: u32, bg: u32, k: f32) needs { host.Js } {
+    let r = host.Js.begin_render(enc, desc, g.timer.query_set, g.timer.pass("bloom"))
+    host.Js.pass_pipeline(r, pipe)
+    host.Js.pass_group(r, 0, bg)
+    host.Js.pass_blend(r, k, k, k, k)
+    host.Js.pass_draw(r, 3, 1, 0, 0)
+    host.Js.pass_end(r)
+}
+fn Bloom.encode(mut b: Bloom, mut g: gfx.Gpu, enc: u32, color: u32) needs { host.Js } {
+    let bg: u32 = 0
+    for k in b.source {
+        if k.view == color { bg = k.bg }
+    }
+    if bg == 0 {
+        bg = b.group(color)
+        b.source.push(ForView { view: color, bg })
+    }
+    let n = b.views.len()
+    b.run(mut g, enc, b.clear[0], b.first, bg, 1.0)
+    for i in 1..n { b.run(mut g, enc, b.clear[i], b.down, b.groups[i - 1], 1.0) }
+    let i = n - 1
+    while i > 0 {
+        i -= 1
+        b.run(mut g, enc, b.keep[i], b.up, b.groups[i + 1], BLOOM_SCATTER)
+    }
+}
+
+// ── lens, sensor, image processor ──
+
+struct Lens {
+    pipe: u32 = 0
+    /// pipeline for the other canvas format, being compiled
+    next: u32 = 0
+    module: u32 = 0
+    bgl: u32 = 0
+    ub: u32 = 0
+    desc: u32 = 0
+    hdr: bool = false
+    key: [u32; 3] = [0; 3]
+    bg: u32 = 0
+    u: [f32; 24] = [0.0; 24]
+}
+fn lens_format(g: gfx.Gpu, hdr: bool) -> str { if hdr { HALF4.clone() } else { g.swap_format.clone() } }
+fn Lens.compile(l: Lens, g: gfx.Gpu, scene_bgl: u32, hdr: bool) -> u32 needs { host.Js } { screen_pipeline("lens", [scene_bgl, l.bgl], l.module, "fs", "{\"format\":\"${lens_format(g, hdr)}\"}") }
+fn Lens.start(mut l: Lens, mut g: gfx.Gpu, c: gfx.PassCtx) needs { host.Js } {
+    l.module = g.shader("lens", "lens", [])
+    l.ub = uniform(mut g, "lens", 96)
+    let k = gfx.Layout {}
+    k.buf(0, host.S_FRAGMENT, "uniform")
+    k.tex(1, host.S_FRAGMENT, "float", "2d")
+    k.tex(2, host.S_FRAGMENT, "float", "2d")
+    k.tex(3, host.S_FRAGMENT, "float", "2d")
+    k.tex(4, host.S_FRAGMENT, "float", "2d-array")
+    k.tex(5, host.S_FRAGMENT, "depth", "2d")
+    k.buf(6, host.S_FRAGMENT, "read-only-storage")
+    l.bgl = k.make("lens")
+    l.hdr = c.hdr_output
+    l.pipe = l.compile(g, c.scene_bgl, l.hdr)
+    l.desc = host.Js.desc("{\"label\":\"lens\",\"colorAttachments\":[{\"view\":\"@canvas\",\"loadOp\":\"clear\",\"storeOp\":\"store\"}]}")
+}
+fn Lens.resize(mut l: Lens) needs { host.Js } {
+    host.release(mut l.bg)
+    l.key = [0; 3]
+}
+fn Lens.fill(mut l: Lens, o: gfx.Post, lambda: f32, aspect: f32) {
+    let b = o.bodycam
+    l.u = [
+        o.damage, o.glitch, o.flash, o.slowmo, o.grain * (if b { 1.0 } else { 0.35 }), o.chroma * (if b { 1.0 } else { 0.3 }), o.focus_blur, if b { 1.0 } else { 0.0 }
+        o.tint.x, o.tint.y, o.tint.z, o.saturation, if l.hdr && o.hdr_output { 1.0 } else { 0.0 }, lambda, aspect
+        // bloom, halation, dirt, sharpen, lift, white balance, deep red
+        0.055, 0.018, 0.045, 1.0, 0.005, 0.90, 1.0, 1.24, 1.0
+    ]
+}
+fn Lens.encode(mut l: Lens, mut g: gfx.Gpu, enc: u32, fr: gfx.Frame, color: u32, wide: u32, dirt: u32, exposure: u32, lambda: f32, aspect: f32) needs { host.Js } {
+    l.fill(fr.post, lambda, aspect)
+    host.Js.gpu_write_f32(l.ub, 0, l.u)
+    let bl = if fr.bloom != 0 { fr.bloom } else { color }
+    let w = if wide != 0 { wide } else { bl }
+    let k: [u32; 3] = [color, bl, w]
+    if l.bg == 0 || k[0] != l.key[0] || k[1] != l.key[1] || k[2] != l.key[2] {
+        host.release(mut l.bg)
+        l.key = k
+        let q = gfx.Group {}
+        q.buf(0, l.ub)
+        q.res(1, color)
+        q.res(2, bl)
+        q.res(3, w)
+        q.res(4, dirt)
+        q.res(5, fr.res.t[gfx.R_DEPTH].view)
+        q.buf(6, exposure)
+        l.bg = q.make("lens", l.bgl)
+    }
+    let r = host.Js.begin_render(enc, l.desc, g.timer.query_set, g.timer.pass("lens"))
+    host.Js.pass_pipeline(r, l.pipe)
+    host.Js.pass_group(r, 0, fr.scene)
+    host.Js.pass_group(r, 1, l.bg)
+    host.Js.pass_draw(r, 3, 1, 0, 0)
+    host.Js.pass_end(r)
+}

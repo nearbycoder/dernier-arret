@@ -1,0 +1,423 @@
+/// Turns the level's models into the buffers and tables of `World`, a bit per call. Port of World.build in src/engine/world.ts.
+namespace engine
+
+/// a model is instanced when merging its copies would cost more vertices than this
+const BAKE_MAX: u64 = 8000
+
+struct Placed { xf: [f32; 16], page: i32, cast: bool }
+struct Source { data: model.Model, mats: Vec<u32>, items: Vec<Placed> }
+
+struct LodIdx { idx: Vec<u32>, err: f32 }
+/// Triangles of one material in one cell. `lists[at[l]]` = level l, for l < n_lv; coarser ones repeat the last.
+struct Chunk { key: u64, cast: bool, lock: bool, n: u64 = 0, lists: Vec<LodIdx> = [], at: [u64; 6] = [0; 6], n_lv: u64 = 1 }
+@inline fn Chunk.list(c: Chunk, l: u64) -> u64 { c.at[if l < c.n_lv { l } else { c.n_lv - 1 }] }
+@inline fn Chunk.size(c: Chunk, l: u64) -> u64 { c.lists[c.list(l)].idx.len() }
+fn Chunk.add(mut c: Chunk, idx: [u32]) {
+    for i in idx { c.lists[0].idx.push(i) }
+    c.n += idx.len()
+}
+struct Grp { mat: u32, page: i32, at: Map<u64, u64> = Map.new(), chunks: Vec<Chunk> = [] }
+/// an instanced model: one chunk per material
+struct ProtoSrc { src: u64, mats: Vec<u32> = [], chunks: Vec<Chunk> = [] }
+/// which chunk a LOD job belongs to, and its vertices in the world buffer
+struct JobRef { proto: bool, g: u64, c: u64, map: Vec<u32> }
+
+@derive(Copy, Eq)
+enum BuildStep { Count, Merge, Simplify, Wait, Tables, Done }
+struct Build {
+    step: BuildStep = BuildStep.Count
+    srcs: Vec<Source> = []
+    /// per source: nothing solid, baked, or instanced
+    use_of: Vec<u8> = []
+    at: u64 = 0
+    pos: Vec<f32> = []
+    attr: Vec<u32> = []
+    v0: u64 = 0
+    grps: Vec<Grp> = []
+    grp_at: Map<u64, u64> = Map.new()
+    protos: Vec<ProtoSrc> = []
+    remap: Vec<u32> = []
+    job: gfx.LodJob = gfx.LodJob.new()
+    refs: Vec<JobRef> = []
+    ticket: u32 = 0
+}
+
+@inline fn mat_of(s: Source, m: u32) -> u32 { if m.to_u64() < s.mats.len() { s.mats[m.to_u64()] } else { s.mats[0] } }
+
+@inline fn cell_axis(a: f32) -> u64 { core.clamp((a / CELL).floor() + 128.0, 0.0, 255.0).to_u64() }
+/// west rooms, hall, east rooms; then along the hall
+@inline fn cell_key(p: core.V3) -> u64 {
+    let r: u64 = if p.x < -8.2 { 0 } else { if p.x > 8.2 { 2 } else { 1 } }
+    ((r * 256 + cell_axis(p.z)) * 256 + cell_axis(p.x)) * 256 + cell_axis(p.y)
+}
+
+fn Build.count(mut b: Build, sc: Scene) {
+    let nv: u64 = 0
+    for s in b.srcs {
+        let v: u64 = 0
+        for nd in s.data.nodes {
+            if nd.mesh < 0 { continue }
+            for p in s.data.meshes[nd.mesh.to_u64()].primitives {
+                if !sc.mats_look(mat_of(s, p.material)).blend { v += p.verts() }
+            }
+        }
+        let n = s.items.len()
+        let inst = n > 1 && v * n > BAKE_MAX
+        b.use_of.push(if v == 0 { 0 } else { if inst { 2 } else { 1 } })
+        nv += if inst { v } else { v * n }
+    }
+    b.pos = Vec.filled(nv * 3, 0.0)
+    b.attr = Vec.filled(nv * AW, 0)
+    b.remap = Vec.filled(nv, NO_TEX)
+}
+
+/// one source into the shared vertex buffer and the chunks
+fn Build.merge(mut b: Build, sc: Scene, si: u64) {
+    let kind = b.use_of[si]
+    if kind == 0 { return }
+    if kind == 2 { b.protos.push(ProtoSrc { src: si }) }
+    let copies: u64 = if kind == 2 { 1 } else { b.srcs[si].items.len() }
+    for it in 0..copies {
+        let xf = b.srcs[si].items[it].xf
+        let page = b.srcs[si].items[it].page
+        let cast = b.srcs[si].items[it].cast
+        for ni in 0..b.srcs[si].data.nodes.len() {
+            let me = b.srcs[si].data.nodes[ni].mesh
+            if me < 0 { continue }
+            let m: [f32; 16] = if kind == 2 { core.m4_get(b.srcs[si].data.rest_pose, ni * 16) } else { core.m4_mul(xf, 0, b.srcs[si].data.rest_pose, ni * 16) }
+            for pi in 0..b.srcs[si].data.meshes[me.to_u64()].primitives.len() {
+                let mat = mat_of(b.srcs[si], b.srcs[si].data.meshes[me.to_u64()].primitives[pi].material)
+                if sc.mats_look(mat).blend { continue }
+                let base = b.v0
+                pack_vertices(b.srcs[si].data.meshes[me.to_u64()].primitives[pi], mut b.pos, mut b.attr, base, true, m)
+                b.v0 += b.srcs[si].data.meshes[me.to_u64()].primitives[pi].verts()
+                let idx: Vec<u32> = Vec.with_capacity(b.srcs[si].data.meshes[me.to_u64()].primitives[pi].indices.len())
+                for x in b.srcs[si].data.meshes[me.to_u64()].primitives[pi].indices { idx.push(x + base.to_u32()) }
+                if kind == 2 { b.add_proto(mat, idx) } else { b.add_cells(mat, page, cast, idx) }
+            }
+        }
+    }
+}
+fn Build.add_proto(mut b: Build, mat: u32, idx: Vec<u32>) {
+    let k = b.protos.len() - 1
+    let c: u64 = 0
+    while c < b.protos[k].mats.len() && b.protos[k].mats[c] != mat { c += 1 }
+    if c == b.protos[k].mats.len() {
+        b.protos[k].mats.push(mat)
+        b.protos[k].chunks.push(Chunk { key: 0, cast: true, lock: false, lists: [LodIdx { idx: [], err: 0.0 }] })
+    }
+    b.protos[k].chunks[c].add(idx)
+}
+fn Build.group(mut b: Build, mat: u32, page: i32) -> u64 {
+    let k = mat.to_u64() * 256 + (page + 1).to_u64()
+    if b.grp_at.lookup(k) is .Some(g) { return g }
+    let g = b.grps.len()
+    b.grp_at.insert(k, g)
+    b.grps.push(Grp { mat, page })
+    g
+}
+fn Grp.put(mut g: Grp, key: u64, cast: bool, lock: bool, idx: [u32]) {
+    let k = key * 4 + (if cast { 2u64 } else { 0u64 }) + (if lock { 1u64 } else { 0u64 })
+    let c: u64 = if g.at.lookup(k) is .Some(x) { x } else {
+        g.at.insert(k, g.chunks.len())
+        g.chunks.push(Chunk { key, cast, lock, lists: [LodIdx { idx: [], err: 0.0 }] })
+        g.chunks.len() - 1
+    }
+    g.chunks[c].add(idx)
+}
+fn Build.add_cells(mut b: Build, mat: u32, page: i32, cast: bool, idx: Vec<u32>) {
+    let g = b.group(mat, page)
+    let (mn, mx) = box_of(b.pos, idx)
+    let e = mx.sub(mn)
+    if core.maxf(e.x, core.maxf(e.y, e.z)) < CELL * 1.5 || idx.len() < 1800 {
+        b.grps[g].put(cell_key(mn.add(mx).mul(0.5)), cast, false, idx)
+        return
+    }
+    let at: Map<u64, u64> = Map.new()
+    let keys: Vec<u64> = []
+    let lists: Vec<Vec<u32>> = []
+    for t in 0..idx.len() / 3 {
+        let i0 = idx[t * 3]
+        let i1 = idx[t * 3 + 1]
+        let i2 = idx[t * 3 + 2]
+        let c = core.v3_from(b.pos, i0.to_u64() * 3).add(core.v3_from(b.pos, i1.to_u64() * 3)).add(core.v3_from(b.pos, i2.to_u64() * 3)).mul(1.0 / 3.0)
+        let key = cell_key(c)
+        let k = slot_for(mut at, mut lists, key)
+        if k == keys.len() { keys.push(key) }
+        lists[k].push(i0)
+        lists[k].push(i1)
+        lists[k].push(i2)
+    }
+    for k in 0..keys.len() { b.grps[g].put(keys[k], cast, true, lists[k]) }
+}
+
+/// Every cell is simplified on its own, its rim locked when it was cut out of a larger surface.
+fn Build.add_job(mut b: Build, proto: bool, g: u64, c: u64, prune: bool, lit: bool) {
+    let lock = if proto { false } else { b.grps[g].chunks[c].lock }
+    let idx: [u32] = if proto { b.protos[g].chunks[c].lists[0].idx } else { b.grps[g].chunks[c].lists[0].idx }
+    if idx.len() < 300 { return }
+    let map: Vec<u32> = []
+    let loc: Vec<u32> = Vec.with_capacity(idx.len())
+    for x in idx {
+        let l = b.remap[x.to_u64()]
+        if l == NO_TEX {
+            l = map.len().to_u32()
+            b.remap[x.to_u64()] = l
+            map.push(x)
+        }
+        loc.push(l)
+    }
+    let p: Vec<f32> = Vec.with_capacity(map.len() * 3)
+    let uv: Vec<f32> = Vec.with_capacity(map.len() * 4)
+    for x in map {
+        let k = x.to_u64()
+        p.push(b.pos[k * 3])
+        p.push(b.pos[k * 3 + 1])
+        p.push(b.pos[k * 3 + 2])
+        uv.push(std.f32.from_bits(b.attr[k * AW + 2]))
+        uv.push(std.f32.from_bits(b.attr[k * AW + 3]))
+        if lit {
+            let w = b.attr[k * AW + 4]
+            uv.push((w & 0xffff).to_f32() / 65535.0)
+            uv.push((w >> 16).to_f32() / 65535.0)
+        }
+        b.remap[k] = NO_TEX
+    }
+    let flags = (if prune { gfx.LOD_PRUNE } else { 0u32 }) | (if lock { gfx.LOD_LOCK } else { 0u32 }) | (if prune && !lock { gfx.LOD_VANISH } else { 0u32 })
+    b.job.add(p, uv, if lit { 2 } else { 1 }, loc, flags)
+    b.refs.push(JobRef { proto, g, c, map })
+}
+
+/// levels from the workers into the chunk
+fn Chunk.take(mut c: Chunk, map: [u32], r: gfx.LodResult, part: u64) {
+    for l in r.parts[part] {
+        while c.n_lv <= l.step.to_u64() {
+            c.at[c.n_lv] = c.at[c.n_lv - 1]
+            c.n_lv += 1
+        }
+        if c.n_lv >= LV { break }
+        let x: Vec<u32> = Vec.with_capacity(l.n)
+        for q in l.at..l.at + l.n { x.push(map[r.words[q].to_u64()]) }
+        c.lists.push(LodIdx { idx: x, err: l.err })
+        c.at[c.n_lv] = c.lists.len() - 1
+        c.n_lv += 1
+    }
+    // level 1 (1.5 mm) is under a pixel from 0.6 m on: the full mesh is not kept
+    if c.n_lv > 1 { c.at[0] = c.at[1] }
+}
+
+/// One bounded piece of work. True when the world is ready.
+fn Build.run(mut b: Build, mut w: World, mut sc: Scene, mut g: gfx.Gpu, mut pool: gfx.LodPool, budget_ms: f64) -> bool needs { host.Js } {
+    let until = host.Js.now() + budget_ms
+    match b.step {
+        .Count => {
+            b.count(sc)
+            b.step = BuildStep.Merge
+        }
+        .Merge => {
+            while b.at < b.srcs.len() && host.Js.now() < until {
+                b.merge(sc, b.at)
+                b.at += 1
+            }
+            if b.at >= b.srcs.len() {
+                let gs = std.mem.take(mut b.grps)
+                gs.sort_by { x, y => grp_order(sc, x, y) }
+                b.grps = move gs
+                b.at = 0
+                b.step = BuildStep.Simplify
+            }
+        }
+        .Simplify => {
+            while b.at < b.grps.len() + b.protos.len() && host.Js.now() < until {
+                if b.at < b.grps.len() {
+                    let gi = b.at
+                    let mask = sc.mats_look(b.grps[gi].mat).mask
+                    for c in 0..b.grps[gi].chunks.len() { b.add_job(false, gi, c, !mask, b.grps[gi].page >= 0) }
+                } else {
+                    let gi = b.at - b.grps.len()
+                    for c in 0..b.protos[gi].chunks.len() { b.add_job(true, gi, c, !sc.mats_look(b.protos[gi].mats[c]).mask, false) }
+                }
+                b.at += 1
+            }
+            if b.at >= b.grps.len() + b.protos.len() {
+                b.ticket = pool.run(std.mem.replace(mut b.job, gfx.LodJob.new()))
+                b.step = BuildStep.Wait
+            }
+        }
+        .Wait => {
+            let .Some(r) = pool.take(b.ticket) else { return false }
+            for i in 0..b.refs.len() {
+                if i >= r.parts.len() { break }
+                let gi = b.refs[i].g
+                let c = b.refs[i].c
+                if b.refs[i].proto { b.protos[gi].chunks[c].take(b.refs[i].map, r, i) } else { b.grps[gi].chunks[c].take(b.refs[i].map, r, i) }
+            }
+            b.step = BuildStep.Tables
+        }
+        .Tables => {
+            b.tables(mut w, mut sc, mut g)
+            b.step = BuildStep.Done
+        }
+        .Done => {}
+    }
+    b.step == BuildStep.Done
+}
+fn grp_order(sc: Scene, x: Grp, y: Grp) -> std.Ordering {
+    let a = grp_rank(sc, x)
+    let b = grp_rank(sc, y)
+    if a < b { std.Ordering.Less } else { if a > b { std.Ordering.Greater } else { std.Ordering.Equal } }
+}
+fn grp_rank(sc: Scene, g: Grp) -> u64 {
+    let m = sc.mats_look(g.mat)
+    ((if m.mask { 2u64 } else { 0u64 }) + (if m.two_sided { 1u64 } else { 0u64 })) * 1099511627776 + (g.page + 1).to_u64() * 4294967296 + m.id.to_u64()
+}
+
+/// casters of one cell, all materials together
+struct Caster { key: u64, list: Vec<(u64, u64)> = [], min: core.V3 = core.V3 { x: 1.0e9, y: 1.0e9, z: 1.0e9 }, max: core.V3 = core.V3 { x: -1.0e9, y: -1.0e9, z: -1.0e9 } }
+
+fn Build.tables(mut b: Build, mut w: World, mut sc: Scene, mut g: gfx.Gpu) needs { host.Js } {
+    let ix: Vec<u32> = []
+    let casters: Vec<Caster> = []
+    let caster_at: Map<u64, u64> = Map.new()
+    // index buffer: material → level → cell
+    for gi in 0..b.grps.len() {
+        let mask = sc.mats_look(b.grps[gi].mat).mask
+        let cs = std.mem.take(mut b.grps[gi].chunks)
+        cs.sort_by { x, y => chunk_order(x, y) }
+        b.grps[gi].chunks = move cs
+        let n = b.grps[gi].chunks.len()
+        let a = w.cells.len()
+        w.looks.push(Look { mask, page: b.grps[gi].page, mat: b.grps[gi].mat })
+        w.runs.push(Run { look: (w.looks.len() - 1).to_u32(), a, e: a + n })
+        if !mask { w.n_opaque = gi + 1 }
+        for i in 0..n {
+            let (mn, mx) = box_of(b.pos, b.grps[gi].chunks[i].lists[b.grps[gi].chunks[i].list(0)].idx)
+            w.cells.push(Cell { min: mn, max: mx })
+            w.tris = w.tris + (b.grps[gi].chunks[i].n / 3).to_f64()
+            if b.grps[gi].chunks[i].cast && !mask {
+                let key = b.grps[gi].chunks[i].key
+                let q: u64 = if caster_at.lookup(key) is .Some(x) { x } else {
+                    caster_at.insert(key, casters.len())
+                    casters.push(Caster { key })
+                    casters.len() - 1
+                }
+                casters[q].list.push((gi, i))
+                casters[q].min = casters[q].min.min(mn)
+                casters[q].max = casters[q].max.max(mx)
+            }
+        }
+        let was: u64 = 0
+        for l in 0..LV {
+            let size: u64 = 0
+            for i in 0..n { size += b.grps[gi].chunks[i].size(l) }
+            // a level that saves next to nothing points at the one before
+            let same = l > 0 && size * 10 > was * 9
+            if !same { was = size }
+            for i in 0..n {
+                if same {
+                    w.cells[a + i].first[l] = w.cells[a + i].first[l - 1]
+                    w.cells[a + i].cnt[l] = w.cells[a + i].cnt[l - 1]
+                    w.cells[a + i].err[l] = w.cells[a + i].err[l - 1]
+                    continue
+                }
+                let k = b.grps[gi].chunks[i].list(l)
+                w.cells[a + i].first[l] = ix.len().to_u32()
+                w.cells[a + i].cnt[l] = b.grps[gi].chunks[i].lists[k].idx.len().to_u32()
+                w.cells[a + i].err[l] = b.grps[gi].chunks[i].lists[k].err
+                ix.append_copy(b.grps[gi].chunks[i].lists[k].idx)
+            }
+        }
+    }
+    // shadow index buffer: level → cell, all opaque casters; starts at the 1.5 mm level (half a texel at arm's length)
+    let sx: Vec<u32> = []
+    casters.sort_by { x, y => x.key.cmp(y.key) }
+    for c in casters { w.shadow.push(Cell { min: c.min, max: c.max }) }
+    let sw: u64 = 0
+    for l in 1..LV {
+        let size: u64 = 0
+        for c in casters {
+            for r in c.list { size += b.grps[r.0].chunks[r.1].size(l) }
+        }
+        let same = l > 1 && size * 10 > sw * 9
+        if !same { sw = size }
+        for i in 0..casters.len() {
+            if same {
+                w.shadow[i].first[l] = w.shadow[i].first[l - 1]
+                w.shadow[i].cnt[l] = w.shadow[i].cnt[l - 1]
+                w.shadow[i].err[l] = w.shadow[i].err[l - 1]
+                continue
+            }
+            let f = sx.len()
+            let err: f32 = 0.0
+            for r in casters[i].list {
+                let k = b.grps[r.0].chunks[r.1].list(l)
+                sx.append_copy(b.grps[r.0].chunks[r.1].lists[k].idx)
+                err = core.maxf(err, b.grps[r.0].chunks[r.1].lists[k].err)
+            }
+            w.shadow[i].first[l] = f.to_u32()
+            w.shadow[i].cnt[l] = (sx.len() - f).to_u32()
+            w.shadow[i].err[l] = err
+        }
+    }
+    for i in 0..casters.len() {
+        w.shadow[i].first[0] = w.shadow[i].first[1]
+        w.shadow[i].cnt[0] = w.shadow[i].cnt[1]
+    }
+    // instanced props
+    let most: u64 = 0
+    for pi in 0..b.protos.len() {
+        let p = Proto { min: core.v3(1.0e9, 1.0e9, 1.0e9), max: core.v3(-1.0e9, -1.0e9, -1.0e9) }
+        let src = b.protos[pi].src
+        let copies = b.srcs[src].items.len()
+        for c in 0..b.protos[pi].chunks.len() {
+            let mat = b.protos[pi].mats[c]
+            let mask = sc.mats_look(mat).mask
+            w.looks.push(Look { mask, page: -1, mat })
+            let q = ProtoPart { look: (w.looks.len() - 1).to_u32(), mask }
+            let (mn, mx) = box_of(b.pos, b.protos[pi].chunks[c].lists[b.protos[pi].chunks[c].list(0)].idx)
+            p.min = p.min.min(mn)
+            p.max = p.max.max(mx)
+            for l in 0..LV {
+                let k = b.protos[pi].chunks[c].list(l)
+                if l > 0 && k == b.protos[pi].chunks[c].list(l - 1) { q.first[l] = q.first[l - 1] } else {
+                    q.first[l] = ix.len().to_u32()
+                    ix.append_copy(b.protos[pi].chunks[c].lists[k].idx)
+                }
+                q.cnt[l] = b.protos[pi].chunks[c].lists[k].idx.len().to_u32()
+                p.err[l] = core.maxf(p.err[l], b.protos[pi].chunks[c].lists[k].err)
+            }
+            p.parts.push(q)
+            w.tris = w.tris + (b.protos[pi].chunks[c].n / 3 * copies).to_f64()
+        }
+        for l in 1..LV {
+            let f = sx.len()
+            for c in 0..b.protos[pi].chunks.len() {
+                if p.parts[c].mask { continue }
+                sx.append_copy(b.protos[pi].chunks[c].lists[b.protos[pi].chunks[c].list(l)].idx)
+            }
+            p.s_first[l] = f.to_u32()
+            p.s_cnt[l] = (sx.len() - f).to_u32()
+        }
+        p.s_first[0] = p.s_first[1]
+        p.s_cnt[0] = p.s_cnt[1]
+        for it in b.srcs[src].items {
+            let (mn, mx) = move_box(it.xf, p.min, p.max)
+            p.items.push(Copied { slot: sc.static_slot(it.xf), min: mn, max: mx, scale: scale_of(it.xf), cast: it.cast })
+        }
+        if copies > most { most = copies }
+        w.protos.push(move p)
+    }
+    w.tmp = Vec.filled(most, 0)
+    w.one = sc.static_slot(core.m4_ident())
+    w.pos = g.buffer_f32("world.pos", b.pos, host.B_VERTEX)
+    w.attr = g.buffer_u32("world.attr", b.attr, host.B_VERTEX)
+    w.idx = g.buffer_u32("world.index", ix, host.B_INDEX)
+    w.sidx = g.buffer_u32("world.shadowIndex", sx, host.B_INDEX)
+    w.ready = true
+    sc.static_version += 1
+}
+fn chunk_order(x: Chunk, y: Chunk) -> std.Ordering {
+    let a = x.key * 4 + (if x.cast { 2u64 } else { 0u64 }) + (if x.lock { 1u64 } else { 0u64 })
+    let b = y.key * 4 + (if y.cast { 2u64 } else { 0u64 }) + (if y.lock { 1u64 } else { 0u64 })
+    a.cmp(b)
+}

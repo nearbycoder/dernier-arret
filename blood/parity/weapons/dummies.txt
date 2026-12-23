@@ -1,0 +1,51 @@
+/// Stand-ins for the horde in parity/weapons: upright cylinders that never move, and a log of the damage dealt.
+namespace zombies
+
+pub struct Zombies { pub speed_scale: f32 = 1.0, pub dummies: Vec<core.V3> = [], pub log: Vec<f32> = [] }
+pub fn Zombies.new() -> Zombies { Zombies {} }
+pub fn Zombies.raycast(z: Zombies, o: core.V3, d: core.V3, max: f32) -> Option<core.ZombieHit> {
+    let all = z.raycast_all(o, d, max)
+    if all.is_empty() { .None } else { .Some(all[0]) }
+}
+pub fn Zombies.raycast_all(z: Zombies, o: core.V3, d: core.V3, max: f32) -> Vec<core.ZombieHit> {
+    let out: Vec<core.ZombieHit> = []
+    for i in 0..z.dummies.len() {
+        let c = z.dummies[i]
+        let dx = o.x - c.x
+        let dz = o.z - c.z
+        let a = d.x * d.x + d.z * d.z
+        let b = dx * d.x + dz * d.z
+        let q = b * b - a * (dx * dx + dz * dz - 0.0784)
+        if q < 0.0 || a < 1.0e-9 { continue }
+        let t = (0.0 - b - q.sqrt()) / a
+        if t < 0.0 || t > max { continue }
+        let y = o.y + d.y * t - c.y
+        if y < 0.0 || y > 1.78 { continue }
+        let zone: core.HitZone = if y > 1.5 { core.HitZone.Head } else { core.HitZone.Torso }
+        out.push(core.ZombieHit { zombie: i.to_u32() + 1, zone, pos: o.mad(d, t), normal: core.v3(0.0, 0.0, 1.0), dist: t, node: 0 })
+    }
+    // nearest first
+    for i in 1..out.len() {
+        let k = i
+        while k > 0 && out[k].dist < out[k - 1].dist {
+            let h = out[k]
+            out[k] = out[k - 1]
+            out[k - 1] = h
+            k = k - 1
+        }
+    }
+    out
+}
+@derive(Copy)
+pub struct Dealt { pub killed: bool, pub dealt: f32 }
+pub fn Zombies.damage(mut z: Zombies, mut cx: sim.Ctx, i: core.Damage) -> Dealt {
+    let s: f32 = match i.weapon { .Gun(w) => w.index().to_f32(), .Melee => 5.0, _ => 6.0 }
+    let v: [f32; 16] = [30.0, i.hit.zombie.to_f32(), i.damage, i.dir.x, i.dir.y, i.dir.z, i.impulse, s, i.distance, i.hit.pos.x, i.hit.pos.y, i.hit.pos.z, 0.0, 0.0, 0.0, 0.0]
+    for x in v { z.log.push(x) }
+    Dealt { killed: false, dealt: i.damage }
+}
+pub fn Zombies.explode(mut z: Zombies, mut cx: sim.Ctx, pos: core.V3, radius: f32, damage: f32) -> u32 {
+    let v: [f32; 16] = [31.0, radius, damage, pos.x, pos.y, pos.z, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    for x in v { z.log.push(x) }
+    0
+}

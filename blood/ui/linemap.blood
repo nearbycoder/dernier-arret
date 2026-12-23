@@ -1,0 +1,151 @@
+/// Wave progress = line map. Every wave is a station; the current dot fills as passengers are "carried". Port of src/ui/hud/linemap.ts.
+namespace ui
+
+const STOP_GAP: f64 = 128.0
+const DOT: f64 = 45.23893421169302
+
+struct Stop { w: u32, el: El, svg: u32, fill: u32 }
+struct LineMap {
+    el: El = El {}
+    track: u32 = 0
+    done: u32 = 0
+    train: u32 = 0
+    name: El = El {}
+    info: El = El {}
+    stops: Vec<Stop> = []
+    /// waves announced so far and whether each is an interchange
+    special: Vec<(u32, bool)> = []
+    heading: u32 = 0
+    wave: u32 = 0
+    count: u32 = 0
+    kills: u32 = 0
+    travel: f64 = -1.0
+    travel_t: f64 = 0.0
+    last_f: i32 = -1
+    last_sec: i32 = -1
+}
+fn stop_x(w: u32) -> f64 { (w.to_f64() - 1.0) * STOP_GAP }
+
+fn LineMap.init(mut m: LineMap, hud: u32) needs { host.Js } {
+    let e = build(hud, "<section class='linemap' aria-label='Wave progress'><div class='lm-win'><div class='lm-track'><div class='rail'></div><div class='rail done'></div><div class='lm-train'></div></div></div>\n    <div class='lm-cap'><b></b><span></span></div></section>")
+    m.track = host.Js.dom_query(e, ".lm-track")
+    m.done = host.Js.dom_query(e, ".rail.done")
+    m.train = host.Js.dom_query(e, ".lm-train")
+    m.name = at(e, ".lm-cap b")
+    m.info = at(e, ".lm-cap span")
+    m.el = el(e)
+}
+
+/// index of the stop of wave `w`, made when it is not there yet
+fn LineMap.stop(mut m: LineMap, w: u32) -> u64 needs { host.Js } {
+    for i in 0..m.stops.len() { if m.stops[i].w == w { return i } }
+    let s = build(m.track, "<div class='stop' style='transform:translate3d(${js(stop_x(w))}px,0,0)'><svg viewBox='-16 -16 32 32'><rect class='cap' x='-10' y='-15' width='20' height='30' rx='10'/><circle class='o' r='10'/><circle class='f' r='7.2' stroke-dasharray='$DOT' stroke-dashoffset='$DOT' transform='rotate(-90)'/></svg><i>$w</i></div>")
+    m.stops.push(Stop { w, el: el(s), svg: host.Js.dom_query(s, "svg"), fill: host.Js.dom_query(s, ".f") })
+    m.stops.len() - 1
+}
+fn LineMap.drop_stop(mut m: LineMap, i: u64) needs { host.Js } {
+    host.Js.drop(m.stops[i].svg)
+    host.Js.drop(m.stops[i].fill)
+    host.Js.dom_remove(m.stops[i].el.h)
+    let _ = try { m.stops.remove(i)? } catch { _ => return }
+}
+fn LineMap.layout(mut m: LineMap) needs { host.Js } {
+    let now = m.wave
+    for w in (if now > 3 { now - 2 } else { 1u32 })..now + 6 {
+        let i = m.stop(w)
+        let x = is_interchange(w)
+        for s in m.special { if s.0 == w { x = s.1 } }
+        m.stops[i].el.flag(0, "past", w < now)
+        m.stops[i].el.flag(1, "cur", w == now)
+        m.stops[i].el.flag(2, "x", x)
+    }
+    let i = m.stops.len()
+    while i > 0 {
+        i -= 1
+        let w = m.stops[i].w
+        if w + 2 < now || w > now + 6 { m.drop_stop(i) }
+    }
+    let x = stop_x(if now < 1 { 1 } else { now })
+    host.Js.dom_style(m.track, "transform", "translate3d(${js(150.0 - x)}px,0,0)")
+    m.rail(x)
+}
+fn LineMap.rail(m: LineMap, x: f64) needs { host.Js } { host.Js.dom_style(m.done, "transform", "translate3d(-384px,0,0) scaleX(${js((x + 384.0) / 100.0)})") }
+fn LineMap.fill(m: LineMap, f: f64) needs { host.Js } {
+    for s in m.stops { if s.w == m.wave { host.Js.dom_style(s.fill, "stroke-dashoffset", js(DOT * (1.0 - f))) } }
+}
+fn LineMap.tell(mut m: LineMap) needs { host.Js } { m.info.text(if m.count > m.kills { "${m.count - m.kills} left" } else { "cleared" }) }
+
+fn LineMap.wave_start(mut m: LineMap, k: Kit, w: u32, n: u32, special: bool) needs { host.Js } {
+    m.heading = 0
+    m.wave = w
+    m.count = n
+    m.kills = 0
+    m.travel = -1.0
+    m.el.flag(0, "moving", false)
+    m.special.retain { s => s.0 != w }
+    m.special.push((w, special || is_interchange(w)))
+    m.layout()
+    m.fill(0.0)
+    m.name.text(station(w))
+    m.tell()
+    let i = m.stop(w)
+    k.anim(m.stops[i].svg, "[{\"transform\":\"scale(.5)\"},{\"transform\":\"scale(1.5)\",\"offset\":0.4},{\"transform\":\"none\"}]", Opt { dur: 420.0, easing: "ease-out" })
+}
+fn LineMap.kill(mut m: LineMap, k: Kit) needs { host.Js } {
+    m.kills = m.kills + 1
+    m.fill(clamp1(m.kills.to_f64() / (if m.count < 1 { 1u32 } else { m.count }).to_f64()))
+    m.tell()
+    for s in m.stops { if s.w == m.wave { k.anim(s.svg, "[{\"transform\":\"scale(1.22)\"},{\"transform\":\"none\"}]", Opt { dur: 170.0, easing: "ease-out" }) } }
+}
+fn LineMap.clear(mut m: LineMap) needs { host.Js } {
+    m.fill(1.0)
+    m.info.text("cleared")
+}
+/// The train physically travels the segment while the break counts down.
+fn LineMap.intermission(mut m: LineMap, sec: f64, next: u32) needs { host.Js } {
+    if next <= m.wave { return }
+    if m.travel > 0.0 && next == m.heading {
+        let t = m.travel - sec
+        if (t - m.travel_t).abs() > 1.2 { m.travel_t = std.f64.max(0.0, t) }
+        return
+    }
+    m.heading = next
+    m.travel = std.f64.max(1.0, sec)
+    m.travel_t = 0.0
+    m.last_sec = -1
+    m.last_f = -1
+    let _ = m.stop(next)
+    m.el.flag(0, "moving", true)
+    m.name.text(station(next))
+}
+fn LineMap.update(mut m: LineMap, mut k: Kit, sim: f32) needs { host.Js } {
+    if m.travel <= 0.0 { return }
+    m.travel_t = std.f64.min(m.travel, m.travel_t + sim.to_f64())
+    let f = m.travel_t / m.travel
+    let e = f * f * (3.0 - 2.0 * f)
+    let q = round(e * 400.0).to_i32()
+    let s = (m.travel - m.travel_t).ceil().to_i32()
+    if q != m.last_f {
+        m.last_f = q
+        let px = stop_x(m.wave) + e * STOP_GAP
+        host.Js.dom_style(m.train, "transform", "translate3d(${js(px)}px,0,0)")
+        m.rail(px)
+    }
+    if s != m.last_sec {
+        m.last_sec = s
+        m.info.text(if s > 0 { "arriving in $s s" } else { "arriving" })
+        if s <= 3 && s > 0 { k.sfx("tick", s.to_f32()) }
+    }
+}
+fn LineMap.reset(mut m: LineMap) needs { host.Js } {
+    m.count = 0
+    m.kills = 0
+    m.travel = -1.0
+    m.special.clear()
+    while m.stops.len() > 0 { m.drop_stop(m.stops.len() - 1) }
+    m.el.flag(0, "moving", false)
+    m.wave = 1
+    m.layout()
+    m.name.text(station(1))
+    m.info.text("")
+}

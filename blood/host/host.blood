@@ -1,0 +1,276 @@
+/// Everything Blood asks of the browser. `web/host.js` implements each `js_*` symbol.
+///
+/// Browser objects never enter Blood memory: a `u32` handle names one, `0` is "none", and `drop` frees it.
+/// Descriptors are JSON text in which the string "@12" means "the object behind handle 12".
+/// Anything asynchronous returns a handle at once; poll it with `state` (0 pending, 1 ready, 2 failed).
+/// Bytes and text coming back are blobs: a handle read with `blob_len` / `blob_read` (see `host.text`, `host.bytes`).
+namespace host
+
+/// Handles that always exist.
+pub const WINDOW: u32 = 1
+pub const DOCUMENT: u32 = 2
+pub const CANVAS: u32 = 3
+pub const UI_ROOT: u32 = 4
+pub const DEVICE: u32 = 5
+pub const AUDIO: u32 = 6
+pub const HTML: u32 = 7
+/// This frame's canvas texture view. Written "@8" in a bind group, "@canvas" in a pass descriptor.
+pub const CANVAS_VIEW: u32 = 8
+pub const NAVIGATOR: u32 = 9
+/// Blob with every WGSL file: a line `//#file NAME` before each. Do not free.
+pub const SHADERS: u32 = 10
+/// First handle given to objects made at run time.
+pub const FIRST_FREE: u32 = 16
+
+pub const PENDING: u32 = 0
+pub const READY: u32 = 1
+pub const FAILED: u32 = 2
+
+/// GPUBufferUsage
+pub const B_MAP_READ: u32 = 1
+pub const B_COPY_SRC: u32 = 4
+pub const B_COPY_DST: u32 = 8
+pub const B_INDEX: u32 = 16
+pub const B_VERTEX: u32 = 32
+pub const B_UNIFORM: u32 = 64
+pub const B_STORAGE: u32 = 128
+pub const B_INDIRECT: u32 = 256
+pub const B_QUERY: u32 = 512
+/// GPUTextureUsage
+pub const T_COPY_SRC: u32 = 1
+pub const T_COPY_DST: u32 = 2
+pub const T_BIND: u32 = 4
+pub const T_STORAGE: u32 = 8
+pub const T_RENDER: u32 = 16
+/// GPUShaderStage
+pub const S_VERTEX: u32 = 1
+pub const S_FRAGMENT: u32 = 2
+pub const S_COMPUTE: u32 = 4
+pub const S_ALL: u32 = 7
+
+/// What `gpu_make` creates.
+pub const MK_BUFFER: u32 = 0
+pub const MK_TEXTURE: u32 = 1
+pub const MK_SAMPLER: u32 = 2
+pub const MK_BIND_GROUP_LAYOUT: u32 = 3
+pub const MK_PIPELINE_LAYOUT: u32 = 4
+pub const MK_BIND_GROUP: u32 = 5
+pub const MK_RENDER_PIPELINE: u32 = 6
+pub const MK_COMPUTE_PIPELINE: u32 = 7
+/// asynchronous: poll `state`
+pub const MK_RENDER_PIPELINE_ASYNC: u32 = 8
+/// asynchronous: poll `state`
+pub const MK_COMPUTE_PIPELINE_ASYNC: u32 = 9
+pub const MK_QUERY_SET: u32 = 10
+
+/// AudioParam operations of `au_param`.
+pub const P_SET: u32 = 0
+pub const P_SET_AT: u32 = 1
+pub const P_TARGET: u32 = 2
+pub const P_LINEAR: u32 = 3
+pub const P_EXP: u32 = 4
+pub const P_CANCEL: u32 = 5
+
+pub extern service Js {
+    // ── system ──
+    /// 0 log, 1 warn, 2 error
+    fn log(level: u32, s: [u8]) = "js_log";
+    /// performance.now()
+    fn now() -> f64 = "js_now";
+    /// Date.now() modulo 2^31, for seeds
+    fn seed() -> u32 = "js_seed";
+    fn drop(h: u32) = "js_drop";
+    fn state(h: u32) -> u32 = "js_state";
+    /// text blob: why a FAILED handle failed
+    fn error(h: u32) -> u32 = "js_error";
+    fn blob_len(h: u32) -> u32 = "js_blob_len";
+    /// copies up to out.len() bytes starting at `off`, returns how many
+    fn blob_read(h: u32, off: u32, mut out: [u8]) -> u32 = "js_blob_read";
+    fn blob_read_f32(h: u32, off: u32, mut out: [f32]) -> u32 = "js_blob_read4f";
+    fn blob_read_u32(h: u32, off: u32, mut out: [u32]) -> u32 = "js_blob_read4u";
+    fn blob_new(data: [u8]) -> u32 = "js_blob_new";
+    /// URLSearchParams.get, text blob, 0 when absent
+    fn query(key: [u8]) -> u32 = "js_query";
+    /// localStorage, text blob, 0 when absent
+    fn store_get(key: [u8]) -> u32 = "js_store_get";
+    fn store_set(key: [u8], val: [u8]) = "js_store_set";
+
+    // ── network: files under /assets (cached, unpacked, retried) and plain requests ──
+    /// → blob
+    fn fetch(url: [u8]) -> u32 = "js_fetch";
+    /// JSON request, `method` GET/POST; → text blob; FAILED on any status but 2xx
+    fn request(method: [u8], url: [u8], body: [u8]) -> u32 = "js_request";
+    /// bytes downloaded so far
+    fn net_got() -> f64 = "js_net_got";
+    /// seconds since the last byte arrived
+    fn net_quiet() -> f64 = "js_net_quiet";
+    /// 1 when served by the local server (leaderboard API present)
+    fn is_local() -> u32 = "js_is_local";
+    /// → ready with number 1 when this browser already holds the files (`num(h, "")`)
+    fn visited() -> u32 = "js_visited";
+    /// mesh simplification in worker threads; layout in web/lods.js; → blob
+    fn lods(job: u32) -> u32 = "js_lods";
+    fn lods_close() = "js_lods_close";
+
+    // ── generic object access, for whatever has no typed call; paths like "style.color" ──
+    fn call(h: u32, method: [u8], args: [u8]) -> u32 = "js_call";
+    fn get(h: u32, path: [u8]) -> u32 = "js_get";
+    /// value is JSON
+    fn set(h: u32, path: [u8], value: [u8]) = "js_set";
+    fn set_num(h: u32, path: [u8], value: f64) = "js_set_num";
+    fn set_str(h: u32, path: [u8], value: [u8]) = "js_set_str";
+    fn num(h: u32, path: [u8]) -> f64 = "js_num";
+    /// text blob
+    fn str(h: u32, path: [u8]) -> u32 = "js_str";
+
+    // ── page ──
+    fn dom_query(h: u32, sel: [u8]) -> u32 = "js_dom_query";
+    fn dom_create(tag: [u8], cls: [u8]) -> u32 = "js_dom_create";
+    /// first element of trusted markup; never pass user text
+    fn dom_template(markup: [u8]) -> u32 = "js_dom_template";
+    fn dom_append(parent: u32, child: u32) = "js_dom_append";
+    fn dom_remove(h: u32) = "js_dom_remove";
+    /// removes all children
+    fn dom_clear(h: u32) = "js_dom_clear";
+    fn dom_text(h: u32, s: [u8]) = "js_dom_text";
+    fn dom_attr(h: u32, k: [u8], v: [u8]) = "js_dom_attr";
+    fn dom_class(h: u32, cls: [u8], on: bool) = "js_dom_class";
+    fn dom_style(h: u32, prop: [u8], v: [u8]) = "js_dom_style";
+    /// x, y, width, height of the bounding box in CSS px
+    fn dom_rect(h: u32, mut out: [f32]) = "js_dom_rect";
+    /// element.animate(frames, options), both JSON; → Animation
+    fn dom_animate(h: u32, frames: [u8], options: [u8]) -> u32 = "js_dom_animate";
+    /// events arrive in `app_event` with this tag. flags: 1 preventDefault, 2 stopPropagation, 4 capture, 8 once, 16 passive
+    fn listen(h: u32, event: [u8], tag: u32, flags: u32) = "js_listen";
+    /// text of the event being delivered: `key`, `code`, `value` (input value), `id` (closest [data-id]); text blob
+    fn event_text(what: [u8]) -> u32 = "js_event_text";
+    fn event_prevent() = "js_event_prevent";
+    /// first gamepad: axes (4) then button values (17); returns 0 when none
+    fn gamepad(mut out: [f32]) -> u32 = "js_gamepad";
+    fn rumble(strong: f32, weak: f32, ms: f32) = "js_rumble";
+
+    // ── graphics ──
+    /// asks for adapter + device and fills handle DEVICE; → text blob with adapter info JSON
+    fn gpu_init() -> u32 = "js_gpu_init";
+    fn gpu_configure(desc: [u8]) = "js_gpu_configure";
+    /// width, height of the canvas in CSS px, devicePixelRatio
+    fn canvas_size(mut out: [f32]) = "js_canvas_size";
+    fn canvas_resize(w: u32, h: u32) = "js_canvas_resize";
+    fn gpu_make(kind: u32, desc: [u8]) -> u32 = "js_gpu_make";
+    fn gpu_shader(label: [u8], code: [u8]) -> u32 = "js_gpu_shader";
+    fn gpu_view(tex: u32, desc: [u8]) -> u32 = "js_gpu_view";
+    fn gpu_layout_of(pipeline: u32, group: u32) -> u32 = "js_gpu_layout_of";
+    /// destroys a buffer/texture/query set and frees the handle
+    fn gpu_destroy(h: u32) = "js_gpu_destroy";
+    fn gpu_write_f32(buf: u32, off: u32, data: [f32]) = "js_gpu_write_f32";
+    fn gpu_write_u32(buf: u32, off: u32, data: [u32]) = "js_gpu_write_u32";
+    fn gpu_write_u16(buf: u32, off: u32, data: [u16]) = "js_gpu_write_u16";
+    fn gpu_write_u8(buf: u32, off: u32, data: [u8]) = "js_gpu_write_u8";
+    fn gpu_write_blob(buf: u32, off: u32, blob: u32, from: u32, len: u32) = "js_gpu_write_blob";
+    /// at: [mip, x, y, z, w, h, d, bytesPerRow, rowsPerImage]
+    fn gpu_write_tex(tex: u32, at: [u32], data: [u8]) = "js_gpu_write_tex";
+    fn gpu_write_tex_f32(tex: u32, at: [u32], data: [f32]) = "js_gpu_write_tex_f32";
+    fn gpu_write_tex_blob(tex: u32, at: [u32], blob: u32, from: u32, len: u32) = "js_gpu_write_tex_blob";
+    fn enc_new() -> u32 = "js_enc_new";
+    /// JSON object kept for reuse (render pass descriptors, copy descriptors)
+    fn desc(json: [u8]) -> u32 = "js_desc";
+    /// `query_set` 0 = no timestamps, else writes queries `q` and `q + 1`
+    fn begin_render(enc: u32, desc: u32, query_set: u32, q: u32) -> u32 = "js_begin_render";
+    fn begin_compute(enc: u32, label: [u8], query_set: u32, q: u32) -> u32 = "js_begin_compute";
+    /// ends a pass and frees its handle
+    fn pass_end(p: u32) = "js_pass_end";
+    fn pass_pipeline(p: u32, pipe: u32) = "js_pass_pipeline";
+    fn pass_group(p: u32, i: u32, g: u32) = "js_pass_group";
+    fn pass_group_dyn(p: u32, i: u32, g: u32, offsets: [u32]) = "js_pass_group_dyn";
+    fn pass_vertex(p: u32, slot: u32, buf: u32, off: u32) = "js_pass_vertex";
+    /// `wide` = uint32 indices
+    fn pass_index(p: u32, buf: u32, wide: bool, off: u32) = "js_pass_index";
+    fn pass_draw(p: u32, verts: u32, insts: u32, first_vert: u32, first_inst: u32) = "js_pass_draw";
+    fn pass_draw_indexed(p: u32, count: u32, insts: u32, first: u32, base: i32, first_inst: u32) = "js_pass_draw_indexed";
+    fn pass_dispatch(p: u32, x: u32, y: u32, z: u32) = "js_pass_dispatch";
+    fn pass_viewport(p: u32, x: f32, y: f32, w: f32, h: f32) = "js_pass_viewport";
+    fn pass_scissor(p: u32, x: u32, y: u32, w: u32, h: u32) = "js_pass_scissor";
+    fn pass_blend(p: u32, r: f32, g: f32, b: f32, a: f32) = "js_pass_blend";
+    fn enc_copy_buffer(enc: u32, src: u32, soff: u32, dst: u32, doff: u32, len: u32) = "js_enc_copy_buffer";
+    /// {source, destination, size} as `desc`
+    fn enc_copy_texture(enc: u32, desc: u32) = "js_enc_copy_texture";
+    fn enc_clear_buffer(enc: u32, buf: u32, off: u32, len: u32) = "js_enc_clear_buffer";
+    fn enc_resolve(enc: u32, qs: u32, first: u32, count: u32, dst: u32, off: u32) = "js_enc_resolve";
+    /// finish + submit, frees the encoder handle
+    fn enc_submit(enc: u32) = "js_enc_submit";
+    /// maps, copies and unmaps a MAP_READ buffer; → blob
+    fn gpu_read(buf: u32, off: u32, len: u32) -> u32 = "js_gpu_read";
+    /// → ready once the GPU has finished everything submitted
+    fn gpu_done() -> u32 = "js_gpu_done";
+    /// 1 when the device was lost
+    fn gpu_lost() -> u32 = "js_gpu_lost";
+
+    // ── sound ──
+    /// makes the AudioContext (handle AUDIO) and loads the worklet; → ready
+    fn au_init(worklet_url: [u8]) -> u32 = "js_au_init";
+    fn au_time() -> f64 = "js_au_time";
+    /// new window[kind](ctx, options); kind like "GainNode", "AudioWorkletNode" (options.name = processor)
+    fn au_node(kind: [u8], options: [u8]) -> u32 = "js_au_node";
+    fn au_connect(a: u32, b: u32) = "js_au_connect";
+    fn au_connect_out(a: u32, b: u32, output: u32, input: u32) = "js_au_connect_out";
+    fn au_connect_param(a: u32, b: u32, param: [u8]) = "js_au_connect_param";
+    fn au_disconnect(a: u32) = "js_au_disconnect";
+    /// `op` is a P_* constant; `t` in context seconds; `tc` time constant for P_TARGET
+    fn au_param(node: u32, param: [u8], op: u32, v: f64, t: f64, tc: f64) = "js_au_param";
+    /// `dur` < 0 = to the end
+    fn au_start(node: u32, when: f64, offset: f64, dur: f64) = "js_au_start";
+    /// stops, and frees the handle once it has ended
+    fn au_stop(node: u32, when: f64) = "js_au_stop";
+    /// decodeAudioData of part of a blob; → AudioBuffer
+    fn au_decode(blob: u32, from: u32, len: u32) -> u32 = "js_au_decode";
+    fn au_buffer(channels: u32, len: u32, rate: f32) -> u32 = "js_au_buffer";
+    fn au_buffer_write(buf: u32, ch: u32, data: [f32]) = "js_au_buffer_write";
+    fn au_buffer_read(buf: u32, ch: u32, from: u32, mut out: [f32]) = "js_au_buffer_read";
+    /// with a source node: watch it. With 0: the next watched node that has ended, 0 = none left. The handle stays valid until dropped
+    fn au_ended(node: u32) -> u32 = "js_au_ended";
+
+    /// preventDefault + stopImmediatePropagation on the event being delivered
+    fn event_stop() = "js_event_stop";
+    /// 2D canvas commands in one call, for a CanvasRenderingContext2D handle. A command is its number and its arguments:
+    /// 0 fillRect x y w h, 1 drawImage handle sx sy sw sh dx dy dw dh, 2 beginPath, 3 moveTo x y, 4 lineTo x y, 5 stroke,
+    /// 6 globalCompositeOperation (0 source-over, 1 destination-out)
+    fn canvas(ctx: u32, ops: [f64]) = "js_canvas";
+}
+
+/// Reads a text blob and frees it. "" for handle 0.
+pub fn text(h: u32) -> str needs { Js } {
+    if h == 0 { return "" }
+    let b = bytes(h)
+    std.text.from_utf8_lossy(b)
+}
+
+/// Reads a blob into memory and frees it.
+pub fn bytes(h: u32) -> Vec<u8> needs { Js } {
+    let n = Js.blob_len(h).to_u64()
+    let v: Vec<u8> = Vec.filled(n, 0)
+    let _ = Js.blob_read(h, 0, mut v)
+    Js.drop(h)
+    v
+}
+
+pub fn query(key: str) -> Option<str> needs { Js } {
+    let h = Js.query(key)
+    if h == 0 { return .None }
+    .Some(text(h))
+}
+
+pub fn store_get(key: str) -> Option<str> needs { Js } {
+    let h = Js.store_get(key)
+    if h == 0 { return .None }
+    .Some(text(h))
+}
+
+pub fn info(s: str) needs { Js } { Js.log(0, s) }
+pub fn warn(s: str) needs { Js } { Js.log(1, s) }
+pub fn fail_log(s: str) needs { Js } { Js.log(2, s) }
+
+/// Frees the handle and forgets it.
+pub fn release(mut h: u32) needs { Js } {
+    if h >= FIRST_FREE { Js.drop(h) }
+    h = 0
+}

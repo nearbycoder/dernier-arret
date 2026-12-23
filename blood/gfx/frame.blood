@@ -1,0 +1,104 @@
+/// What the renderer core and the screen passes share. Port of src/engine/frame.ts.
+namespace gfx
+
+@derive(Copy)
+pub struct Camera {
+    pub pos: core.V3 = core.V3 { x: 0.0, y: 1.6, z: 0.0 }
+    pub quat: core.Quat = core.Quat {}
+    pub fov_y: f32 = 1.2
+    pub near: f32 = 0.04
+    /// set by the engine
+    pub view: [f32; 16] = [0.0; 16]
+    pub proj: [f32; 16] = [0.0; 16]
+    pub view_proj: [f32; 16] = [0.0; 16]
+}
+/// see PostParams in src/contracts.ts
+@derive(Copy)
+pub struct Post {
+    pub exposure_bias: f32 = 0.0
+    pub damage: f32 = 0.0
+    pub glitch: f32 = 0.0
+    pub flash: f32 = 0.0
+    pub slowmo: f32 = 0.0
+    pub fisheye: f32 = 1.0
+    pub grain: f32 = 1.0
+    pub chroma: f32 = 1.0
+    pub focus_blur: f32 = 0.0
+    pub hdr_output: bool = false
+    pub bodycam: bool = true
+    pub saturation: f32 = 1.0
+    pub tint: core.V3 = core.V3 { x: 1.0, y: 1.0, z: 1.0 }
+}
+
+/// index into Targets.t
+pub const R_DEPTH: u64 = 0
+pub const R_ALBEDO: u64 = 1
+pub const R_NORMAL: u64 = 2
+pub const R_ORM: u64 = 3
+pub const R_VELOCITY: u64 = 4
+pub const R_GI: u64 = 5
+pub const R_HDR: u64 = 6
+pub const R_HDR2: u64 = 7
+pub const R_PREV_LIT: u64 = 8
+pub const R_PREV_DEPTH: u64 = 9
+pub const R_LINZ: u64 = 10
+@derive(Copy)
+pub struct Targets { pub t: [Tex; 11] = [Tex {}; 11] }
+
+/// what a pass may rely on between resizes
+@derive(Copy)
+pub struct PassCtx {
+    pub quality: core.Quality = core.Quality.High
+    pub hdr_output: bool = false
+    /// allocated size of the render-size targets; Frame.w, h say what is drawn
+    pub width: u32 = 0
+    pub height: u32 = 0
+    /// canvas
+    pub out_w: u32 = 0
+    pub out_h: u32 = 0
+    /// layout of bind group 0
+    pub scene_bgl: u32 = 0
+    pub s_linear: u32 = 0
+    pub s_repeat: u32 = 0
+    pub s_point: u32 = 0
+    pub noise3d: Tex = Tex {}
+    pub blue_noise: Tex = Tex {}
+    pub res: Targets = Targets {}
+}
+
+/// one frame on its way through the passes
+@derive(Copy)
+pub struct Frame {
+    pub index: u32 = 0
+    pub dt: f32 = 0.0
+    pub real_dt: f32 = 0.0
+    pub time: f64 = 0.0
+    pub real_time: f64 = 0.0
+    /// bind group 0
+    pub scene: u32 = 0
+    pub res: Targets = Targets {}
+    pub camera: Camera = Camera {}
+    pub post: Post = Post {}
+    /// drawn part of the targets this frame: set the viewport to it
+    pub w: u32 = 0
+    pub h: u32 = 0
+    /// index in `res` of the current image (R_HDR or R_HDR2); a pass that writes the other one flips it
+    pub color: u64 = 6
+    pub jitter_x: f32 = 0.0
+    pub jitter_y: f32 = 0.0
+    pub camera_cut: bool = false
+    /// save work: what only converges over time is done every other frame
+    pub fast: bool = false
+    /// the display shows more than ~100 frames a second
+    pub fast_display: bool = false
+    /// 3D view, set by fog: rgb inscatter, a transmittance
+    pub fog_volume: u32 = 0
+    /// uniform buffer, set by fog
+    pub fog_params: u32 = 0
+    /// buffer, set by exposure
+    pub exposure: u32 = 0
+    /// view, set by bloom
+    pub bloom: u32 = 0
+}
+pub fn Frame.color_tex(f: Frame) -> Tex { f.res.t[f.color] }
+pub fn Frame.other_hdr(f: Frame) -> Tex { f.res.t[13 - f.color] }

@@ -1,0 +1,366 @@
+/// Sound: buses, voices, ambience, music. Port of src/audio/index.ts: loading, the state of every frame, tone, volumes.
+/// What each event sounds like is in events.blood. Without its banks the game stays silent, never stuck.
+namespace audio
+
+@derive(Copy, Eq)
+enum Step { Idle, Manifest, Banks, Output, Rooms, Ready, Broken }
+struct Bank { h: u32, done: bool = false }
+/// a zombie that is making a sound; it keeps the same throat for life
+@derive(Copy)
+struct Throat { zombie: u32, voice: u32, prio: f64 }
+@derive(Copy)
+struct Beheaded { zombie: u32, at: f64 }
+
+pub struct Audio {
+    pub ready: bool = false
+    step: Step = Step.Idle
+    began: f64 = 0.0
+    /// the context exists / a gesture has allowed sound
+    context: bool = false
+    unlocked: bool = false
+    worklet: u32 = 0
+    manifest: u32 = 0
+    banks: Vec<Bank> = []
+    /// AudioContext.listener, 0 where its position cannot be animated
+    ears: u32 = 0
+
+    lib: Library = Library {}
+    v: Voices = Voices {}
+    g: Graph = Graph {}
+    music: Music = Music {}
+    amb: Ambience = Ambience {}
+    /// decoding while idle: what is being worked through, and which of its stages comes next
+    warm: Warm = Warm {}
+    warm_stage: u32 = 0
+
+    slow: f64 = 1.0
+    slow_end: f64 = 0.0
+    /// kill chain as `score` tells it, and as counted here
+    chain: u32 = 0
+    chain_local: u32 = 0
+    last_kill: f64 = -9.0
+    mult: f64 = 1.0
+    throats: Vec<Throat> = []
+    beheaded: Vec<Beheaded> = []
+    once: Map<str, f64> = Map.new<str, f64>()
+    next_beat: f64 = 0.0
+    exert: f64 = 0.0
+    fear: f64 = 0.0
+    breath_run: u32 = 0
+    breath_fear: u32 = 0
+    light: Option<bool> = .None
+    wave: u32 = 0
+    special: bool = false
+    inter: bool = false
+    volumes: Option<core.Settings> = .None
+    follow: f64 = 0.0
+    last_phase: Option<core.Phase> = .None
+    cpu_ms: f64 = 0.0
+    cpu_max: f64 = 0.0
+}
+pub fn Audio.new() -> Audio { Audio {} }
+
+const ROOT: str = "/assets/audio/"
+
+/// call every frame until it is not Working; a failure leaves the game silent, not dead
+pub fn Audio.load(mut a: Audio, cx: sim.Ctx) -> engine.Progress needs { host.Js } {
+    a.advance(cx)
+    if a.ready { return engine.Progress.Finished }
+    // the game does not wait for ever; `update` goes on loading
+    if a.step == Step.Broken || (host.Js.now() - a.began > 45000.0 && host.Js.net_quiet() > 45.0) { return engine.Progress.Failed }
+    let n: f32 = 0.0
+    for b in a.banks { if b.done { n = n + 1.0 } }
+    engine.Progress.Working { done: if a.banks.is_empty() { 0.0 } else { n / a.banks.len().to_f32() * 0.9 } }
+}
+fn Audio.broken(mut a: Audio, why: str) needs { host.Js } {
+    a.step = Step.Broken
+    host.fail_log("audio disabled: $why")
+}
+fn Audio.advance(mut a: Audio, cx: sim.Ctx) needs { host.Js } {
+    match a.step {
+        .Idle => {
+            a.began = host.Js.now()
+            a.worklet = host.Js.au_init("./worklet.js")
+            a.context = true
+            a.manifest = host.Js.fetch("${ROOT}manifest.json")
+            a.g = Graph.build()
+            a.v = Voices { world: a.g.world, zone_in: a.g.zone_in, rng: core.Rng.new(host.Js.seed()) }
+            let ears = host.Js.get(host.AUDIO, "listener")
+            if host.text(host.Js.str(ears, "positionX")).is_empty() { host.release(mut ears) }
+            a.ears = ears
+            a.step = Step.Manifest
+        }
+        .Manifest => {
+            let s = host.Js.state(a.manifest)
+            if s == host.PENDING { return }
+            if s == host.FAILED {
+                a.broken(host.text(host.Js.error(a.manifest)))
+                return
+            }
+            let j = core.json_parse(host.bytes(a.manifest))
+            let version = core.jstr(j, "version", "")
+            if j.get_view("music") is .Some(m) {
+                a.lib.eighth = jf64(m, "eighth") / 48000.0
+                a.lib.bar = jf64(m, "bar") / 48000.0
+            }
+            if j.get_view("banks") is .Some(list) {
+                for i in 0..list.len() {
+                    if list.at_view(i) is .Some(b) { a.banks.push(Bank { h: host.Js.fetch("$ROOT${core.jstr(b, "url", "")}?v=$version") }) }
+                }
+            }
+            a.step = Step.Banks
+        }
+        .Banks => {
+            let all = true
+            for i in 0..a.banks.len() {
+                if a.banks[i].done { continue }
+                let h = a.banks[i].h
+                let s = host.Js.state(h)
+                if s == host.PENDING { all = false } else {
+                    if s == host.FAILED {
+                        a.broken("bank: ${host.text(host.Js.error(h))}")
+                        return
+                    }
+                    a.banks[i].done = true
+                    if !a.lib.add_bank(h) {
+                        a.broken("bank $i is damaged")
+                        return
+                    }
+                }
+            }
+            if !all { return }
+            a.music = Music { out: a.g.music, bar_sec: a.lib.bar, eighth: a.lib.eighth }
+            a.amb = Ambience.new(cx.level, mut a.v.rng)
+            a.step = Step.Output
+        }
+        .Output => {
+            let s = host.Js.state(a.worklet)
+            if s == host.PENDING { return }
+            if s == host.FAILED { host.warn("audio worklet unavailable, using fallback master: ${host.text(host.Js.error(a.worklet))}") }
+            host.Js.drop(a.worklet)
+            a.g.finish(s == host.READY)
+            for z in ZONES { if a.lib.find("ir_$z") is .Some(i) { a.lib.want(i, 0) } }
+            a.step = Step.Rooms
+        }
+        .Rooms => {
+            a.lib.poll()
+            for z in ZONES { if a.lib.find("ir_$z") is .Some(i) && !a.lib.settled(i) { return } }
+            for z in 0u64..5 {
+                if a.lib.find("ir_${ZONES[z]}") is .Some(i) && a.lib.groups[i].clips[0].state == DECODED { host.Js.set(a.g.zone_conv[z], "buffer", "\"@${a.lib.groups[i].clips[0].buf}\"") }
+            }
+            a.ready = true
+            a.step = Step.Ready
+            if a.unlocked { a.unlock() }
+            a.warm = Warm.of(a.lib, 0, 4)
+        }
+        .Ready => {}
+        .Broken => {}
+    }
+}
+/// Decode order: what you hear first, first. Everything else trickles in while idle.
+fn Audio.warm_up(mut a: Audio) needs { host.Js } {
+    if a.warm_stage > 4 { return }
+    if a.warm_stage == 1 {
+        // the menu's music
+        let .Some(m) = a.lib.find("mus_menu") else {
+            a.warm_stage = 2
+            return
+        }
+        a.lib.want_group(m)
+        if !a.lib.settled(m) { return }
+        a.warm_stage = 2
+        a.warm = Warm.of(a.lib, 1, 3)
+        return
+    }
+    if a.warm_stage == 4 {
+        if preload_combat(mut a.lib) { a.warm_stage = 5 }
+        return
+    }
+    if !a.warm.step(mut a.lib) { return }
+    a.warm_stage += 1
+    if a.warm_stage == 3 { a.warm = Warm.of(a.lib, 2, 2) }
+}
+/// runs inside the first user gesture
+pub fn Audio.unlock(mut a: Audio) needs { host.Js } {
+    a.unlocked = true
+    if !a.context || host.text(host.Js.str(host.AUDIO, "state")) != "suspended" { return }
+    host.Js.drop(host.Js.call(host.AUDIO, "resume", ""))
+}
+
+pub fn Audio.update(mut a: Audio, mut cx: sim.Ctx, real_dt: f32) needs { host.Js } {
+    if !a.ready {
+        a.advance(cx)
+        return
+    }
+    let t0 = host.Js.now()
+    a.v.sweep()
+    a.lib.poll()
+    a.warm_up()
+    a.music.poll(mut a.lib)
+    a.v.play_late(mut a.lib, cx.phys)
+    a.frame(cx, real_dt.to_f64())
+    let ms = host.Js.now() - t0
+    a.cpu_ms = a.cpu_ms + (ms - a.cpu_ms) * 0.05
+    a.cpu_max = a.cpu_max.max(ms)
+}
+fn Audio.frame(mut a: Audio, cx: sim.Ctx, dt: f64) needs { host.Js } {
+    let now = host.Js.au_time()
+    let p = cx.player
+    let phase = cx.phase
+    if a.last_phase != .Some(phase) && phase != core.Phase.Boot { a.on_phase(phase) }
+    if a.volumes is .Some(o) && o.master_volume == cx.settings.master_volume && o.music_volume == cx.settings.music_volume && o.sfx_volume == cx.settings.sfx_volume && o.bodycam == cx.settings.bodycam {} else {
+        a.volumes = .Some(cx.settings)
+        a.g.volumes(cx.settings)
+    }
+    // listener = camera (menu shots included)
+    let eye = if phase == core.Phase.Menu || phase == core.Phase.Results { cx.engine.camera.pos } else { p.eye }
+    a.v.eye = eye
+    if a.ears != 0 {
+        let q = cx.engine.camera.quat
+        let f = q.rot(core.v3(0.0, 0.0, -1.0))
+        let u = q.rot(core.UP)
+        set(a.ears, "positionX", eye.x.to_f64())
+        set(a.ears, "positionY", eye.y.to_f64())
+        set(a.ears, "positionZ", eye.z.to_f64())
+        set(a.ears, "forwardX", f.x.to_f64())
+        set(a.ears, "forwardY", f.y.to_f64())
+        set(a.ears, "forwardZ", f.z.to_f64())
+        set(a.ears, "upX", u.x.to_f64())
+        set(a.ears, "upY", u.y.to_f64())
+        set(a.ears, "upZ", u.z.to_f64())
+    }
+    if a.g.listen(eye, (if dt > 0.0 { dt } else { 0.016 }).min(0.1)) is .Some(z) { a.v.zone_changed(z) }
+    if a.slow_end > 0.0 && now > a.slow_end {
+        a.slow_end = 0.0
+        a.slow = 1.0
+        a.v.set_slow(1.0, 0.12)
+    }
+    // tone: hurt, slow motion, death
+    let live = phase == core.Phase.Playing && p.alive
+    let hp = p.hp.to_f64() / (if p.max_hp != 0.0 { p.max_hp.to_f64() } else { 100.0 })
+    let low: f64 = if live { clamp01((0.42 - hp) / 0.36) } else { 0.0 }
+    let cut = 20000.0 * (0.13f64).pow(low)
+    if a.slow < 1.0 { cut = cut.min(900.0 + 6000.0 * a.slow) }
+    if phase == core.Phase.Paused { cut = 700.0 }
+    if phase == core.Phase.Dying { cut = 600.0 }
+    a.g.tone(cut)
+    if low > 0.02 {
+        if now >= a.next_beat {
+            let _ = a.play(cx.phys, "heart", Opts { level: -37.0 + 8.0 * low, bus: a.g.body, slow: false, prio: 8.0, vary: 0.03 })
+            a.next_beat = now + 60.0 / (78.0 + 62.0 * low)
+        }
+    } else { a.next_beat = now }
+    let run: f64 = if live && p.sprinting && p.moving > 0.5 { 1.0 } else { 0.0 }
+    a.exert = a.exert + (run - a.exert) * (1.0 - (0.0 - dt / (if p.sprinting { 4.5 } else { 5.0 })).exp())
+    a.fear = (a.fear - dt * 0.09).max(0.0)
+    let gasp: f64 = if live { (a.exert - 0.25).max(0.0) * 1.3 } else { 0.0 }
+    let dread: f64 = if live { low.max(a.fear * 0.7).min(1.0) * (1.0 - 0.6 * a.exert) } else { 0.0 }
+    a.breath_run = a.body_loop(cx.phys, a.breath_run, "breath_run", gasp, -33.0)
+    a.breath_fear = a.body_loop(cx.phys, a.breath_fear, "breath_fear", dread, -34.0)
+    if a.light != .Some(p.flashlight) {
+        if a.light.is_some() && live { a.own(cx.phys, "flashlight", own(-36.0)) }
+        a.light = .Some(p.flashlight)
+    }
+    if now > a.follow {
+        a.follow = now + 0.09
+        a.follow_throats(cx, now)
+    }
+    let alive = cx.horde.len()
+    a.music.target = if phase != core.Phase.Playing { 0.0 } else {
+        if a.inter && alive == 0 { 0.09 } else {
+            (0.1 + 0.48 * (alive.to_f64() / 14.0).min(1.0) + 0.16 * (a.wave.to_f64() / 12.0).min(1.0) + 0.3 * ((a.mult - 1.0) / 6.0).min(1.0) + 0.12 * low + (if a.special { 0.15 } else { 0.0 })).min(1.0)
+        }
+    }
+    a.music.update(dt)
+    a.amb_update(cx.phys, alive, phase)
+    a.v.update(cx.phys, 4)
+}
+/// voices move with the zombies they belong to
+fn Audio.follow_throats(mut a: Audio, cx: sim.Ctx, now: f64) needs { host.Js } {
+    let i: u64 = 0
+    while i < a.throats.len() {
+        let t = a.throats[i]
+        if a.v.at(t.voice).is_none() {
+            a.forget(i)
+            continue
+        }
+        for z in cx.horde {
+            if z.id == t.zombie {
+                a.v.move_to(t.voice, core.v3(z.pos.x, z.pos.y + (if z.kind == core.ZombieKind.Crawler { 0.4 } else { 1.5 }), z.pos.z))
+                break
+            }
+        }
+        i += 1
+    }
+    if a.beheaded.len() > 24 { a.beheaded.retain { b => now - b.at <= 3.0 } }
+}
+/// closes a gap in `throats`, order kept
+fn Audio.forget(mut a: Audio, i: u64) {
+    for k in i + 1..a.throats.len() { a.throats[k - 1] = a.throats[k] }
+    let _ = a.throats.try_pop()
+}
+/// a loop of the player's own body that comes and goes with `amt`; answers the voice that now carries it
+fn Audio.body_loop(mut a: Audio, phys: physics.World, was: u32, key: str, amt: f64, level: f64) -> u32 needs { host.Js } {
+    let id: u32 = if a.v.at(was).is_some() { was } else { 0 }
+    if id == 0 && amt > 0.04 {
+        id = a.play(phys, key, Opts { level, bus: a.g.body, looped: true, prio: 8.0, vary: 0.0, vary_db: 0.0, slow: false, fade: 0.01 })
+        if a.v.at(id) is .Some(i) {
+            cancel(a.v.list[i].gain, "gain", 0.0)
+            set(a.v.list[i].gain, "gain", 0.0)
+            a.v.list[i].amp = 0.0
+        }
+    }
+    if id == 0 { return 0 }
+    a.v.set_gain(id, amt.min(1.0), 0.35)
+    if a.v.at(id) is .Some(i) && amt < 0.01 && a.v.list[i].amp < 0.012 {
+        a.v.stop(id, 0.8)
+        return 0
+    }
+    id
+}
+fn Audio.on_phase(mut a: Audio, p: core.Phase) needs { host.Js } {
+    let t = host.Js.au_time()
+    if p == core.Phase.Menu {
+        a.music.stop_combat(1.2)
+        a.music.play_solo(mut a.lib, "mus_menu", -24.0, 2.5)
+        a.reset_run()
+    }
+    if p == core.Phase.Playing {
+        if a.last_phase != .Some(core.Phase.Paused) {
+            a.reset_run()
+            a.music.fade_solo(2.0)
+        }
+        a.music.start_combat(mut a.lib)
+    }
+    if p == core.Phase.Results {
+        a.music.stop_combat(0.8)
+        a.music.play_solo(mut a.lib, "mus_results", -25.0, 2.5)
+    }
+    let paused = p == core.Phase.Paused
+    let menu = p == core.Phase.Menu
+    toward(a.g.world, "gain", if paused { 0.12 } else { if menu { 0.6 } else { 1.0 } }, t, 0.12)
+    toward(a.g.music_lp, "frequency", if paused { 520.0 } else { 20000.0 }, t, 0.15)
+    toward(a.g.body, "gain", if paused || menu { 0.0 } else { 1.0 }, t, 0.1)
+    a.last_phase = .Some(p)
+}
+fn Audio.reset_run(mut a: Audio) {
+    a.chain = 0
+    a.chain_local = 0
+    a.mult = 1.0
+    a.fear = 0.0
+    a.exert = 0.0
+    a.throats.clear()
+    a.beheaded.clear()
+    a.inter = true
+    a.music.intensity = 0.0
+}
+/// JSON for tests: how much is going on
+pub fn Audio.stats(a: Audio) -> str {
+    let hrtf: u64 = 0
+    let placed: u64 = 0
+    for q in a.v.list {
+        if q.placed { placed += 1 }
+        if q.hrtf { hrtf += 1 }
+    }
+    "{\"ready\":${a.ready},\"voices\":${a.v.list.len()},\"spatial\":$placed,\"hrtf\":$hrtf,\"peak\":${a.v.peak},\"stolen\":${a.v.stolen},\"dropped\":${a.v.dropped},\"started\":${a.v.started},\"cpuMs\":${a.cpu_ms},\"cpuMax\":${a.cpu_max},\"buffers\":${a.lib.decoded},\"intensity\":${a.music.intensity},\"stems\":${a.music.stems.len()},\"zone\":${a.g.zone}}"
+}

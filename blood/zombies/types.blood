@@ -1,0 +1,70 @@
+/// Tables and state of one infected. Port of the top of src/zombies/system.ts.
+namespace zombies
+
+@derive(Copy, Eq, Show)
+pub enum St { Spawn, Move, Attack, Stagger, Down, Getup, Link, Scream, Fall, Dead }
+pub fn St.name(s: St) -> str {
+    match s { .Spawn => "spawn", .Move => "move", .Attack => "attack", .Stagger => "stagger", .Down => "down", .Getup => "getup", .Link => "link", .Scream => "scream", .Fall => "fall", .Dead => "dead" }
+}
+
+@derive(Copy)
+pub struct KindDef {
+    pub hp: f32
+    pub sp0: f32
+    pub sp1: f32
+    pub dmg: f32
+    pub reach: f32
+    pub cd0: f32
+    pub cd1: f32
+    pub poise: f32
+    pub scale: f32
+    pub turn: f32
+    pub acc: f32
+    pub run: bool
+}
+/// in the order of core.ZOMBIE_KINDS
+pub const KINDS: [KindDef; 6] = [
+    KindDef { hp: 100.0, sp0: 0.72, sp1: 1.12, dmg: 14.0, reach: 1.3, cd0: 0.5, cd1: 1.3, poise: 62.0, scale: 1.0, turn: 2.6, acc: 2.2, run: false },
+    KindDef { hp: 72.0, sp0: 3.4, sp1: 4.5, dmg: 11.0, reach: 1.35, cd0: 0.35, cd1: 0.8, poise: 38.0, scale: 0.98, turn: 5.0, acc: 6.0, run: true },
+    KindDef { hp: 620.0, sp0: 0.95, sp1: 1.1, dmg: 34.0, reach: 1.65, cd0: 0.9, cd1: 1.6, poise: 330.0, scale: 1.13, turn: 2.0, acc: 2.0, run: false },
+    KindDef { hp: 62.0, sp0: 1.1, sp1: 1.5, dmg: 9.0, reach: 1.05, cd0: 0.5, cd1: 1.1, poise: 45.0, scale: 1.0, turn: 3.4, acc: 5.0, run: false },
+    KindDef { hp: 115.0, sp0: 0.9, sp1: 1.2, dmg: 8.0, reach: 1.25, cd0: 0.9, cd1: 1.6, poise: 55.0, scale: 1.02, turn: 3.0, acc: 3.0, run: false },
+    KindDef { hp: 92.0, sp0: 1.7, sp1: 2.5, dmg: 10.0, reach: 1.3, cd0: 0.4, cd1: 1.0, poise: 80.0, scale: 1.0, turn: 3.4, acc: 4.0, run: false }
+]
+pub fn kind_index(k: core.ZombieKind) -> u64 { match k { .Walker => 0, .Runner => 1, .Brute => 2, .Crawler => 3, .Screamer => 4, .Burning => 5 } }
+pub fn kind_def(k: core.ZombieKind) -> KindDef { KINDS[kind_index(k)] }
+pub fn zone_mul(z: core.HitZone) -> f32 {
+    match z { .Head => 3.1, .Neck => 2.1, .Torso => 1.0, .Gut => 0.9, .ArmL => 0.5, .ArmR => 0.5, .LegL => 0.6, .LegR => 0.6 }
+}
+fn is_arm(z: core.HitZone) -> bool { z == core.HitZone.ArmL || z == core.HitZone.ArmR }
+fn is_leg(z: core.HitZone) -> bool { z == core.HitZone.LegL || z == core.HitZone.LegR }
+
+/// p: living reaction strength, j: ragdoll impulse N·s, pop: chance a head kill bursts the head, sev: limb-severing power, hole: wound radius
+@derive(Copy)
+struct Wpn { p: f32, j: f32, pop: f32, sev: f32, hole: f32, spray: f32 }
+const W_PISTOL: Wpn = Wpn { p: 1.0, j: 26.0, pop: 0.3, sev: 0.35, hole: 0.03, spray: 0.8 }
+const W_SMG: Wpn = Wpn { p: 0.7, j: 17.0, pop: 0.22, sev: 0.3, hole: 0.026, spray: 0.65 }
+const W_RIFLE: Wpn = Wpn { p: 1.35, j: 44.0, pop: 0.85, sev: 1.0, hole: 0.042, spray: 1.25 }
+const W_SHOTGUN: Wpn = Wpn { p: 0.62, j: 22.0, pop: 0.5, sev: 0.8, hole: 0.03, spray: 0.6 }
+const W_GRENADE: Wpn = Wpn { p: 2.0, j: 150.0, pop: 0.6, sev: 3.0, hole: 0.07, spray: 1.6 }
+const W_FIRE: Wpn = Wpn { p: 0.1, j: 0.0, pop: 0.0, sev: 0.0, hole: 0.0, spray: 0.0 }
+const W_MELEE: Wpn = Wpn { p: 2.3, j: 62.0, pop: 0.12, sev: 0.1, hole: 0.028, spray: 0.7 }
+const W_ENV: Wpn = Wpn { p: 1.0, j: 40.0, pop: 0.1, sev: 0.5, hole: 0.03, spray: 0.6 }
+fn wpn(s: core.Source) -> Wpn {
+    match s {
+        .Gun(w) => match w { .Pistol => W_PISTOL, .Shotgun => W_SHOTGUN, .Smg => W_SMG, .Rifle => W_RIFLE }
+        .Grenade => W_GRENADE, .Fire => W_FIRE, .Melee => W_MELEE, .Env => W_ENV
+    }
+}
+fn is_shotgun(s: core.Source) -> bool { s == core.Source.Gun(core.Weapon.Shotgun) }
+
+pub const MAX_CORPSES: u64 = 14
+/// no instance, lamp or clip
+pub const NONE: u32 = 0xffffffff
+
+/// a stump lid riding on a node
+@derive(Copy)
+struct CapOn { i: u32, node: u64, off: core.V3, s: f32 }
+/// an emitter riding on a node
+@derive(Copy)
+struct Emit { h: u32, node: u64, t: f32, pulse: bool, keep: bool }

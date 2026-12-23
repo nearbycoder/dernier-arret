@@ -1,0 +1,6 @@
+Package {
+    name: "parity_audio"
+    src: "."
+    deps: [Dep { name: "host", allow_ffi: true }, Dep { name: "core", allow_ffi: true }, Dep { name: "engine", allow_ffi: true }, Dep { name: "physics", allow_ffi: true }, Dep { name: "sim", allow_ffi: true }, Dep { name: "audio", allow_ffi: true }]
+    ffi: Ffi { symbols: ["pa_*"] }
+}

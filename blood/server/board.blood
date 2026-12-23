@@ -1,0 +1,146 @@
+/// The leaderboard: what a score may look like, how it is ranked and how it is kept on disk.
+namespace server
+
+pub const KEEP: u64 = 500
+pub const SHOW: u64 = 50
+priv const DAY_NS: i64 = 86_400_000_000_000
+
+@derive(std.Json, Eq, Show)
+pub struct Entry { name: str, score: u64, wave: u64, kills: u64, headshots: u64, shots: u64, hits: u64, bestCombo: u64, bestMultikill: u64, timeSec: f64, date: str }
+
+@derive(std.Json)
+pub struct Posted { entry: Entry, rank: u64, rankDay: u64, entries: Vec<Entry> }
+
+@derive(std.Json)
+pub struct Shown { board: str, entries: Vec<Entry> }
+
+pub struct Refused { why: str }
+
+/// The letters a combining accent makes (what Unicode calls NFC), for the languages names come in here.
+priv fn composed(base: std.text.Char, mark: std.text.Char) -> Option<std.text.Char> {
+    let from = "AEIOUYaeiouyNnCc"
+    let table: str = match mark {
+        0x300 => "ÀÈÌÒÙỲàèìòùỳǸǹ··",
+        0x301 => "ÁÉÍÓÚÝáéíóúýŃńĆć",
+        0x302 => "ÂÊÎÔÛŶâêîôûŷ··Ĉĉ",
+        0x303 => "ÃẼĨÕŨỸãẽĩõũỹÑñ··",
+        0x308 => "ÄËÏÖÜŸäëïöüÿ····",
+        0x30C => "ǍĚǏǑǓ·ǎěǐǒǔ·ŇňČč",
+        0x327 => "·Ȩ·····ȩ····ŅņÇç",
+        _ => return .None,
+    }
+    let at: u64 = 0
+    let hit: Option<u64> = .None
+    for c in from.chars() {
+        if c == base { hit = .Some(at) }
+        at += 1
+    }
+    let .Some(want) = hit else { return .None }
+    at = 0
+    for c in table.chars() {
+        if at == want && c != 0xB7 { return .Some(c) }
+        at += 1
+    }
+    .None
+}
+
+/// A name as it is shown: letters, digits and a little punctuation, single spaces, at most 16 characters.
+pub fn clean_name(raw: str) -> str {
+    let kept: Vec<std.text.Char> = []
+    for c in raw.chars() {
+        if kept.len() > 0 {
+            if composed(kept[kept.len() - 1], c) is .Some(one) {
+                kept[kept.len() - 1] = one
+                continue
+            }
+        }
+        if std.text.is_alphanumeric(c) || c == 0x20 || c == 0x2E || c == 0x5F || c == 0x27 || c == 0x2019 || c == 0x2D { kept.push(c) }
+    }
+    let out = ""
+    let units: u64 = 0
+    let space = false
+    for c in kept {
+        if c == 0x20 { space = out.len > 0; continue }
+        let size: u64 = if c > 0xFFFF { 2 } else { 1 }
+        if units + size + (if space { 1u64 } else { 0u64 }) > 16 { break }
+        if space { out.push(" "); units += 1; space = false }
+        std.text.push_char(mut out, c)
+        units += size
+    }
+    out
+}
+
+priv fn number(b: std.json.Value, key: str, max: f64) -> f64 fails { Refused } {
+    let .Some(v) = b.get_view(key) else { fail Refused { why: "bad $key" } }
+    let n: f64 = v.as_f64() ?? -1.0
+    if !(n >= 0.0 && n <= max) { fail Refused { why: "bad $key" } }
+    n
+}
+priv fn whole(b: std.json.Value, key: str, max: f64) -> u64 fails { Refused } { number(b, key, max)?.floor().to_u64() }
+
+/// Checks a posted score. The game is honest, the network need not be.
+pub fn validate(b: std.json.Value, now: std.time.Timestamp) -> Entry fails { Refused } {
+    if !b.is_object() { fail Refused { why: "body must be an object" } }
+    let raw: str = if b.get_view("name") is .Some(n) { n.as_str() ?? "" } else { "" }
+    let name = clean_name(raw)
+    if name.len == 0 { fail Refused { why: "name required" } }
+    let low = std.text.ascii_lower_str(name)
+    if low == "maison" || low.starts_with("maison ") || low.starts_with("maison-") || low.starts_with("maison.") || low.starts_with("maison'") { fail Refused { why: "reserved name" } }
+    let score = whole(b, "score", 1.0e12)?
+    let wave = whole(b, "wave", 999.0)?
+    let kills = whole(b, "kills", 1.0e6)?
+    let headshots = whole(b, "headshots", 1.0e6)?
+    let shots = whole(b, "shots", 1.0e7)?
+    let hits = whole(b, "hits", 1.0e7)?
+    let combo = whole(b, "bestCombo", 1000.0)?
+    let multi = whole(b, "bestMultikill", 1000.0)?
+    let time = (number(b, "timeSec", 86400.0)? * 10.0).round() / 10.0
+    if headshots > kills || hits > shots || multi > kills { fail Refused { why: "inconsistent stats" } }
+    if kills == 0 && score > 5000 { fail Refused { why: "inconsistent score" } }
+    if kills > 0 && score / kills > 100000 { fail Refused { why: "implausible score" } }
+    let sent: str = if b.get_view("date") is .Some(d) { d.as_str() ?? "" } else { "" }
+    let at: std.time.Timestamp = try { std.time.parse_rfc3339(sent)? } catch { _ => now }
+    let off = at.ns - now.ns
+    if off > DAY_NS || off < 0 - DAY_NS { at = now }
+    Entry { name: name, score: score, wave: wave, kills: kills, headshots: headshots, shots: shots, hits: hits, bestCombo: combo, bestMultikill: multi, timeSec: time, date: iso(at) }
+}
+
+/// `2026-12-22T18:04:05.123Z`, as JavaScript writes dates.
+pub fn iso(t: std.time.Timestamp) -> str {
+    let ms = t.ns / 1_000_000
+    let whole_s = std.time.format_rfc3339(std.time.Timestamp { ns: ms / 1000 * 1_000_000_000 })
+    let frac = "${1000 + ms % 1000}"
+    "${whole_s[0..19]}.${frac[1..4]}Z"
+}
+pub fn when(e: Entry) -> i64 { let t: i64 = try { std.time.parse_rfc3339(e.date)?.ns } catch { _ => 0 }; t }
+
+pub fn sort_rows(mut rows: Vec<Entry>) { rows.sort_by({ a, b => b.score.cmp(a.score) }) }
+
+/// The best entries; with `since`, only those from that moment on.
+pub fn top(rows: Vec<Entry>, since: Option<i64>) -> Vec<Entry> {
+    let out: Vec<Entry> = []
+    for i in 0..rows.len() {
+        if out.len() >= SHOW { break }
+        if since is .Some(s) { if when(rows[i]) < s { continue } }
+        out.push(rows[i].clone())
+    }
+    out
+}
+pub fn rank(rows: Vec<Entry>, score: u64) -> u64 {
+    let n: u64 = 1
+    for i in 0..rows.len() { if rows[i].score > score { n += 1 } }
+    n
+}
+
+/// Adds an entry unless it is already there. Beyond KEEP only the last day survives.
+pub fn add(mut rows: Vec<Entry>, e: Entry, now: std.time.Timestamp) -> bool {
+    for i in 0..rows.len() { if rows[i].date == e.date && rows[i].score == e.score && rows[i].name == e.name { return false } }
+    rows.push(e.clone())
+    sort_rows(mut rows)
+    if rows.len() > KEEP {
+        let kept: Vec<Entry> = []
+        for i in 0..rows.len() { if i < KEEP || when(rows[i]) > now.ns - DAY_NS { kept.push(rows[i].clone()) } }
+        rows = kept
+    }
+    true
+}

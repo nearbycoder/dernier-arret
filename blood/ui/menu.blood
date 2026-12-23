@@ -1,0 +1,218 @@
+/// Main menu, pause, controls, credits, and the pieces they share. Port of src/ui/screens/{parts,menu}.ts.
+namespace ui
+
+const ARRIVE: str = "[{\"transform\":\"translate3d(-60px,0,0)\",\"opacity\":0},{\"transform\":\"none\",\"opacity\":1}]"
+
+fn arrow(code: str) -> i64 { if code == "ArrowDown" { 1 } else { if code == "ArrowUp" { -1 } else { 0 } } }
+
+// ── menu as a line diagram: each option is a stop, the train waits at the focused one ──
+struct Item { fr: str, en: str, go: Go }
+struct LineMenu { el: u32 = 0, train: u32 = 0, btns: Vec<El> = [], go: Vec<Go> = [], cur: i64 = -1 }
+
+/// `id` 0 or 1 tells the two menus apart in the tags
+fn LineMenu.init(mut m: LineMenu, id: u32, items: [Item]) needs { host.Js } {
+    m.el = host.Js.dom_template("<nav class='lmenu'><i class='lm-rail'></i><i class='lm-cab'></i></nav>")
+    m.train = host.Js.dom_query(m.el, ".lm-cab")
+    for i in 0..items.len() {
+        let b = build(m.el, "<button class='stopb${if i == 0 { " big" } else { "" }}' type='button'><i class='sd'></i><span class='fr'>${items[i].fr}</span><span class='en'>${items[i].en}</span></button>")
+        let n = id * 16 + i.to_u32()
+        host.Js.listen(b, "click", TAG_STOP + n, 0)
+        host.Js.listen(b, "pointerenter", TAG_STOP_OVER + n, 0)
+        host.Js.listen(b, "focus", TAG_STOP_FOCUS + n, 0)
+        m.btns.push(el(b))
+        m.go.push(items[i].go)
+    }
+}
+fn LineMenu.place(mut m: LineMenu, i: u64) needs { host.Js } {
+    let y = host.Js.num(m.btns[i].h, "offsetTop") + host.Js.num(m.btns[i].h, "offsetHeight") / 2.0
+    host.Js.dom_style(m.train, "transform", "translate3d(0,${js(y)}px,0)")
+    for j in 0..m.btns.len() { m.btns[j].flag(0, "on", j == i) }
+}
+fn LineMenu.first(mut m: LineMenu) needs { host.Js } {
+    m.cur = 0
+    focus(m.btns[0].h)
+    m.place(0)
+}
+fn LineMenu.step(m: LineMenu, d: i64) needs { host.Js } {
+    let n = m.btns.len().to_i64()
+    focus(m.btns[((m.cur + d + n) % n).to_u64()].h)
+}
+fn LineMenu.focused(mut m: LineMenu, mut k: Kit, i: u64) needs { host.Js } {
+    if m.cur != i.to_i64() {
+        m.cur = i.to_i64()
+        k.sfx("hover", 0.0)
+    }
+    m.place(i)
+}
+fn LineMenu.click(m: LineMenu, mut k: Kit, i: u64) -> Go needs { host.Js } {
+    k.sfx("click", 0.0)
+    k.anim(m.btns[i].h, "[{\"transform\":\"none\"},{\"transform\":\"translate3d(6px,0,0)\"},{\"transform\":\"none\"}]", Opt { dur: 120.0 })
+    m.go[i]
+}
+
+// ── framed panel with an enamel header; the body scrolls if the window is short ──
+struct Panel { el: u32 = 0, frame: u32 = 0, body: u32 = 0, back: u32 = 0 }
+fn Panel.init(mut p: Panel, id: u32, fr: str, en: str, cls: str) needs { host.Js } {
+    p.el = host.Js.dom_template("<section class='screen veil $cls'><div class='panel'><header class='enamel'><h2>$fr</h2><span>$en</span><button class='back' type='button'><kbd>Esc</kbd><span>Back</span></button></header><div class='p-body'></div></div></section>")
+    p.frame = host.Js.dom_query(p.el, ".panel")
+    p.body = host.Js.dom_query(p.el, ".p-body")
+    p.back = host.Js.dom_query(p.el, ".back")
+    host.Js.listen(p.back, "click", TAG_BACK + id, 0)
+    host.Js.listen(p.back, "pointerenter", TAG_BACK_OVER + id, 0)
+}
+fn Panel.enter(p: Panel, k: Kit) needs { host.Js } {
+    k.anim(p.frame, "[{\"opacity\":0,\"transform\":\"translate3d(0,22px,0)\"},{\"opacity\":1,\"transform\":\"none\"}]", Opt { dur: 220.0, easing: "cubic-bezier(.2,.8,.2,1)" })
+    let f = host.Js.dom_query(p.body, "[tabindex=\"0\"],input")
+    if f == 0 { focus(p.back) } else {
+        focus(f)
+        host.Js.drop(f)
+    }
+    host.Js.set_num(p.body, "scrollTop", 0.0)
+}
+
+// ── main menu ──
+struct Menu { el: u32 = 0, line: LineMenu = LineMenu {}, best: u32 = 0, l1: u32 = 0, l2: u32 = 0, path: u32 = 0 }
+fn Menu.init(mut m: Menu) needs { host.Js } {
+    m.el = host.Js.dom_template("<section class='screen menu'><div class='mshade'></div><svg class='mline' aria-hidden='true'><path pathLength='1' d='M4000 482H131a32 32 0 0 0-32 32V534'/></svg><h1 class='lock'><span class='l1'>Dernier</span><span class='l2' aria-label='Arrêt'>Arret<svg class='cx' viewBox='0 0 92 29' aria-hidden='true'><path d='M0 29V17L36 0H56L92 17V29H78L46 14L14 29Z'/></svg></span></h1><p class='lock-s'><b class='lb'>0</b><span>Croix-Noire · direction Au-delà</span></p><aside class='best'></aside></section>")
+    let items: Vec<Item> = [Item { fr: "Descendre", en: "Start run", go: Go.Start }, Item { fr: "Départs", en: "Leaderboard", go: Go.To(Scr.Board) }, Item { fr: "Réglages", en: "Settings", go: Go.To(Scr.Settings) }, Item { fr: "Commandes", en: "Controls", go: Go.To(Scr.Controls) }, Item { fr: "Crédits", en: "Credits", go: Go.To(Scr.Credits) }]
+    m.line.init(0, items)
+    host.Js.dom_append(m.el, m.line.el)
+    m.best = host.Js.dom_query(m.el, ".best")
+    m.l1 = host.Js.dom_query(m.el, ".l1")
+    m.l2 = host.Js.dom_query(m.el, ".l2")
+    m.path = host.Js.dom_query(m.el, ".mline path")
+}
+fn Menu.enter(mut m: Menu, k: Kit) needs { host.Js } {
+    m.line.first()
+    k.anim(m.l1, ARRIVE, Opt { dur: 620.0, easing: "cubic-bezier(.16,.9,.2,1)", fill: "backwards" })
+    k.anim(m.l2, ARRIVE, Opt { dur: 620.0, delay: 90.0, easing: "cubic-bezier(.16,.9,.2,1)", fill: "backwards" })
+    if !k.reduced { k.anim(m.path, "[{\"strokeDasharray\":\"1\",\"strokeDashoffset\":1},{\"strokeDasharray\":\"1\",\"strokeDashoffset\":0}]", Opt { dur: 900.0, easing: "cubic-bezier(.4,0,.1,1)" }) }
+    for i in 0..m.line.btns.len() {
+        k.anim(m.line.btns[i].h, "[{\"transform\":\"translate3d(-24px,0,0)\",\"opacity\":0},{\"transform\":\"none\",\"opacity\":1}]", Opt { dur: 340.0, delay: 260.0 + i.to_f64() * 55.0, easing: "ease-out", fill: "backwards" })
+    }
+}
+/// the best run that is not a house score
+fn Menu.show_best(m: Menu, rows: [game.BoardEntry]) needs { host.Js } {
+    host.Js.dom_clear(m.best)
+    let b = rows.len()
+    for i in 0..rows.len() { if !rows[i].house && !is_house(rows[i].name) && (b == rows.len() || rows[i].stats.score > rows[b].stats.score) { b = i } }
+    if b == rows.len() { return }
+    add(m.best, "span", "", "Meilleur trajet · Best run")
+    add(m.best, "b", "", fmt(rows[b].stats.score.to_i64()))
+    add(m.best, "span", "", "${rows[b].name} — ${station(rows[b].stats.wave)}")
+}
+
+// ── pause ──
+struct Pause { el: u32 = 0, line: LineMenu = LineMenu {}, st: u32 = 0 }
+fn Pause.init(mut p: Pause) needs { host.Js } {
+    p.el = host.Js.dom_template("<section class='screen veil pause'><div class='p-col'><h2>Arrêt prolongé</h2><p class='p-s'>Paused</p></div><dl class='p-st'></dl></section>")
+    p.st = host.Js.dom_query(p.el, ".p-st")
+    let items: Vec<Item> = [Item { fr: "Reprendre", en: "Resume", go: Go.Resume }, Item { fr: "Réglages", en: "Settings", go: Go.To(Scr.Settings) }, Item { fr: "Commandes", en: "Controls", go: Go.To(Scr.Controls) }, Item { fr: "Recommencer", en: "Restart run", go: Go.Restart }, Item { fr: "Remonter", en: "Quit to menu", go: Go.Quit }]
+    p.line.init(1, items)
+    let c = host.Js.dom_query(p.el, ".p-col")
+    host.Js.dom_append(c, p.line.el)
+    host.Js.drop(c)
+}
+fn Pause.enter(mut p: Pause, s: core.RunStats) needs { host.Js } {
+    host.Js.dom_clear(p.st)
+    let v: [str; 6] = ["Score", fmt(s.score.to_i64()), "Station", "${s.wave} — ${station(s.wave)}", "Kills", fmt(s.kills.to_i64())]
+    for i in 0u64..3 { host.Js.drop(build(p.st, "<div><dt>${v[i * 2]}</dt><dd>${v[i * 2 + 1]}</dd></div>")) }
+    p.line.first()
+}
+
+// ── controls ──
+/// "h:" a heading, else keys separated by "|" and what they do after "="
+const KEYS: [str; 17] = [
+    "h:Se déplacer · Move", "Z / W|Q / A|S|D=Walk", "Shift=Sprint", "Ctrl|C=Crouch", "Space=Jump", "F=Weapon light"
+    "h:Tirer · Shoot", "Left click=Fire", "Right click=Aim", "R=Reload", "1|2|3|4=Weapons", "Wheel=Next weapon"
+    "h:Survivre · Survive", "V=Melee", "G=Grenade", "E=Interact", "Esc=Pause"
+]
+fn fill_controls(p: Panel) needs { host.Js } {
+    let m = "<div>"
+    let first = true
+    for r in KEYS {
+        if r.starts_with("h:") {
+            if !first { m.push("</div>") }
+            first = false
+            m.push("<div class='grp'><h3>")
+            m.push(r[2..r.len()])
+            m.push("</h3>")
+            continue
+        }
+        let half = r.split("=")
+        m.push("<div class='kr'><span class='ks'>")
+        for x in half[0].split("|") { m.push("<kbd>$x</kbd>") }
+        m.push("</span><span>${half[1]}</span></div>")
+    }
+    m.push("</div></div>")
+    let t = host.Js.dom_template(m)
+    let n = host.Js.num(t, "childElementCount").to_u64()
+    for i in 0..n {
+        let g = host.Js.get(t, "firstElementChild")
+        host.Js.dom_append(p.body, g)
+        host.Js.drop(g)
+    }
+    host.Js.drop(t)
+}
+
+// ── credits ──
+struct Credits { p: Panel = Panel {}, file: u32 = 0, loaded: bool = false }
+fn Credits.init(mut c: Credits) needs { host.Js } {
+    c.p.init(2, "Crédits", "Credits", "credits")
+    host.Js.dom_attr(c.p.body, "tabindex", "0")
+}
+fn Credits.say(c: Credits, s: str) needs { host.Js } {
+    host.Js.dom_clear(c.p.body)
+    add(c.p.body, "p", "lead", s)
+}
+fn Credits.enter(mut c: Credits, k: Kit) needs { host.Js } {
+    c.p.enter(k)
+    focus(c.p.body)
+    if c.loaded { return }
+    c.say("Loading credits…")
+    if c.file == 0 { c.file = host.Js.fetch("/assets/ui/credits.json") }
+}
+fn Credits.update(mut c: Credits) needs { host.Js } {
+    if c.file == 0 { return }
+    let s = host.Js.state(c.file)
+    if s == host.PENDING { return }
+    let v = if s == host.READY { core.json_parse(host.bytes(c.file)) } else {
+        host.Js.drop(c.file)
+        std.json.Value.from_u64(0)
+    }
+    c.file = 0
+    if !v.is_array() {
+        c.say("The credits file could not be read. The same list is in the credits folder of the project.")
+        return
+    }
+    c.loaded = true
+    c.say("Dernier Arrêt is an original game set in an invented station. It is built with the open-licence work below, with thanks to every author.")
+    let areas: Vec<str> = []
+    let groups: Vec<u32> = []
+    for i in 0u64..v.len() {
+        let .Some(e) = v.at_view(i) else { continue }
+        let area = core.jstr(e, "area", "")
+        if area.is_empty() { area = "other" }
+        let g = areas.len()
+        for j in 0..areas.len() { if areas[j] == area { g = j } }
+        if g == areas.len() {
+            let d = put(c.p.body, "div", "cr-g", "")
+            add(d, "h3", "", area)
+            groups.push(d)
+            areas.push(move area)
+        }
+        let row = put(groups[g], "div", "cr", "")
+        let a = put(row, "a", "", core.jstr(e, "title", ""))
+        let src = core.jstr(e, "source", "")
+        if src.starts_with("http:") || src.starts_with("https:") {
+            host.Js.set_str(a, "href", src)
+            host.Js.set_str(a, "target", "_blank")
+            host.Js.set_str(a, "rel", "noreferrer noopener")
+        }
+        host.Js.drop(a)
+        add(row, "span", "", core.jstr(e, "author", ""))
+        add(row, "em", "", core.jstr(e, "licence", ""))
+        host.Js.drop(row)
+    }
+    for g in groups { host.Js.drop(g) }
+}

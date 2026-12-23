@@ -1,0 +1,5 @@
+Package {
+    name: "host"
+    src: "."
+    ffi: Ffi { symbols: ["js_*"] }
+}

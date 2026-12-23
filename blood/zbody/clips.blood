@@ -1,0 +1,609 @@
+/// Bakes glTF clips onto a rig at 30 Hz. Port of src/zombies/clips.ts.
+namespace zbody
+
+/// "no clip" where a clip number is expected (`null` in the TypeScript game)
+pub const NO_CLIP: u32 = 4294967295
+
+/// clips.json entry (docs/ZOMBIES.md)
+pub struct ClipMeta {
+    /// false: clips.json does not mention the clip
+    pub known: bool = false
+    pub duration: f32 = 0.0
+    pub loops: bool = false
+    pub speed: f32 = 0.0
+    /// rows of five: t x y z yaw
+    pub root_motion: Vec<f32> = []
+    /// pairs: from, to
+    pub contacts_l: Vec<f32> = []
+    pub contacts_r: Vec<f32> = []
+    /// `hit ?? hits[0]`, -1 when neither is there
+    pub hit: f32 = -1.0
+    pub tags: Vec<str> = []
+}
+/// `v` = the entry of one clip in clips.json's `clips`
+pub fn clip_meta(v: std.json.Value) -> ClipMeta {
+    let m = ClipMeta { known: true, duration: core.jnum(v, "duration", 0.0), loops: core.jbool(v, "loop", false), speed: core.jnum(v, "speed", 0.0) }
+    if v.get_view("rootMotion") is .Some(x) { flat(x, 5, mut m.root_motion) }
+    if v.get_view("contacts") is .Some(x) {
+        if x.get_view("l") is .Some(y) { flat(y, 2, mut m.contacts_l) }
+        if x.get_view("r") is .Some(y) { flat(y, 2, mut m.contacts_r) }
+    }
+    let hits = core.jnums(v, "hits")
+    m.hit = core.jnum(v, "hit", if hits.is_empty() { -1.0 } else { hits[0] })
+    if v.get_view("tags") is .Some(x) {
+        for i in 0u64..x.len() {
+            if x.at_view(i) is .Some(t) { m.tags.push(t.as_str() ?? "") }
+        }
+    }
+    m
+}
+fn flat(rows: std.json.Value, w: u64, mut out: Vec<f32>) {
+    for i in 0u64..rows.len() {
+        if rows.at_view(i) is .Some(r) {
+            for k in 0..w { out.push(core.jat(r, k, 0.0)) }
+        }
+    }
+}
+
+pub struct Baked {
+    pub name: str = ""
+    /// frames
+    pub k: u64 = 0
+    pub fps: f32 = 30.0
+    pub dur: f32 = 0.0
+    /// local quaternions, k * n * 4
+    pub q: Vec<f32> = []
+    /// model-space hips, k * 3
+    pub hip: Vec<f32> = []
+    /// clips that do not loop: xz root displacement so far, metres in model space, k * 2
+    pub root: Vec<f32> = []
+    pub loops: bool = false
+    pub speed: f32 = 0.0
+    /// bit 0 left foot planted, bit 1 right
+    pub stance: Vec<u8> = []
+    /// yaw of hips→head at frame 0 when lying, model space
+    pub head_dir: f32 = 0.0
+    pub lying: bool = false
+    /// chest up (+) or down (-) at frame 0
+    pub face: f32 = 0.0
+    pub hip_y: f32 = 0.0
+    /// normalised time of the fastest reach = hit frame
+    pub peak: f32 = 0.0
+    pub end_hip_y: f32 = 0.0
+    pub tags: Vec<str> = []
+    /// root speed over the cycle relative to `speed`; empty = even
+    pub pace: Vec<f32> = []
+    /// clips.json `rootMotion`, rows of five: t x y z yaw (`meta.get(name).rootMotion`)
+    pub root_motion: Vec<f32> = []
+}
+pub fn Baked.has_tag(b: Baked, t: str) -> bool { b.tags.any { x => x == t } }
+/// foot contacts at a phase
+@inline pub fn Baked.stance_at(b: Baked, phase: f32) -> u32 { b.stance[b.frame_at(phase)].to_u32() }
+/// `Math.min(K - 1, Math.round(phase * (K - 1)))`
+@inline pub fn Baked.frame_at(b: Baked, phase: f32) -> u64 {
+    let last = b.k - 1
+    std.num.min((core.maxf(phase, 0.0) * last.to_f32() + 0.5).floor().to_u64(), last)
+}
+/// root speed factor at a phase, 1 for an even clip
+@inline pub fn Baked.pace_at(b: Baked, phase: f32) -> f32 { if b.pace.is_empty() { 1.0 } else { b.pace[b.frame_at(phase)] } }
+
+/// What baking needs to know about the file the clips come from: compute it once, bake every clip with it.
+pub struct Baker { map: Vec<i32>, roles: Roles, hip_h: f32 }
+/// `src_hip_h` = height of the source's hips; 0 = take `hip_height(src)`, or the rig's own when that is 0 too (as assets.ts does)
+pub fn Baker.new(src: model.Model, rig: Rig, src_hip_h: f32) -> Baker {
+    let roles = find_roles(src)
+    let from = roles.list()
+    let to = rig.role.list()
+    let keys: Vec<str> = []
+    for s in rig.names { keys.push(name_key(s)) }
+    let map: Vec<i32> = []
+    for i in 0..src.nodes.len() {
+        let k = name_key(src.nodes[i].name)
+        let at: i32 = -1
+        for j in 0..keys.len() {
+            if keys[j] == k { at = j.to_i32() }
+        }
+        if at < 0 {
+            for j in 0u64..22 {
+                if from[j] == i && at < 0 {
+                    if to[j] == NO_NODE { break }
+                    at = to[j].to_i32()
+                }
+            }
+        }
+        map.push(at)
+    }
+    let h = if src_hip_h > 0.0 { src_hip_h } else { hip_height(src) }
+    Baker { map: move map, roles, hip_h: if h > 0.0 { h } else { rig.hip_h } }
+}
+
+const ONE_SHOT: [str; 27] = ["attack", "swipe", "bite", "lunge", "grab", "hit", "react", "death", "die", "get_up", "getup", "climb", "scream", "jump", "land", "fall", "spawn", "rise", "stand", "turn", "stumble", "stagger", "drop", "recover", "taunt", "roar", "vault"]
+fn has_any(s: str, words: [str]) -> bool {
+    for w in words {
+        if s.contains(w) { return true }
+    }
+    false
+}
+
+/// about a millisecond each: do a few per frame
+pub fn Baker.bake(b: Baker, clip: model.Clip, src: model.Model, rig: Rig, meta: ClipMeta) -> Baked {
+    let n = rig.n
+    let rn = rig.role
+    let fps: f32 = 30.0
+    let low = std.text.ascii_lower_str(clip.name)
+    let frames = std.num.max(2u64, (clip.duration * fps + 0.5).floor().to_u64() + 1)
+    let q: Vec<f32> = Vec.with_capacity(frames * n * 4)
+    let hip: Vec<f32> = Vec.filled(frames * 3, 0.0)
+    let root: Vec<f32> = Vec.filled(frames * 2, 0.0)
+    let rest = src.rest_local()
+    let p = rest.clone()
+    let hs = b.roles.hips
+    let ks = rig.hip_h / b.hip_h
+    let loops = if meta.known { meta.loops } else { !has_any(low, ONE_SHOT) }
+    // the hips' ancestors may be animated (armature root motion): walk them
+    let chain: Vec<u64> = []
+    let a = parent_of(src, hs)
+    while a != NO_NODE {
+        chain.push(a)
+        a = parent_of(src, a)
+    }
+    chain.reverse()
+    for k in 0..frames {
+        for i in 0..p.len() { p[i] = rest[i] }
+        model.sample_clip(clip, core.minf(clip.duration, k.to_f32() / fps), mut p, false)
+        let o = k * n * 4
+        q.append_copy(rig.rest_q)
+        for i in 0..b.map.len() {
+            if b.map[i] < 0 { continue }
+            put_q(core.q_from(p, i * model.PS + 3), mut q, o + b.map[i].to_u64() * 4)
+        }
+        let m = core.m4_ident()
+        for i in chain { m = core.m4_mul(m, 0, core.m4_trs(core.v3_from(p, i * model.PS), core.q_from(p, i * model.PS + 3), core.v3_from(p, i * model.PS + 7)), 0) }
+        core.m4_point(m, 0, core.v3_from(p, hs * model.PS)).mul(ks).put(mut hip, k * 3)
+        if chain.len() > 0 {
+            let hn = o + rn.hips * 4
+            let t = core.m4_quat(m, 0).mul(core.q_from(q, hn))
+            let rp = rig.parent[rn.hips]
+            put_q(if rp >= 0 { core.q_from(rig.bind_q, rp.to_u64() * 4).conj().mul(t) } else { t }, mut q, hn)
+        }
+        if k > 0 {
+            for i in 0..n {
+                let c = o + i * 4
+                let x = core.q_from(q, c)
+                if x.dot(core.q_from(q, c - n * 4)) < 0.0 { put_q(core.quat(0.0 - x.x, 0.0 - x.y, 0.0 - x.z, 0.0 - x.w), mut q, c) }
+            }
+        }
+    }
+    // authored root motion is folded back into the hips, then split off again below
+    let rm: [f32] = meta.root_motion
+    let rows = rm.len() / 5
+    if rows > 1 && !loops {
+        let i: u64 = 0
+        for k in 0..frames {
+            let t = k.to_f32() / fps
+            while i + 2 < rows && rm[(i + 1) * 5] < t { i = i + 1 }
+            let u = i * 5
+            let span = rm[u + 5] - rm[u]
+            let f = core.clamp01((t - rm[u]) / (if span == 0.0 { 1.0 } else { span }))
+            hip[k * 3] = hip[k * 3] + (rm[u + 1] + (rm[u + 6] - rm[u + 1]) * f) * ks
+            hip[k * 3 + 2] = hip[k * 3 + 2] + (rm[u + 3] + (rm[u + 8] - rm[u + 3]) * f) * ks
+        }
+    }
+    let crawl = meta.tags.any { x => x == "crawl" }
+    // a clip authored facing backwards also has unreliable contact times
+    let turned: f32 = if loops && meta.speed > 0.05 { heading(rig, mut q, mut hip, frames, crawl).abs() } else { 0.0 }
+
+    // root motion
+    let last = frames - 1
+    let dx = hip[last * 3] - hip[0]
+    let dz = hip[last * 3 + 2] - hip[2]
+    let dist = core.hypot2(dx, dz)
+    let dur = last.to_f32() / fps
+    let moving = loops && dist / dur > 0.15
+    let speed: f32 = if moving { dist / dur } else { 0.0 }
+    for k in 0..frames {
+        let f = k.to_f32() / last.to_f32()
+        if loops {
+            if moving {
+                hip[k * 3] = hip[k * 3] - dx * f
+                hip[k * 3 + 2] = hip[k * 3 + 2] - dz * f
+            }
+        } else {
+            // the smoothed way of the hips becomes root motion
+            let sx: f64 = 0.0
+            let sz: f64 = 0.0
+            let from: u64 = if k > 6 { k - 6 } else { 0 }
+            let to = std.num.min(last, k + 6)
+            for j in from..=to {
+                sx = sx + hip[j * 3].to_f64()
+                sz = sz + hip[j * 3 + 2].to_f64()
+            }
+            let w = (to - from + 1).to_f64()
+            root[k * 2] = (sx / w).to_f32()
+            root[k * 2 + 1] = (sz / w).to_f32()
+        }
+    }
+    if !loops {
+        let rx = root[0]
+        let rz = root[1]
+        for k in 0..frames {
+            root[k * 2] = root[k * 2] - rx
+            root[k * 2 + 1] = root[k * 2 + 1] - rz
+            hip[k * 3] = hip[k * 3] - root[k * 2]
+            hip[k * 3 + 2] = hip[k * 3 + 2] - root[k * 2 + 1]
+        }
+    }
+    let mx: f64 = 0.0
+    let mz: f64 = 0.0
+    for k in 0..frames {
+        mx = mx + hip[k * 3].to_f64() / frames.to_f64()
+        mz = mz + hip[k * 3 + 2].to_f64() / frames.to_f64()
+    }
+    for k in 0..frames {
+        hip[k * 3] = hip[k * 3] - mx.to_f32()
+        hip[k * 3 + 2] = hip[k * 3 + 2] - mz.to_f32()
+    }
+
+    // what the poses tell: feet, hands, lying or standing
+    let gq: Vec<f32> = Vec.filled(n * 4, 0.0)
+    let gp: Vec<f32> = Vec.filled(n * 3, 0.0)
+    let foot: Vec<f32> = Vec.filled(frames * 6, 0.0)
+    let hands: Vec<f32> = Vec.filled(frames, 0.0)
+    let stance: Vec<u8> = Vec.filled(frames, 0)
+    let head_dir: f32 = 0.0
+    let lying = false
+    let face: f32 = 0.0
+    let ankle: [u64; 2] = [rn.foot_l, rn.foot_r]
+    let ball: [u64; 2] = [if rn.toe_l != NO_NODE { rn.toe_l } else { rn.foot_l }, if rn.toe_r != NO_NODE { rn.toe_r } else { rn.foot_r }]
+    for k in 0..frames {
+        fk(rig, q, k * n * 4, core.v3_from(hip, k * 3), mut gq, mut gp)
+        for s in 0u64..2 {
+            let a = core.v3_from(gp, ankle[s] * 3)
+            let e = core.v3_from(gp, ball[s] * 3)
+            foot[k * 6 + s * 3] = (a.x + e.x) / 2.0
+            foot[k * 6 + s * 3 + 1] = core.minf(a.y - rig.bind_p[ankle[s] * 3 + 1], e.y - rig.bind_p[ball[s] * 3 + 1])
+            foot[k * 6 + s * 3 + 2] = (a.z + e.z) / 2.0
+        }
+        let hp = core.v3_from(gp, rn.hips * 3)
+        let hl = core.v3_from(gp, rn.hand_l * 3)
+        let hr = core.v3_from(gp, rn.hand_r * 3)
+        let go = root[k * 2] * rig.f.x + root[k * 2 + 1] * rig.f.z
+        hands[k] = core.maxf((hl.x - hp.x) * rig.f.x + (hl.z - hp.z) * rig.f.z, (hr.x - hp.x) * rig.f.x + (hr.z - hp.z) * rig.f.z) + go
+        if k == 0 {
+            let h = core.v3_from(gp, rn.head * 3).sub(hp)
+            head_dir = (-h.x).atan2(-h.z)
+            lying = h.y < 0.55 * h.length()
+            face = core.q_from(gq, rn.chest * 4).mul(core.q_from(rig.bind_q, rn.chest * 4).conj()).rot(rig.f).y
+        }
+    }
+    let min_y: [f32; 2] = [9.0, 9.0]
+    for k in 0..frames {
+        for s in 0u64..2 { min_y[s] = core.minf(min_y[s], foot[k * 6 + s * 3 + 1]) }
+    }
+    if loops {
+        // natural speed: median backward velocity of the lowest foot
+        let vs: Vec<f32> = []
+        for k in 1..frames {
+            for s in 0u64..2 {
+                let o = k * 6 + s * 3
+                if foot[o + 1] < min_y[s] + 0.035 { vs.push(0.0 - ((foot[o] - foot[o - 6]) * rig.f.x + (foot[o + 2] - foot[o - 4]) * rig.f.z) * fps) }
+            }
+        }
+        sort_f32(mut vs)
+        let est: f32 = if vs.len() > 0 { vs[(vs.len().to_f64() * 0.55).floor().to_u64()] } else { 0.0 }
+        if !moving { speed = if has_any(low, ["idle", "stand", "breath"]) { 0.0 } else { core.maxf(0.0, est) } }
+        for k in 0..frames {
+            for s in 0u64..2 {
+                let a: u64 = if k > 0 { k - 1 } else { 0 }
+                let e = std.num.min(last, k + 1)
+                let o = s * 3
+                let f = 0.0 - ((foot[e * 6 + o] - foot[a * 6 + o]) * rig.f.x + (foot[e * 6 + o + 2] - foot[a * 6 + o + 2]) * rig.f.z) * fps / (e - a).to_f32()
+                if foot[k * 6 + o + 1] < min_y[s] + 0.06 && (f - speed).abs() < core.maxf(0.35, speed * 0.45) { stance[k] = stance[k] | (if s == 0 { 1 } else { 2 }) }
+            }
+        }
+    }
+    if meta.known {
+        if loops { speed = if meta.speed > 0.05 { meta.speed } else { 0.0 } }
+        if turned < 0.6 && (meta.contacts_l.len() > 0 || meta.contacts_r.len() > 0) {
+            for k in 0..frames {
+                let t = k.to_f64() / fps.to_f64()
+                stance[k] = (if inside(meta.contacts_l, t) { 1u8 } else { 0u8 }) | (if inside(meta.contacts_r, t) { 2u8 } else { 0u8 })
+            }
+        }
+    }
+    let pace: Vec<f32> = []
+    if loops && speed > 0.05 && !crawl {
+        pace = pace_of(foot, stance, frames, fps, rig.f, speed)
+        speed = pace[frames]
+    }
+    let pk: u64 = 0
+    let pv: f32 = -9.0
+    for k in (frames.to_f64() * 0.12).floor().to_u64()..frames {
+        if k.to_f64() < frames.to_f64() * 0.85 && hands[k] > pv {
+            pv = hands[k]
+            pk = k
+        }
+    }
+    Baked {
+        name: clip.name.clone(), k: frames, fps, dur, q: move q, head_dir, lying, face, loops, speed, stance: move stance, pace: move pace
+        hip_y: hip[1], end_hip_y: hip[last * 3 + 1], root: move root
+        peak: if meta.known && meta.hit >= 0.0 { meta.hit / meta.duration } else { pk.to_f32() / last.to_f32() }
+        tags: meta.tags.clone(), root_motion: meta.root_motion.clone(), hip: move hip
+    }
+}
+/// is `t` within one of the from-to pairs? (written with three decimals, so compare a hair wider than f32)
+fn inside(pairs: [f32], t: f64) -> bool {
+    for i in 0..pairs.len() / 2 {
+        if t >= round6(pairs[i * 2]) && t <= round6(pairs[i * 2 + 1]) { return true }
+    }
+    false
+}
+/// the decimal number an f32 was read from
+fn round6(x: f32) -> f64 { (x.to_f64() * 1000000.0).round() / 1000000.0 }
+
+/// [0..k-1] = instantaneous / mean root speed, [k] = mean speed (m/s)
+fn pace_of(foot: [f32], stance: [u8], frames: u64, fps: f32, f: core.V3, speed: f32) -> Vec<f32> {
+    let v: Vec<f32> = Vec.filled(frames + 1, 0.0)
+    let ln = frames - 1
+    let known: Vec<bool> = Vec.filled(frames, false)
+    let lo: f32 = 9.0
+    for i in 0..frames * 2 { lo = core.minf(lo, foot[i * 3 + 1]) }
+    for k in 0..ln {
+        let e = k + 1
+        let y0 = core.maxf(foot[k * 6 + 1], foot[e * 6 + 1])
+        let y1 = core.maxf(foot[k * 6 + 4], foot[e * 6 + 4])
+        let s: u64 = if y1 < y0 { 1 } else { 0 }
+        let by = core.minf(y0, y1)
+        let o = s * 3
+        if by < lo + 0.045 || (stance[k] >> s.to_u8()) & 1 == 1 {
+            v[k] = 0.0 - ((foot[e * 6 + o] - foot[k * 6 + o]) * f.x + (foot[e * 6 + o + 2] - foot[k * 6 + o + 2]) * f.z) * fps
+            known[k] = !(v[k] < 0.15 * speed || v[k] > 2.4 * speed)
+        }
+    }
+    let w: Vec<f32> = Vec.filled(ln, 0.0)
+    let m: f64 = 0.0
+    for k in 0..ln {
+        let a: f64 = 0.0
+        let n: f64 = 0.0
+        for r in 1i64..9 {
+            if n > 0.0 { break }
+            for j in 0 - r - 1..=r + 1 {
+                let c = k.to_i64() + j + ln.to_i64()
+                if c < 0 { continue }
+                let i = c.to_u64() % ln
+                if known[i] {
+                    let g = 1.0 / (1.0 + (j * j).to_f64())
+                    a = a + v[i].to_f64() * g
+                    n = n + g
+                }
+            }
+        }
+        w[k] = if n > 0.0 { (a / n).to_f32() } else { speed }
+        m = m + w[k].to_f64() / ln.to_f64()
+    }
+    let mf = m.to_f32()
+    for k in 0..ln { v[k] = core.clamp(w[k] / mf, 0.25, 1.9) }
+    v[ln] = v[0]
+    v[frames] = if (mf / speed - 1.0).abs() < 0.35 { mf } else { speed }
+    v
+}
+/// turns a locomotion clip so that it really travels along the model's forward axis (planted feet move straight back; crawls: hips→head points forward)
+fn heading(rig: Rig, mut q: Vec<f32>, mut hip: Vec<f32>, frames: u64, crawl: bool) -> f32 {
+    let n = rig.n
+    let rn = rig.role
+    let gq: Vec<f32> = Vec.filled(n * 4, 0.0)
+    let gp: Vec<f32> = Vec.filled(n * 3, 0.0)
+    let ps: Vec<f32> = Vec.filled(frames * 6, 0.0)
+    let tl = if rn.toe_l != NO_NODE { rn.toe_l } else { rn.foot_l }
+    let tr = if rn.toe_r != NO_NODE { rn.toe_r } else { rn.foot_r }
+    let x: f64 = 0.0
+    let z: f64 = 0.0
+    for k in 0..frames {
+        fk(rig, q, k * n * 4, core.v3_from(hip, k * 3), mut gq, mut gp)
+        if crawl {
+            x = x + (gp[rn.head * 3] - gp[rn.hips * 3]).to_f64()
+            z = z + (gp[rn.head * 3 + 2] - gp[rn.hips * 3 + 2]).to_f64()
+        }
+        core.v3_from(gp, tl * 3).put(mut ps, k * 6)
+        core.v3_from(gp, tr * 3).put(mut ps, k * 6 + 3)
+    }
+    if !crawl {
+        let lo: [f32; 2] = [9.0, 9.0]
+        for k in 0..frames {
+            for s in 0u64..2 { lo[s] = core.minf(lo[s], ps[k * 6 + s * 3 + 1]) }
+        }
+        for k in 1..frames {
+            for s in 0u64..2 {
+                let o = k * 6 + s * 3
+                if ps[o + 1] < lo[s] + 0.025 && ps[o - 5] < lo[s] + 0.025 {
+                    x = x - (ps[o] - ps[o - 6]).to_f64()
+                    z = z - (ps[o + 2] - ps[o - 4]).to_f64()
+                }
+            }
+        }
+    }
+    if x * x + z * z < 0.0001 { return 0.0 }
+    let a = rig.f.x.atan2(rig.f.z) - x.atan2(z).to_f32()
+    let w = a.sin().atan2(a.cos())
+    if w.abs() < 0.04 { return 0.0 }
+    let c = w.cos()
+    let s = w.sin()
+    let p = rig.parent[rn.hips]
+    let bq: core.Quat = if p >= 0 { core.q_from(rig.bind_q, p.to_u64() * 4) } else { core.Q_IDENT }
+    let turn = bq.conj().mul(q_yaw(w)).mul(bq)
+    for k in 0..frames {
+        let o = (k * n + rn.hips) * 4
+        let hx = hip[k * 3]
+        let hz = hip[k * 3 + 2]
+        hip[k * 3] = hx * c + hz * s
+        hip[k * 3 + 2] = hz * c - hx * s
+        put_q(turn.mul(core.q_from(q, o)), mut q, o)
+    }
+    w
+}
+
+/// forward kinematics: local quaternions and model-space hips → model-space rotations and positions
+pub fn fk(rig: Rig, q: [f32], qo: u64, hip: core.V3, mut gq: [f32], mut gp: [f32]) {
+    for o in rig.order {
+        let i = o.to_u64()
+        let l = core.q_from(q, qo + i * 4)
+        let par = rig.parent[i]
+        if par < 0 {
+            put_q(l, mut gq, i * 4)
+            core.v3_from(rig.rest_t, i * 3).put(mut gp, i * 3)
+        } else {
+            let p = par.to_u64()
+            let g = core.q_from(gq, p * 4)
+            put_q(g.mul(l), mut gq, i * 4)
+            core.v3_from(gp, p * 3).add(g.rot(core.v3_from(rig.rest_t, i * 3).mul(rig.gscale[p]))).put(mut gp, i * 3)
+        }
+        if i == rig.role.hips { hip.put(mut gp, i * 3) }
+    }
+}
+
+/// Blends a clip into `l` and `hip`. w 1 = overwrite, less = over what is there; `mask` empty or a weight per node, `hip_w` for the hips.
+pub fn sample(b: Baked, n: u64, phase0: f32, mut l: [f32], mut hip: core.V3, w: f32, mask: [f32], hip_w: f32) {
+    let phase: f32 = if b.loops { phase0 - phase0.floor() } else { core.clamp01(phase0) }
+    let f = phase * (b.k - 1).to_f32()
+    let k = std.num.min(b.k - 2, f.floor().to_u64())
+    let t = f - k.to_f32()
+    let whole = w >= 0.999 && mask.is_empty()
+    let q: [f32] = b.q[k * n * 4..(k + 2) * n * 4]
+    let next = n * 4
+    let g4 = std.simd.f32x4.splat(1.0 - t)
+    let t4 = std.simd.f32x4.splat(t)
+    let i: u64 = 0
+    while i < n {
+        let o = i * 4
+        let m: f32 = if mask.is_empty() { w } else { w * mask[i] }
+        i = i + 1
+        if m < 0.002 { continue }
+        let x = std.simd.f32x4.load_slice(q, o) * g4 + std.simd.f32x4.load_slice(q, next + o) * t4
+        if !whole {
+            let c = std.simd.f32x4.load_slice(l, o)
+            let s: f32 = if std.simd.f32x4.reduce_add(c * x) < 0.0 { 0.0 - m } else { m }
+            x = c * std.simd.f32x4.splat(1.0 - m) + x * std.simd.f32x4.splat(s)
+        }
+        let d = std.simd.f32x4.reduce_add(x * x).sqrt()
+        std.simd.f32x4.store_slice(x * std.simd.f32x4.splat(1.0 / (if d > 0.0 { d } else { 1.0 })), mut l, o)
+    }
+    let h = core.v3_from(b.hip, k * 3).lerp(core.v3_from(b.hip, k * 3 + 3), t)
+    hip = hip.lerp(h, if whole { 1.0 } else { hip_w })
+}
+
+pub fn bake(clip: model.Clip, src: model.Model, rig: Rig, src_hip_h: f32, meta: ClipMeta) -> Baked { Baker.new(src, rig, src_hip_h).bake(clip, src, rig, meta) }
+
+/// every clip, and the numbers of those that fit a purpose
+pub struct ClipSet {
+    pub all: Vec<Baked> = []
+    pub idle: Vec<u32> = []
+    pub walk: Vec<u32> = []
+    pub run: Vec<u32> = []
+    pub crawl: Vec<u32> = []
+    pub attack: Vec<u32> = []
+    pub lunge: Vec<u32> = []
+    pub scream: Vec<u32> = []
+    pub up_front: Vec<u32> = []
+    pub up_back: Vec<u32> = []
+    pub climb: Vec<u32> = []
+    pub charge: Vec<u32> = []
+    pub limp: Vec<u32> = []
+    pub stagger: Vec<u32> = []
+    pub crawl_attack: Vec<u32> = []
+}
+pub fn classify(move all: Vec<Baked>) -> ClipSet {
+    let s = ClipSet {}
+    for i in 0..all.len() {
+        let b: view Baked = all[i]
+        let n = std.text.ascii_lower_str(b.name)
+        let c = i.to_u32()
+        // these are reached by name
+        if has_any(n, ["tpose", "t-pose", "rest", "bind"]) || n.starts_with("turn_") || n.starts_with("death_") || n.starts_with("knockdown") || n.starts_with("feed") || n.starts_with("window") || n.starts_with("drop") { continue }
+        if n.contains("crawl") {
+            if has_any(n, ["attack", "swipe", "bite", "lunge"]) { s.crawl_attack.push(c) } else { if !has_any(n, ["spawn", "out", "window"]) { s.crawl.push(c) } }
+            continue
+        }
+        if has_any(n, ["getup", "get_up", "standup", "stand_up", "rise"]) {
+            if (b.lying && b.face > 0.0) || has_any(n, ["back", "supine"]) { s.up_back.push(c) } else { s.up_front.push(c) }
+            continue
+        }
+        if has_any(n, ["climb", "vault"]) {
+            s.climb.push(c)
+            continue
+        }
+        if has_any(n, ["lunge", "leap", "pounce"]) {
+            s.lunge.push(c)
+            continue
+        }
+        if has_any(n, ["attack", "swipe", "claw", "bite", "grab", "slash", "punch"]) {
+            s.attack.push(c)
+            continue
+        }
+        if has_any(n, ["scream", "roar", "shout", "yell"]) {
+            s.scream.push(c)
+            continue
+        }
+        if has_any(n, ["stagger", "hit", "react", "stumble"]) {
+            s.stagger.push(c)
+            continue
+        }
+        if n.contains("charge") {
+            s.charge.push(c)
+            continue
+        }
+        if has_any(n, ["limp", "drag"]) && b.loops {
+            s.limp.push(c)
+            continue
+        }
+        if has_any(n, ["sniff", "twitch"]) {
+            s.idle.push(c)
+            continue
+        }
+        if has_any(n, ["run", "sprint", "jog", "rush"]) {
+            s.run.push(c)
+            continue
+        }
+        if has_any(n, ["walk", "shamble", "shuffle", "_fw", "stumble"]) {
+            s.walk.push(c)
+            continue
+        }
+        if has_any(n, ["idle", "stand", "breath"]) { s.idle.push(c) }
+    }
+    for c in s.walk {
+        if all[c.to_u64()].has_tag("limp") { s.limp.push(c) }
+    }
+    s.all = move all
+    s
+}
+/// the clip called `name`, or NO_CLIP
+pub fn ClipSet.find(s: ClipSet, name: str) -> u32 {
+    let i = s.all.find_index { c => c.name == name }
+    if i is .Some(x) { x.to_u32() } else { NO_CLIP }
+}
+@inline pub fn ClipSet.clip(s: ClipSet, c: u32) -> view Baked { s.all[c.to_u64()] }
+/// clips meant for this kind of infected: its own tag first, never somebody else's signature gait
+pub fn for_kind(cs: ClipSet, set: [u32], kind: core.ZombieKind) -> Vec<u32> {
+    let k = kind.name()
+    let own: Vec<u32> = []
+    let ok: Vec<u32> = []
+    for c in set {
+        let b = cs.clip(c)
+        let mine = b.has_tag(k)
+        if mine { own.push(c) }
+        let other = b.tags.any { t => t != k && (t == "brute" || t == "screamer" || t == "crawler" || t == "runner") }
+        if mine || !other { ok.push(c) }
+    }
+    if own.len() > 0 && (kind == core.ZombieKind.Brute || kind == core.ZombieKind.Screamer || kind == core.ZombieKind.Crawler) { return own }
+    if ok.len() > 0 { ok } else { set.to_vec() }
+}
+
+/// root displacement (x, z) at a phase
+@derive(Copy)
+pub struct Xz { pub x: f32 = 0.0, pub z: f32 = 0.0 }
+pub fn root_at(b: Baked, phase: f32) -> Xz {
+    let f = core.clamp01(phase) * (b.k - 1).to_f32()
+    let k = std.num.min(b.k - 2, f.floor().to_u64())
+    let t = f - k.to_f32()
+    let r: [f32] = b.root
+    Xz { x: r[k * 2] + (r[k * 2 + 2] - r[k * 2]) * t, z: r[k * 2 + 1] + (r[k * 2 + 3] - r[k * 2 + 1]) * t }
+}

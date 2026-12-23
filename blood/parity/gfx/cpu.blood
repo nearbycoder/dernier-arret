@@ -1,0 +1,100 @@
+/// Exports for parity/gfx/run.mjs: the parts of `gfx` that need no GPU.
+namespace parity_gfx
+
+@export("pg_noise3d")
+pub fn pg_noise3d(mut out: [u8]) -> u32 {
+    let n = gfx.Noise3d.new()
+    let _ = n.step(64)
+    put(n.pixels(), mut out)
+}
+@export("pg_blue")
+pub fn pg_blue(mut out: [u8]) -> u32 { put(gfx.blue_noise_pixels(), mut out) }
+@export("pg_detail")
+pub fn pg_detail(mut out: [u8]) -> u32 { put(gfx.detail_pixels(), mut out) }
+fn put(v: [u8], mut out: [u8]) -> u32 {
+    for i in 0..v.len() { if i < out.len() { out[i] = v[i] } }
+    v.len().to_u32()
+}
+
+struct LBox { l: gfx.Lights }
+@export("pg_lights_new")
+pub fn pg_lights_new(n: u32, res: u32, hero: u32) -> u64 { std.hot.box_new<LBox>(LBox { l: gfx.Lights.new(n, res, hero) }) }
+/// d: kind, pos3, dir3, color3, intensity, range, inner, outer, size2, right3, shadow, volumetric, flicker, seed, group, realtime, named, radius, soft, muzzle
+@export("pg_lights_add")
+pub fn pg_lights_add(h: u64, d: [f32]) -> u32 {
+    let .Some(b) = std.hot.try_box_take<LBox>(h) else { return 0 }
+    let l = core.Light {
+        kind: if d[0] == 0.0 { core.LightType.Point } else { if d[0] == 1.0 { core.LightType.Spot } else { core.LightType.Rect } }
+        pos: core.v3_from(d, 1), dir: core.v3_from(d, 4), color: core.v3_from(d, 7), intensity: d[10], range: d[11], inner: d[12], outer: d[13], size_x: d[14], size_y: d[15], right: core.v3_from(d, 16)
+        shadow: if d[19] == 0.0 { core.Shadow.NoShadow } else { if d[19] == 1.0 { core.Shadow.Static } else { core.Shadow.Dynamic } }
+        volumetric: d[20], flicker: flick(d[21]), flicker_seed: d[22], group: d[23].to_u32()
+    }
+    let i = b.l.add_fx(gfx.FxLight { desc: l, radius: d[26], soft: d[27] > 0.0, muzzle: d[28] > 0.0 })
+    b.l.all[i.to_u64()].realtime = d[24] > 0.0
+    b.l.all[i.to_u64()].named = d[25] > 0.0
+    std.hot.box_put<LBox>(h, move b)
+    i
+}
+fn flick(x: f32) -> core.Flicker { if x == 1.0 { core.Flicker.Fluoro } else { if x == 2.0 { core.Flicker.Broken } else { if x == 3.0 { core.Flicker.Fire } else { if x == 4.0 { core.Flicker.Pulse } else { core.Flicker.Steady } } } } }
+@export("pg_flicker")
+pub fn pg_flicker(k: f32, seed: f64, t: f64) -> f64 { gfx.flicker(flick(k), seed, t) }
+@export("pg_lights_set")
+pub fn pg_lights_set(h: u64, id: u32, on: bool, gain: f32, move_to: [f32]) {
+    let .Some(b) = std.hot.try_box_take<LBox>(h) else { return }
+    b.l.all[id.to_u64()].enabled = on
+    b.l.all[id.to_u64()].gain = gain
+    b.l.all[id.to_u64()].desc.pos = core.v3_from(move_to, 0)
+    b.l.all[id.to_u64()].desc.dir = core.v3_from(move_to, 3)
+    std.hot.box_put<LBox>(h, move b)
+}
+@export("pg_lights_drop")
+pub fn pg_lights_drop(h: u64, id: u32) {
+    let .Some(b) = std.hot.try_box_take<LBox>(h) else { return }
+    b.l.drop(id)
+    std.hot.box_put<LBox>(h, move b)
+}
+/// out: count, n_views, hero_index, moved, group gains (4), then data (LF * 128), views (VF * 64)
+@export("pg_lights_update")
+pub fn pg_lights_update(h: u64, x: f32, y: f32, z: f32, t: f64, mut out: [f32]) {
+    let .Some(b) = std.hot.try_box_take<LBox>(h) else { return }
+    b.l.update(core.v3(x, y, z), t)
+    if out.len() > 0 {
+        out[0] = b.l.count.to_f32()
+        out[1] = b.l.n_views.to_f32()
+        out[2] = b.l.hero_index.to_f32()
+        out[3] = if b.l.moved { 1.0 } else { 0.0 }
+        b.l.moved = false
+        for i in 0u64..4 { out[4 + i] = b.l.group_gain[i] }
+        let n = gfx.LF * gfx.MAXL
+        for i in 0..n { out[8 + i] = b.l.data[i] }
+        for i in 0..gfx.VF * gfx.MAXV { out[8 + n + i] = b.l.views[i] }
+    }
+    std.hot.box_put<LBox>(h, move b)
+}
+
+struct DBox { d: gfx.DynRes }
+/// runs a whole recorded session: in = gpu, seq, wall, cpu per frame; out = f per frame
+@export("pg_dynres")
+pub fn pg_dynres(v: [f64], floor: f64, mut out: [f64]) {
+    let d = gfx.DynRes { floor, spare: false }
+    for i in 0..out.len() {
+        d.update(v[i * 4], v[i * 4 + 1].to_u32(), v[i * 4 + 2], v[i * 4 + 3], 16.6667)
+        if i % 997 == 500 { d.pause(20) }
+        out[i] = d.f
+    }
+}
+/// frustum, inside, sphere_box, level: in = vp16, then per box: mn3 mx3 scale, err5; out = flags + level per box
+@export("pg_cull")
+pub fn pg_cull(vp: [f32], v: [f32], err: [f32], mut out: [f32]) {
+    let pl = gfx.frustum(vp)
+    let lv = gfx.LodView { c: core.v3(1.0, 1.6, 2.0), k: 700.0, min_px: 0.8 }
+    for i in 0..out.len() {
+        let a = core.v3_from(v, i * 7)
+        let b = core.v3_from(v, i * 7 + 3)
+        let px = lv.px(a, b)
+        let r: f32 = if lv.tiny(a, b, px) { 100.0 } else { gfx.pick_lod(err, 0, err.len(), 0, v[i * 7 + 6] * px, gfx.LOD_PX).to_f32() }
+        if gfx.inside(pl, a, b) { r = r + 1000.0 }
+        if gfx.sphere_box(lv.c, 6.0, a, b) { r = r + 2000.0 }
+        out[i] = r
+    }
+}

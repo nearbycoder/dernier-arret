@@ -1,0 +1,635 @@
+/// Rays, wounds, damage, reactions, limbs coming off. Port of the middle of src/zombies/system.ts.
+namespace zombies
+
+// ───────────────────────── raycast ─────────────────────────
+
+/// world-space hit capsule
+@derive(Copy)
+struct Seg { a: core.V3, b: core.V3 }
+@inline fn Zed.seg(z: Zed, c: zbody.HitCap) -> Seg {
+    let q = z.body.gq_at(c.node)
+    let p = z.body.gp_at(c.node)
+    Seg { a: z.body.to_world(p.add(q.rot(c.a))), b: z.body.to_world(p.add(q.rot(c.b))) }
+}
+
+/// distance along a unit ray to a capsule, -1 for a miss
+fn ray_capsule(o: core.V3, d: core.V3, s: Seg, r: f32) -> f32 {
+    let b = s.b.sub(s.a)
+    let w = o.sub(s.a)
+    let bb = b.len2()
+    let bd = b.dot(d)
+    let bo = b.dot(w)
+    let od = w.dot(d)
+    let a = bb - bd * bd
+    if a <= 0.0000001 { return -1.0 }
+    let hb = bb * od - bo * bd
+    let c = bb * w.len2() - bo * bo - r * r * bb
+    let disc = hb * hb - a * c
+    if disc < 0.0 { return -1.0 }
+    let t0 = (0.0 - hb - disc.sqrt()) / a
+    let y = bo + t0 * bd
+    if y > 0.0 && y < bb { return t0 }
+    let q = if y <= 0.0 { w } else { w.sub(b) }
+    let h2 = d.dot(q)
+    let d2 = h2 * h2 - (q.len2() - r * r)
+    if d2 < 0.0 { return -1.0 }
+    0.0 - h2 - d2.sqrt()
+}
+
+fn Zed.cast(z: Zed, a: Assets, o: core.V3, d: core.V3, max: f32) -> Option<core.ZombieHit> {
+    let rig = a.bodies[z.bd].rig
+    let m = z.body.node(rig.role.hips).sub(o)
+    let pr = m.dot(d)
+    if m.len2() - pr * pr > 1.7 || pr < -1.3 || pr > max + 1.3 { return .None }
+    // the ray goes to the body, not every capsule to the world: one sine and cosine instead of a hundred
+    let k0 = 1.0 / z.body.scale
+    let mo = z.body.pt_to_model(o)
+    let md = z.body.dir_to_model(d)
+    let best = max * k0
+    let found: Option<u64> = .None
+    for i in 0..rig.caps.len() {
+        let c = rig.caps[i]
+        if (z.body.cut >> c.body.to_u32()) & 1 == 1 { continue }
+        let q = z.body.gq_at(c.node)
+        let p = z.body.gp_at(c.node)
+        let t = ray_capsule(mo, md, Seg { a: p.add(q.rot(c.a)), b: p.add(q.rot(c.b)) }, c.r)
+        if t >= 0.0 && t < best {
+            best = t
+            found = .Some(i)
+        }
+    }
+    let .Some(i) = found else { return .None }
+    let c = rig.caps[i]
+    let at = z.seg(c)
+    best *= z.body.scale
+    let p = o.mad(d, best)
+    let ab = at.b.sub(at.a)
+    let k = core.clamp01(p.sub(at.a).dot(ab) / (ab.len2() + 1.0e-9))
+    .Some(core.ZombieHit { zombie: z.id, zone: c.zone, pos: p, normal: p.sub(at.a.mad(ab, k)).norm(), dist: best, node: c.node.to_u32() })
+}
+
+pub fn Zombies.raycast(s: Zombies, o: core.V3, d: core.V3, max: f32) -> Option<core.ZombieHit> {
+    let best: Option<core.ZombieHit> = .None
+    let far = max
+    for z in s.zs {
+        if z.cast(s.e.a, o, d, far) is .Some(h) {
+            far = h.dist
+            best = .Some(h)
+        }
+    }
+    best
+}
+/// everybody along the ray, nearest first (penetration)
+pub fn Zombies.raycast_all(s: Zombies, o: core.V3, d: core.V3, max: f32) -> Vec<core.ZombieHit> {
+    let out: Vec<core.ZombieHit> = []
+    for z in s.zs {
+        if z.cast(s.e.a, o, d, max) is .Some(h) {
+            out.push(h)
+            let i = out.len() - 1
+            while i > 0 && out[i - 1].dist > h.dist {
+                out[i] = out[i - 1]
+                i -= 1
+            }
+            out[i] = h
+        }
+    }
+    out
+}
+
+// ───────────────────────── wounds & blood ─────────────────────────
+
+/// adds a wound sphere in bind space at a world point, snapped onto the skin
+fn Zed.wound(mut z: Zed, e: Env, mut cx: sim.Ctx, node: u64, p: core.V3, r: f32, snap: bool) {
+    let rig = e.a.bodies[z.bd].rig
+    let j = rig.skin_of[node]
+    if j < 0 || rig.ib.is_empty() { return }
+    let u = z.body.gq_at(node).conj().rot(z.body.pt_to_model(p).sub(z.body.gp_at(node)))
+    let w = core.m4_point(core.m4_invert(rig.ib, j.to_u64() * 16), 0, u)
+    if snap {
+        let bd: f32 = 0.0081
+        let best = w
+        for s in rig.surf {
+            if s.node != node && rig.parent[s.node] != node.to_i32() && rig.parent[node] != s.node.to_i32() { continue }
+            let i: u64 = 0
+            while i + 2 < s.pos.len() {
+                let a = s.pos[i] - w.x
+                let b = s.pos[i + 1] - w.y
+                let c = s.pos[i + 2] - w.z
+                let q = a * a + b * b + c * c
+                if q < bd {
+                    bd = q
+                    best = core.v3_from(s.pos, i)
+                }
+                i += 3
+            }
+        }
+        w = best
+    }
+    let k: u64 = 12
+    for i in 0..z.n_w {
+        let q = z.wounds[i * 4 + 3] * 0.7
+        if core.v3_from(z.wounds, i * 4).sub(w).len2() < q * q {
+            z.wounds[i * 4 + 3] = core.minf(0.1, z.wounds[i * 4 + 3] + r * 0.35)
+            z.show_wound(mut cx, i)
+            return
+        }
+    }
+    if z.n_w < 12 {
+        k = z.n_w
+        z.n_w += 1
+    } else {
+        let m: f32 = 9.0
+        for i in 0u64..12 {
+            if z.wounds[i * 4 + 3] < m && z.wounds[i * 4 + 3] < 0.075 {
+                m = z.wounds[i * 4 + 3]
+                k = i
+            }
+        }
+        if k == 12 { return }
+    }
+    w.put(mut z.wounds, k * 4)
+    z.wounds[k * 4 + 3] = r
+    z.show_wound(mut cx, k)
+}
+/// copies wound `k` to the engine instances
+fn Zed.show_wound(z: Zed, mut cx: sim.Ctx, k: u64) {
+    for id in z.inst {
+        if id == NONE { continue }
+        let i = id.to_u64()
+        for c in 0u64..4 {
+            let at = k * 4 + c
+            if at < cx.engine.instances[i].wounds.len() { cx.engine.instances[i].wounds[at] = z.wounds[at] } else { cx.engine.instances[i].wounds.push(z.wounds[at]) }
+        }
+    }
+}
+
+/// splatter on whatever is behind the target
+fn Env.splatter(mut e: Env, mut cx: sim.Ctx, p: core.V3, dir: core.V3, k: f32, n: u32, spread: f32) {
+    if !gore(cx) { return }
+    if e.decal_frame != e.frame {
+        e.decal_frame = e.frame
+        e.decal_budget = 10
+    }
+    for i in 0..n {
+        if e.decal_budget == 0 { return }
+        let x = dir.x + (cx.rng.next() - 0.5) * 2.0 * spread
+        let y = dir.y + (cx.rng.next() - 0.65) * spread * 1.6
+        let z = dir.z + (cx.rng.next() - 0.5) * 2.0 * spread
+        let d = core.v3(x, y, z).norm()
+        let .Some(h) = cx.phys.raycast(p, d, 4.2) else { continue }
+        e.decal_budget -= 1
+        let s = k * (0.3 + h.dist * 0.13) * cx.rng.range(0.7, 1.3)
+        let g = 1.0 - d.dot(h.normal).abs()
+        let rot = if h.normal.y.abs() > 0.7 { d.x.atan2(d.z) } else { cx.rng.next() * 0.5 - 0.25 }
+        cx.engine.spawn_decal(core.Decal { kind: "blood_splat", pos: h.pos, normal: h.normal, size: core.v3(s, s * (1.0 + g * 1.4), 0.12), rot: .Some(rot), opacity: core.maxf(0.45, 1.0 - h.dist * 0.13) })
+    }
+}
+/// the trail of somebody who bleeds
+fn Zed.drips(mut z: Zed, mut cx: sim.Ctx, dt: f32) {
+    let b = z.body.pos
+    z.bleed = core.maxf(0.0, z.bleed - dt * 0.035)
+    z.drip_d += core.hypot2(b.x - z.lx, b.z - z.lz)
+    z.lx = b.x
+    z.lz = b.z
+    z.drip_t += dt
+    if !gore(cx) || z.dist > 18.0 { return }
+    let every: f32 = if z.crawl { 0.3 } else { 0.55 / (0.4 + z.bleed) }
+    if z.drip_d <= every && z.drip_t <= 1.6 / (0.3 + z.bleed) { return }
+    z.drip_d = 0.0
+    z.drip_t = 0.0
+    if z.crawl && (z.kind != core.ZombieKind.Crawler || z.bleed > 0.4) {
+        let w = cx.rng.range(0.22, 0.34)
+        let h = cx.rng.range(0.45, 0.6)
+        cx.engine.spawn_decal(core.Decal { kind: "blood_smear", pos: core.v3(b.x, z.gy, b.z), normal: core.UP, size: core.v3(w, h, 0.1), rot: .Some(z.body.yaw), opacity: core.minf(1.0, 0.5 + z.bleed) })
+    } else {
+        let x = b.x + (cx.rng.next() - 0.5) * 0.25
+        let q = b.z + (cx.rng.next() - 0.5) * 0.25
+        let size = cx.rng.range(0.08, 0.2)
+        let rot = cx.rng.next() * 6.28
+        cx.engine.spawn_decal(core.Decal { kind: "blood_drip", pos: core.v3(x, z.gy, q), normal: core.UP, size: decal_size(size), rot: .Some(rot) })
+    }
+}
+
+// ───────────────────────── damage ─────────────────────────
+
+@derive(Copy)
+pub struct Dealt { pub killed: bool, pub dealt: f32 }
+
+pub fn Zombies.damage(mut s: Zombies, mut cx: sim.Ctx, info: core.Damage) -> Dealt {
+    let .Some(i) = s.zs.find_index { z => z.id == info.hit.zombie } else { return Dealt { killed: false, dealt: 0.0 } }
+    let r = s.zs[i].damage(mut s.e, mut cx, info)
+    s.zs[i].sync(mut cx)
+    if r.killed { s.write_horde(mut cx) }
+    r
+}
+
+fn Zed.damage(mut z: Zed, mut e: Env, mut cx: sim.Ctx, info: core.Damage) -> Dealt {
+    let h = info.hit
+    let w = wpn(info.weapon)
+    let d = info.dir
+    let zone = h.zone
+    // a blow that is no ray (a nuke) names no node: 0 at distance 0, or anything out of range. It leaves no hole and pushes nothing
+    let bare = h.node.to_u64() >= e.a.bodies[z.bd].rig.n || h.node == 0 && h.dist == 0.0
+    let node: u64 = if bare { 0 } else { h.node.to_u64() }
+    let bb = e.a.bodies[z.bd].rig.bone_body[node]
+    let bi: u64 = if bare { NOWHERE } else { if bb > 0 { bb.to_u64() } else { 0 } }
+    let shotgun = is_shotgun(info.weapon)
+    let melee = info.weapon == core.Source.Melee
+    let brute = z.kind == core.ZombieKind.Brute
+    let armor = brute && zone == core.HitZone.Torso && info.weapon != core.Source.Fire
+    // FX: small back-spatter at the entry, the real spray out of the exit
+    if w.spray > 0.0 {
+        let th: f32 = 0.08
+        for c in e.a.bodies[z.bd].rig.caps {
+            if c.node == node {
+                th = c.r
+                break
+            }
+        }
+        th *= z.body.scale * (if zone == core.HitZone.Torso || zone == core.HitZone.Gut { 1.75 } else { 1.9 })
+        let n = h.normal
+        let ex = h.pos.mad(d, th)
+        if armor {
+            cx.engine.emit(core.Fx.ImpactMetal, h.pos, core.FxOpts { normal: .Some(n), dir: .Some(n), scale: 0.6 })
+            if cx.rng.next() < 0.35 { cx.engine.emit(core.Fx.BloodMist, h.pos, core.FxOpts { dir: .Some(n), scale: 0.5 }) }
+        } else {
+            let k = w.spray * (if zone == core.HitZone.Head { 1.35 } else { if is_arm(zone) { 0.7 } else { 1.0 } })
+            cx.engine.emit(core.Fx.BloodMist, h.pos, core.FxOpts { dir: .Some(core.v3(n.x * 0.6 - d.x * 0.4, n.y * 0.6 + 0.15, n.z * 0.6 - d.z * 0.4)), scale: 0.55 * k })
+            cx.engine.emit(core.Fx.BloodSpray, ex, core.FxOpts { dir: .Some(d), scale: k, velocity: .Some(core.v3(z.vx, 0.0, z.vz)) })
+            if cx.rng.next() < (if shotgun { 0.45 } else { 0.9 }) { e.splatter(mut cx, ex, d, k, if shotgun { 1 } else { 2 }, 0.22) }
+            if cx.rng.next() < 0.4 { e.splatter(mut cx, ex, core.v3(d.x * 0.6, -0.9, d.z * 0.6), k * 0.7, 1, 0.22) }
+        }
+        if !armor || cx.rng.next() < 0.3 {
+            let hole = w.hole * cx.rng.range(0.85, 1.25)
+            if bare { z.scratch() } else { z.wound(e, mut cx, node, h.pos, hole, true) }
+            if w.sev >= 0.3 && !melee && (!shotgun || cx.rng.next() < 0.3) { if bare { z.scratch() } else { z.wound(e, mut cx, node, ex, hole * 1.55, true) } }
+            z.bleed = core.minf(1.5, z.bleed + 0.16 * w.spray)
+        }
+        let blood = core.minf(0.42, cx.engine.instances[z.inst[0].to_u64()].bloodiness + 0.016 * w.spray)
+        for id in z.inst {
+            if id != NONE { cx.engine.instances[id.to_u64()].bloodiness = blood }
+        }
+    }
+    if z.dead {
+        z.corpse_hit(mut e, mut cx, bi, w, info)
+        return Dealt { killed: false, dealt: 0.0 }
+    }
+    let head = zone == core.HitZone.Head
+    let flat = info.weapon == core.Source.Fire || info.weapon == core.Source.Grenade || melee && !head
+    let dmg = info.damage * (if flat { 1.0 } else { zone_mul(zone) * (if brute && head { 0.72 } else { 1.0 }) }) * (if armor && info.weapon != core.Source.Grenade { 0.36 } else { 1.0 })
+    if melee && head { dmg = info.damage * 1.6 }
+    let side: u64 = if zone == core.HitZone.ArmL || zone == core.HitZone.LegL { 0 } else { 1 }
+    let was = z.hp
+    z.hp -= dmg
+    z.aggro = true
+    let arm = is_arm(zone)
+    let limb = arm || is_leg(zone)
+    let left: f32 = 1.0
+    if arm {
+        z.arm_hp[side] -= dmg / (z.max_hp * 0.42)
+        left = z.arm_hp[side]
+    } else {
+        if limb {
+            z.leg_hp[side] -= dmg / (z.max_hp * 0.55)
+            left = z.leg_hp[side]
+        }
+    }
+    // limb loss
+    let sev: Option<u64> = .None
+    if limb && gore(cx) && left <= 0.0 {
+        let power = w.sev * (if shotgun { core.maxf(0.3, 1.6 - info.distance * 0.12) } else { 1.0 }) * (if brute { 0.25 } else { 1.0 })
+        if cx.rng.next() < power * (if left < -0.35 { 1.0 } else { 0.6 }) {
+            let low = bi == zbody.FARM_L || bi == zbody.FARM_R || bi == zbody.SHIN_L || bi == zbody.SHIN_R || bi == zbody.FOOT_L || bi == zbody.FOOT_R
+            let b: u64 = (if arm { zbody.UARM_L + side * 2 } else { zbody.THIGH_L + side * 3 }) + (if low { 1 } else { 0 })
+            sev = .Some(b)
+        }
+    }
+    // pellets of one blast add up even when only the last one kills
+    if e.time - z.pend_t > 0.06 { z.pend = core.ZERO }
+    z.pend_t = e.time
+    let killed = z.hp <= 0.0
+    let dealt = core.minf(was, dmg)
+    let hit = core.Event.ZombieHit { id: z.id, kind: z.kind, zone, damage: dealt, pos: h.pos, dir: d, weapon: info.weapon, killed }
+    if killed {
+        let pop = false
+        if (head || zone == core.HitZone.Neck) && gore(cx) {
+            let near: f32 = if shotgun { if info.distance < 9.0 { 0.85 } else { 0.25 } } else { w.pop + (if dmg > z.max_hp * 1.6 { 0.25 } else { 0.0 }) }
+            pop = cx.rng.next() < near
+        }
+        if sev.is_none() && limb && gore(cx) && cx.rng.next() < w.sev * 0.35 { sev = .Some(if bi < zbody.NB { bi } else { 0 }) }
+        let dis: Option<core.HitZone> = if pop { .Some(core.HitZone.Head) } else { if sev.is_some() { .Some(zone) } else { .None } }
+        if sev is .Some(b) { z.sever(mut e, mut cx, b, d, w.j) }
+        cx.push(move hit)
+        z.kill(mut e, mut cx, zone, info.weapon, d, info.distance, w.j, bi, .Some(h.pos), pop, dis)
+        return Dealt { killed: true, dealt }
+    }
+    cx.push(move hit)
+    if w.p > 0.3 { z.react(mut e, mut cx, bi, zone, h.pos, d, w.p * (if brute { if head || zone == core.HitZone.Neck { 0.85 } else { 0.45 } } else { 1.0 }), dmg) }
+    if sev is .Some(b) {
+        z.sever(mut e, mut cx, b, d, w.j)
+        z.crippled(mut e, mut cx, b, d)
+    } else {
+        if limb { z.weaken(mut e, mut cx, arm, side) }
+    }
+    z.pend = z.pend.mad(d, w.j)
+    Dealt { killed: false, dealt }
+}
+
+/// a wound nobody can see: it only counts (falling leaves blood behind)
+fn Zed.scratch(mut z: Zed) { if z.n_w < 12 { z.n_w += 1 } }
+/// the body part of a blow from nowhere
+const NOWHERE: u64 = 14
+fn Zed.push(mut z: Zed, b: u64, j: core.V3, at: core.V3) { if b < zbody.NB { z.body.rag.impulse(b, j, at) } else { z.body.rag.wake() } }
+
+/// torque = lever × bullet direction on a spring joint
+fn Zed.torque(mut z: Zed, c: u64, node: u64, p: core.V3, d: core.V3, g: f32) {
+    let t = p.sub(z.body.node(node)).cross(d)
+    z.body.kick(c, t.x * g, t.y * g * 1.5, t.z * g)
+}
+fn Zed.shove(mut z: Zed, d: core.V3, s: f32, y: f32) { z.body.off_v = z.body.off_v.add(core.v3(d.x * s, y, d.z * s)) }
+
+/// directional procedural reaction
+fn Zed.react(mut z: Zed, mut e: Env, mut cx: sim.Ctx, bi: u64, zone: core.HitZone, p: core.V3, d: core.V3, k0: f32, dmg: f32) {
+    let rn = e.a.bodies[z.bd].rig.role
+    let k = k0 * cx.rng.range(0.85, 1.2)
+    let fx = z.fx()
+    let fz = z.fz()
+    if z.st != St.Down && z.st != St.Fall {
+        match zone {
+            .Head => {
+                z.torque(zbody.C_HEAD, rn.neck, p, d, 58.0 * k)
+                z.torque(zbody.C_NECK, rn.neck, p, d, 36.0 * k)
+                z.torque(zbody.C_CHEST, rn.spine1, p, d, 5.5 * k)
+                z.shove(d, 0.25 * k, -0.15 * k)
+            }
+            .Neck => {
+                z.torque(zbody.C_HEAD, rn.chest, p, d, 26.0 * k)
+                z.torque(zbody.C_NECK, rn.chest, p, d, 26.0 * k)
+                z.torque(zbody.C_CHEST, rn.spine1, p, d, 7.0 * k)
+            }
+            .Torso => {
+                z.torque(zbody.C_CHEST, rn.hips, p, d, 23.0 * k)
+                z.torque(zbody.C_SPINE, rn.hips, p, d, 9.0 * k)
+                let v = z.body.spr_v[zbody.C_CHEST]
+                z.body.kick(zbody.C_HEAD, v.x * -0.75, v.y * -0.4, v.z * -0.75)
+                z.body.kick(zbody.C_UARM_L, v.x * -0.7, 0.0, v.z * -0.7)
+                z.body.kick(zbody.C_UARM_R, v.x * -0.7, 0.0, v.z * -0.7)
+                z.shove(d, 0.8 * k, -0.45 * k)
+            }
+            .Gut => {
+                let fr = core.maxf(0.35, 0.0 - (d.x * fx + d.z * fz))
+                z.body.kick(zbody.C_SPINE, fz * 4.4 * k * fr, 0.0, fx * -4.4 * k * fr)
+                z.body.kick(zbody.C_CHEST, fz * 4.8 * k * fr, 0.0, fx * -4.8 * k * fr)
+                z.body.kick(zbody.C_NECK, fz * 2.5 * k, 0.0, fx * -2.5 * k)
+                z.shove(d, 0.85 * k, -0.75 * k)
+                z.body.kick(zbody.C_UARM_L, fz * -2.4 * k, 0.0, fx * 2.4 * k)
+                z.body.kick(zbody.C_UARM_R, fz * -2.4 * k, 0.0, fx * 2.4 * k)
+            }
+            .ArmL | .ArmR => {
+                let l = zone == core.HitZone.ArmL
+                z.torque(if l { zbody.C_UARM_L } else { zbody.C_UARM_R }, if l { rn.uarm_l } else { rn.uarm_r }, p, d, 30.0 * k)
+                let x = (cx.rng.next() - 0.5) * 5.0 * k
+                let y = (cx.rng.next() - 0.5) * 5.0 * k
+                let w = (cx.rng.next() - 0.5) * 5.0 * k
+                z.body.kick(if l { zbody.C_FARM_L } else { zbody.C_FARM_R }, x, y, w)
+                z.torque(zbody.C_CHEST, rn.chest, p, d, 14.0 * k)
+                z.torque(zbody.C_SPINE, rn.chest, p, d, 7.0 * k)
+            }
+            .LegL | .LegR => {
+                let l = zone == core.HitZone.LegL
+                z.torque(if l { zbody.C_THIGH_L } else { zbody.C_THIGH_R }, if l { rn.thigh_l } else { rn.thigh_r }, p, d, 12.0 * k)
+                let s: f32 = if l { 1.0 } else { -1.0 }
+                z.body.kick(zbody.C_HIPS, fx * -2.0 * k * s, 0.0, fz * -2.0 * k * s)
+                z.body.kick(zbody.C_SPINE, fz * 2.6 * k + fx * 2.4 * k * s, 0.0, fx * -2.6 * k + fz * 2.4 * k * s)
+                z.shove(d, 0.35 * k, -1.7 * k)
+            }
+        }
+    }
+    if z.st == St.Down {
+        z.push(bi, d.mul(14.0 * k), p)
+        return
+    }
+    if cx.rng.next() < 0.4 { z.voice(mut e, mut cx, core.Voice.Hurt, false) }
+    if z.st == St.Link {
+        z.poise += dmg * 0.5
+        if z.poise > z.def.poise * 0.8 {
+            z.link = .None
+            z.knock(mut e, mut cx, d.x * 1.5, d.z * 1.5, 0.0, 0.3)
+        }
+        return
+    }
+    if z.st == St.Getup || z.st == St.Spawn { return }
+    let leg = is_leg(zone)
+    z.poise += dmg * (if zone == core.HitZone.Head { 0.45 } else { if leg { 1.5 } else { 1.0 } }) * (if k > 1.5 { 1.5 } else { 1.0 })
+    let mass: f32 = if z.kind == core.ZombieKind.Brute { 0.3 } else { 1.0 }
+    z.kx += d.x * 0.75 * k * mass
+    z.kz += d.z * 0.75 * k * mass
+    if z.kind == core.ZombieKind.Brute && z.charge > 0.0 && z.poise < z.def.poise { return }
+    let run = z.sp > 2.2
+    if z.poise > z.def.poise * 2.0 || run && leg && z.poise > z.def.poise * 0.7 {
+        z.poise = 0.0
+        let m: f32 = if run { z.sp * 0.25 } else { 0.0 }
+        z.knock(mut e, mut cx, d.x * 1.9 * k + fx * m, d.z * 1.9 * k + fz * m, 0.35, if run { 0.2 } else { 0.35 })
+        return
+    }
+    if z.poise <= z.def.poise || z.st == St.Stagger { return }
+    z.body.stop_action(0.12)
+    z.body.reach_w = 0.0
+    z.charge = 0.0
+    z.kx += d.x * 1.5 * k * mass
+    z.kz += d.z * 1.5 * k * mass
+    z.set(St.Stagger)
+    z.dur = cx.rng.range(0.45, 0.75)
+    z.cd = core.maxf(z.cd, 0.4)
+    let c = match zone {
+        .Head => if cx.rng.next() < 0.5 { e.a.hits[0] } else { e.a.hits[1] }
+        .Gut => e.a.hits[2], .ArmL => e.a.hits[3], .ArmR => e.a.hits[4], .LegL => e.a.hits[5], .LegR => e.a.hits[6], .Neck | .Torso => e.a.hits[7]
+    }
+    if c != NONE && !z.crawl {
+        z.body.action(c, 1.15, 0.06, 0.25, false)
+        z.dur = core.minf(0.95, e.a.clips.clip(c).dur / 1.15)
+    }
+}
+/// a limb that still hangs on, but no longer works
+fn Zed.weaken(mut z: Zed, mut e: Env, mut cx: sim.Ctx, arm: bool, side: u64) {
+    if arm {
+        if z.arm_hp[side] <= 0.15 && z.body.limp_arm[side] == 0.0 { z.body.limp_arm[side] = 1.0 }
+        return
+    }
+    z.limp = core.minf(1.0, core.maxf(0.0, 1.0 - core.minf(z.leg_hp[0], z.leg_hp[1])) * 1.1)
+    if z.leg_hp[side] <= -0.25 && !z.crawl {
+        z.knock(mut e, mut cx, 0.0, 0.0, 0.0, 0.1)
+        z.crawl = true
+        z.limp = 0.0
+    }
+}
+fn Zed.crippled(mut z: Zed, mut e: Env, mut cx: sim.Ctx, bod: u64, d: core.V3) {
+    if bod >= zbody.THIGH_L && !z.crawl {
+        z.knock(mut e, mut cx, d.x * 1.2, d.z * 1.2, 0.0, 0.15)
+        z.crawl = true
+        if e.a.legless != NONE { z.crawl_c = e.a.legless }
+        z.limp = 0.0
+    } else {
+        z.poise = 0.0
+        if z.st == St.Move || z.st == St.Attack {
+            z.body.stop_action(0.1)
+            z.set(St.Stagger)
+            z.dur = 0.8
+        }
+    }
+    z.voice(mut e, mut cx, core.Voice.Hurt, true)
+    z.bleed = 1.5
+}
+
+// ───────────────────────── dismemberment ─────────────────────────
+
+fn Zed.sever(mut z: Zed, mut e: Env, mut cx: sim.Ctx, bod: u64, d: core.V3, j: f32) {
+    let m = zbody.SUBTREE[bod] & (z.body.cut ^ zbody.ALL_BODIES)
+    if (m >> bod.to_u32()) & 1 == 0 { return }
+    let node: u64 = if bod == zbody.HEAD { e.a.bodies[z.bd].rig.role.head } else { e.a.bodies[z.bd].rig.driver[bod] }
+    let p = z.body.node(node)
+    let n = z.body.piece(e.a.bodies[z.bd].rig, bod)
+    let thigh = bod == zbody.THIGH_L || bod == zbody.THIGH_R
+    z.wound(e, mut cx, node, p, if thigh { 0.115 } else { if bod == zbody.HEAD { 0.075 } else { if bod == zbody.SHIN_L || bod == zbody.SHIN_R { 0.08 } else { 0.07 } } }, false)
+    if z.body.ragged && (z.dead || z.st == St.Down || z.st == St.Fall) {
+        n.rag = z.body.rag.clone()
+        n.ragged = true
+        n.rag.start(e.a.bodies[z.bd].rig, z.body.scale, m)
+        z.body.rag.mask = z.body.rag.mask & (m ^ 0xffffffff)
+        z.body.rag.wake()
+    } else { n.to_ragdoll(e.a.bodies[z.bd].rig, 1.0, m) }
+    z.body.cut = z.body.cut | zbody.SUBTREE[bod]
+    let i0 = z.inst[0].to_u64()
+    let tint = cx.engine.instances[i0].tint
+    let blood = core.minf(1.0, cx.engine.instances[i0].bloodiness + 0.3)
+    let wounds: Vec<f32> = []
+    for i in 0..z.n_w * 4 { wounds.push(z.wounds[i]) }
+    let inst = cx.engine.add_instance(engine.Instance { model: e.a.bodies[z.bd].model[0], cast_shadow: true, tint, bloodiness: blood, wounds: move wounds })
+    for k in 0..zbody.NB {
+        if (m >> k.to_u32()) & 1 == 0 { continue }
+        let x = d.x * 2.2 + (cx.rng.next() - 0.5) * 1.6
+        let y = 1.4 + cx.rng.next() * 1.6
+        let w = d.z * 2.2 + (cx.rng.next() - 0.5) * 1.6
+        n.rag.add_vel(k, core.v3(x, y, w))
+    }
+    let o = n.rag.pos(bod)
+    let ax = o.x + (cx.rng.next() - 0.5) * 0.3
+    let az = o.z + (cx.rng.next() - 0.5) * 0.3
+    n.rag.impulse(bod, core.v3(d.x * j * 0.1, 0.0, d.z * j * 0.1), core.v3(ax, o.y + 0.15, az))
+    n.rag.set_tone(0.02)
+    n.from_ragdoll(e.a.bodies[z.bd].rig, 0.0)
+    let piece = Piece { body: move n, inst, bd: z.bd, root: bod }
+    piece.show(mut cx)
+    e.pieces.push(move piece)
+    z.cap(e, mut cx, node)
+    let leg = bod >= zbody.THIGH_L
+    cx.engine.emit(core.Fx.GibBurst, p, core.FxOpts { dir: .Some(d), scale: if leg { 0.9 } else { 0.65 } })
+    cx.engine.emit(core.Fx.BloodSpray, p, core.FxOpts { dir: .Some(d), scale: 1.3 })
+    e.splatter(mut cx, p, d, 1.3, 3, 0.5)
+    e.burst(mut cx, p, d, 3, 2.4, 0.7, 0.8)
+    z.attach(mut cx, core.EmitterKind.BloodJet, node, if z.dead { 1.4 } else { 3.2 }, true, if leg { 1.0 } else { 0.7 })
+    while e.pieces.len() > 10 { e.free_piece(mut cx, 0) }
+    z.body.matrices(e.a.bodies[z.bd].rig)
+    z.touched = true
+}
+/// a lid on the stump left at `node`
+fn Zed.cap(mut z: Zed, e: Env, mut cx: sim.Ctx, node: u64) {
+    let rig = e.a.bodies[z.bd].rig
+    let up = rig.parent[node]
+    if up < 0 { return }
+    for c in e.a.caps {
+        if c.joint != rig.names[node] { continue }
+        let i = cx.engine.add_instance(engine.Instance { model: c.model, cast_shadow: false, bloodiness: 1.0 })
+        z.lidded = true
+        z.caps_on.push(CapOn { i, node: up.to_u64(), off: core.v3_from(rig.bind_p, node * 3).sub(core.v3_from(rig.bind_p, up.to_u64() * 3)).add(c.offset), s: c.scale })
+        return
+    }
+}
+fn Zed.pop_head(mut z: Zed, mut e: Env, mut cx: sim.Ctx, d: core.V3) {
+    let n = e.a.bodies[z.bd].rig.role.head
+    let v = z.body.node(n)
+    let p = core.v3(v.x, v.y + 0.08, v.z)
+    let bit = zbody.SUBTREE[zbody.HEAD]
+    z.body.cut = z.body.cut | bit
+    z.headless = true
+    if z.body.ragged { z.body.rag.mask = z.body.rag.mask & (bit ^ 0xffffffff) }
+    z.wound(e, mut cx, n, v, 0.085, false)
+    z.cap(e, mut cx, n)
+    cx.engine.emit(core.Fx.HeadPop, p, core.FxOpts { dir: .Some(d) })
+    cx.engine.emit(core.Fx.BloodSpray, p, core.FxOpts { dir: .Some(d), scale: 1.7 })
+    e.splatter(mut cx, p, d, 1.7, 5, 0.4)
+    e.splatter(mut cx, p, core.v3(d.x * 0.4, -1.0, d.z * 0.4), 1.1, 2, 0.5)
+    e.burst(mut cx, p, d, 9, 3.4, 0.6, 1.0)
+    z.attach(mut cx, core.EmitterKind.BloodJet, n, 2.6, true, 1.0)
+    z.bleed = 1.5
+}
+
+/// flying flesh, with its instances
+fn Env.burst(mut e: Env, mut cx: sim.Ctx, p: core.V3, d: core.V3, n: u32, speed: f32, spread: f32, size: f32) {
+    if e.gibs.parts.is_empty() { return }
+    e.gibs.burst(mut cx.rng, p, d, n, speed, spread, size, mut e.gib_fx)
+    e.carry_gibs(mut cx)
+}
+fn Env.carry_gibs(mut e: Env, mut cx: sim.Ctx) {
+    for f in e.gib_fx {
+        match f {
+            .Gone(i) => { if i != zbody.NO_INST { cx.engine.remove_instance(i) } }
+            .Splat { first, pos, normal, size, rot } => {
+                cx.engine.spawn_decal(core.Decal { kind: if first { "blood_splat" } else { "blood_drip" }, pos, normal, size: decal_size(size), rot: .Some(rot) })
+            }
+            .Fall { pos, surface } => cx.push(core.Event.BodyFall { pos, speed: 0.6, surface })
+            .Mist { pos } => cx.engine.emit(core.Fx.BloodMist, pos, core.FxOpts { scale: 0.25, count: .Some(1.0), dir: .Some(core.v3(0.0, -1.0, 0.0)) })
+        }
+    }
+    e.gib_fx.clear()
+    for i in 0..e.gibs.list.len() {
+        let fresh = e.gibs.list[i].inst == zbody.NO_INST
+        if fresh { e.gibs.list[i].inst = cx.engine.add_instance(engine.Instance { model: e.a.gib_models[e.gibs.list[i].part.to_u64()], cast_shadow: true, bloodiness: 1.0 }) }
+        if fresh || e.gibs.list[i].moved {
+            let k = e.gibs.list[i].inst.to_u64()
+            cx.engine.instances[k].transform = e.gibs.list[i].transform()
+            cx.engine.instances[k].moved = true
+        }
+    }
+}
+
+// ───────────────────────── severed limbs ─────────────────────────
+
+fn Piece.show(p: Piece, mut cx: sim.Ctx) { show_body(p.body, mut cx, p.inst, true) }
+fn Env.free_piece(mut e: Env, mut cx: sim.Ctx, i: u64) {
+    cx.engine.remove_instance(e.pieces[i].inst)
+    let _ = try e.pieces.remove(i)
+}
+fn Env.piece(mut e: Env, mut cx: sim.Ctx, i: u64, dt: f32) {
+    e.pieces[i].t += dt
+    let t = e.pieces[i].t
+    if t > 40.0 {
+        e.free_piece(mut cx, i)
+        return
+    }
+    if e.pieces[i].body.rag.asleep { return }
+    let bd = e.pieces[i].bd
+    e.pieces[i].body.rag.set_tone(if t < 1.2 { 0.05 + 0.1 * zbody.noise1(t.to_f64() * 9.0, i.to_i32()).abs() } else { 0.0 })
+    e.pieces[i].body.rag.step(e.a.bodies[bd].rig, cx.phys, dt, [], 0.7)
+    e.pieces[i].body.from_ragdoll(e.a.bodies[bd].rig, dt)
+    e.pieces[i].show(mut cx)
+    for k in 0..e.pieces[i].body.rag.impacts.len() {
+        let h = e.pieces[i].body.rag.impacts[k]
+        if e.pieces[i].splat || h.speed <= 1.2 { continue }
+        e.pieces[i].splat = true
+        cx.push(core.Event.BodyFall { pos: h.pos, speed: h.speed * 0.4, surface: h.surface })
+        if gore(cx) {
+            let size = cx.rng.range(0.3, 0.5)
+            let rot = cx.rng.next() * 6.28
+            e.splat(mut cx, "blood_splat", core.v3(h.pos.x, h.pos.y - 0.03, h.pos.z), size, rot)
+        }
+    }
+    e.pieces[i].body.rag.impacts.clear()
+    if t >= 1.1 { return }
+    e.pieces[i].tr -= dt
+    if e.pieces[i].tr <= 0.0 {
+        e.pieces[i].tr = 0.035
+        let at = e.pieces[i].body.node(e.a.bodies[bd].rig.driver[e.pieces[i].root])
+        cx.engine.emit(core.Fx.BloodMist, at, core.FxOpts { scale: 0.4, count: .Some(2.0), dir: .Some(core.v3(0.0, -1.0, 0.0)) })
+    }
+}

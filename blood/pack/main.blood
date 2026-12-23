@@ -1,0 +1,87 @@
+/// usage: pack ROOT APP.wasm OUT [--release]
+/// Plain: assets are a link to public/assets, for playing on this machine.
+/// --release: assets are copied and listed with a content hash and size, so that any static host can serve the folder and browsers can cache it for good.
+namespace pack
+
+priv fn hex10(d: [u8]) -> str {
+    let digits = "0123456789abcdef"
+    let out = ""
+    for i in 0u64..5u64 {
+        let hi = (d[i] >> 4).to_u64()
+        let lo = (d[i] & 15).to_u64()
+        out.push(digits[hi..hi + 1])
+        out.push(digits[lo..lo + 1])
+    }
+    out
+}
+
+/// Files directly in `dir`, by name.
+priv fn files(dir: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<str> = []
+    for e in std.sys.Fs.list(dir)? {
+        if e.kind is .File && !e.name.starts_with(".") { out.push(e.name.clone()) }
+    }
+    out.sort()
+    out
+}
+
+priv fn copy(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError } { let _ = std.sys.Fs.copy_file(from, to)? }
+
+priv fn pack(root: str, wasm: str, out: str, release: bool) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let web = "$root/blood/web"
+    let public = "$root/public"
+    std.sys.Fs.make_dir_all(out)?
+    for f in files(web)? { copy("$web/$f", "$out/$f")? }
+    for f in files(public)? { copy("$public/$f", "$out/$f")? }
+    copy(wasm, "$out/app.wasm")?
+    std.sys.write_text("$out/ui.css", std.sys.Fs.read_text("$web/ui.css")?.replace("url(/assets/", "url(assets/"))?
+    let all = ""
+    for f in files("$web/shaders")? {
+        all.push("//#file ${f.replace(".wgsl", "")}\n")
+        all.push(std.sys.Fs.read_text("$web/shaders/$f")?.trim_end())
+        all.push("\n")
+    }
+    std.sys.Fs.write("$out/shaders.txt", std.slice.to_vec<u8>(all))?
+    let fd = std.sys.Fs.open("$out/shaders.txt", .Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.set_file_mode(fd, 0o644)?
+    let to = "$out/assets"
+    if !release {
+        if !std.sys.Fs.exists(to)? { std.sys.Fs.symlink("$public/assets", to)? }
+        return
+    }
+    // a link from an earlier local build leads to the real assets: remove the link, never what it leads to
+    if std.sys.Fs.exists(to)? { if std.sys.Fs.lstat(to)?.kind is .Dir { std.sys.Fs.remove_tree(to)? } else { std.sys.Fs.remove(to)? } }
+    let names: Vec<str> = []
+    for e in std.fs_ops.walk_dir("$public/assets")? { if !e.is_dir { names.push(std.path.relative("$public/assets", e.path)) } }
+    names.sort()
+    let index = "{"
+    let made: str = ""
+    for f in names {
+        if f.starts_with(".") || f.contains("/.") { continue }
+        let bytes = std.sys.Fs.read("$public/assets/$f")?
+        let dir = std.path.parent("$to/$f") ?? to
+        if dir != made { std.sys.Fs.make_dir_all(dir)?; made = dir.clone() }
+        copy("$public/assets/$f", "$to/$f")?
+        if index.len > 1 { index.push(",") }
+        index.push("${std.json.encode(f)}:[\"${hex10(std.crypto.sha256(bytes))}\",${bytes.len()}]")
+    }
+    index.push("}")
+    let page = std.sys.Fs.read_text("$out/index.html")?
+    std.sys.write_text("$out/index.html", page.replace("<!--ASSETS-->", "<script>globalThis.__ASSETS__=$index</script>"))?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() < 3 { std.sys.Stdio.eprintln("usage: pack ROOT APP.wasm OUT [--release]"); return 2 }
+        try {
+            pack(args[0], args[1], args[2], args.len() > 3 && args[3] == "--release")?
+            std.sys.Stdio.eprintln("packed ${args[2]}")
+            0u8
+        } catch {
+            std.sys.IoError { path, .. } => { std.sys.Stdio.eprintln("pack failed at $path"); 1u8 }
+            _ => { std.sys.Stdio.eprintln("pack failed: a text file is not UTF-8"); 1u8 }
+        }
+    }
+}

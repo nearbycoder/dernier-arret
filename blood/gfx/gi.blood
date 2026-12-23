@@ -1,0 +1,473 @@
+/// SH probe volume, reflection cubes, BRDF table, built-in environments. Port of src/engine/gi.ts.
+namespace gfx
+
+/// edge and mips of a reflection cube
+pub const RS: u32 = 128
+pub const RM: u32 = 6
+@derive(Copy, Eq)
+pub enum Env { Studio, Dark, Overcast }
+
+/// a 16-bit float; infinities become 65504 and NaN 0, as in the TypeScript
+@inline pub fn half_to_f32(h: u32) -> f32 {
+    let e = h & 0x7c00
+    if e == 0x7c00 { return if h & 0x3ff != 0 { 0.0 } else { if h & 0x8000 != 0 { -65504.0 } else { 65504.0 } } }
+    // exponent shifted into place, then scaled: right for the tiny ones too
+    let m = std.f32.from_bits((h & 0x7fff) << 13) * 5192296858534827628530496329220096.0
+    if h & 0x8000 != 0 { 0.0 - m } else { m }
+}
+/// 0..65000 as a 16-bit float
+fn to_half(x: f64) -> u32 {
+    let v = if x > 65000.0 { 65000.0 } else { x }
+    if v < 0.00000006 { return 0 }
+    let e = v.log2().floor()
+    if e < -14.0 { e = -14.0 }
+    if v < 0.00006103515625 { return (v * 16777216.0).round().to_u32() }
+    ((v / e.exp2() - 1.0) * 1024.0).round().to_u32() + ((e + 15.0).to_u32() << 10)
+}
+/// half number `i` of an array read as words
+@inline fn half_at(w: [u32], i: u64) -> f32 { half_to_f32((w[i >> 1] >> ((i & 1).to_u32() * 16)) & 0xffff) }
+
+struct ReflJob { fetch: BctFetch, desc: core.Reflection }
+pub struct Gi {
+    /// 3D textures: r, g, b spherical harmonics, summed over the light groups
+    pub probe: [Tex; 3] = [Tex {}; 3]
+    pub origin: core.V3 = core.V3 { x: -0.5, y: -0.5, z: -0.5 }
+    pub inv_spacing: core.V3 = core.V3 { x: 0.001, y: 0.001, z: 0.001 }
+    pub dims: [u32; 3] = [1, 1, 1]
+    pub groups: u32 = 1
+    /// `view` is a cube-array view
+    pub cube: Tex = Tex {}
+    /// storage buffer, 48 bytes per cube
+    pub refl_buf: u32 = 0
+    pub refl_count: u32 = 0
+    /// 64² BRDF table
+    pub lut: Tex = Tex {}
+    /// goes up when a texture above changes: rebuild the scene bind group
+    pub version: u32 = 0
+    /// probe data: group → z → y → x → 3 × 4 numbers
+    pub cpu: Vec<f32> = []
+    /// cubes filtered per `poll`
+    pub cubes_per_step: u32 = 3
+    smp: u32 = 0
+    p_sum: u32 = 0
+    p_pre: u32 = 0
+    p_down: u32 = 0
+    l_sum: u32 = 0
+    l_pre: u32 = 0
+    l_down: u32 = 0
+    uni: u32 = 0
+    data: u32 = 0
+    data_size: u32 = 0
+    sum_group: u32 = 0
+    /// gains of the last sum in thousandths, -1 = sum again
+    last: [i32; 4] = [-1, -1, -1, -1]
+    file: u32 = 0
+    want: core.Probes = core.Probes {}
+    alt: core.Probes = core.Probes {}
+    jobs: Vec<ReflJob> = []
+    loading: bool = false
+    /// the array being filled, and how far
+    next: Tex = Tex {}
+    at: u64 = 0
+    info: Vec<f32> = []
+    words: Vec<u32> = []
+}
+const F16_RGBA: str = "rgba16float"
+/// `linear` = the clamped linear sampler
+pub fn Gi.new(mut g: Gpu, linear: u32) -> Gi needs { host.Js } {
+    let m = g.shader("setup", "setup", [])
+    let p = Gi { smp: linear, p_sum: compute_now("sumSH", m, "sumSH"), p_pre: compute_now("prefilter", m, "prefilter"), p_down: compute_now("downsample", m, "downsample") }
+    p.l_sum = host.Js.gpu_layout_of(p.p_sum, 0)
+    p.l_pre = host.Js.gpu_layout_of(p.p_pre, 0)
+    p.l_down = host.Js.gpu_layout_of(p.p_down, 0)
+    p.lut = g.texture("brdf", 64, 64, 1, 1, F16_RGBA, host.T_STORAGE | host.T_BIND)
+    let brdf = compute_now("brdf", m, "brdf")
+    let l = host.Js.gpu_layout_of(brdf, 0)
+    let b = Group {}
+    b.res(0, p.lut.view)
+    let bg = b.make("brdf", l)
+    let e = host.Js.enc_new()
+    let c = host.Js.begin_compute(e, "brdf", 0, 0)
+    host.Js.pass_pipeline(c, brdf)
+    host.Js.pass_group(c, 0, bg)
+    host.Js.pass_dispatch(c, 8, 8, 1)
+    host.Js.pass_end(c)
+    host.Js.enc_submit(e)
+    for h in [bg, l, brdf, m] { host.Js.drop(h) }
+    p.uni = g.buffer("probeSum", 32, host.B_UNIFORM)
+    p.refl_buf = g.buffer("reflections", 48 * 32, host.B_STORAGE)
+    p.environment(mut g, Env.Dark)
+    p
+}
+fn Gi.make_volume(mut p: Gi, mut g: Gpu, x: u32, y: u32, z: u32) needs { host.Js } {
+    for i in 0u64..3 {
+        g.drop_texture(mut p.probe[i], F16_RGBA)
+        p.probe[i] = g.texture3d("probes", x, y, z, F16_RGBA, host.T_STORAGE | host.T_BIND)
+    }
+}
+fn make_cubes(mut g: Gpu, n: u32) -> Tex needs { host.Js } {
+    let t = g.texture("reflections", RS, RS, 6 * n, RM, F16_RGBA, host.T_STORAGE | host.T_BIND | host.T_COPY_DST)
+    host.Js.drop(t.view)
+    t.view = host.Js.gpu_view(t.tex, "{\"dimension\":\"cube-array\"}")
+    t
+}
+fn Gi.set_sh(mut p: Gi, mut g: Gpu, move d: Vec<f32>, groups: u32, dims: [u32; 3]) needs { host.Js } {
+    g.drop_buffer(mut p.data, p.data_size)
+    p.data_size = d.len().to_u32() * 4
+    p.data = g.buffer_f32("probeData", d, host.B_STORAGE)
+    p.cpu = d
+    p.groups = groups
+    p.dims = dims
+    host.release(mut p.sum_group)
+    p.last = [-1, -1, -1, -1]
+}
+/// adds the pass that sums the groups when their brightness changed
+pub fn Gi.update(mut p: Gi, enc: u32, gain: [f32; 4]) needs { host.Js } {
+    let same = true
+    for i in 0u64..4 {
+        let k = (gain[i] * 1000.0).round().to_i32_sat()
+        if k != p.last[i] { same = false }
+        p.last[i] = k
+    }
+    if same { return }
+    host.Js.gpu_write_u32(p.uni, 0, [p.dims[0], p.dims[1], p.dims[2], p.groups])
+    host.Js.gpu_write_f32(p.uni, 16, gain)
+    if p.sum_group == 0 {
+        let b = Group {}
+        b.buf(7, p.uni)
+        b.buf(8, p.data)
+        for i in 0u32..3 { b.res(9 + i, p.probe[i.to_u64()].view) }
+        p.sum_group = b.make("probes", p.l_sum)
+    }
+    let c = host.Js.begin_compute(enc, "probes", 0, 0)
+    host.Js.pass_pipeline(c, p.p_sum)
+    host.Js.pass_group(c, 0, p.sum_group)
+    host.Js.pass_dispatch(c, (p.dims[0] + 3) / 4, (p.dims[1] + 3) / 4, (p.dims[2] + 3) / 4)
+    host.Js.pass_end(c)
+}
+
+/// starts loading. `alt` = probes.json, used when the file does not match `pr` (url "" = none)
+pub fn Gi.load_probes(mut p: Gi, pr: core.Probes, alt: core.Probes) needs { host.Js } {
+    host.release(mut p.file)
+    p.want = pr.clone()
+    p.alt = alt.clone()
+    p.file = host.Js.fetch(pr.url)
+}
+fn cells(q: core.Probes) -> u64 { (q.dims[0] * q.dims[1] * q.dims[2]).to_u64() }
+/// does a file of `n` numbers hold this volume, with or without the validity tail
+fn fits(q: core.Probes, n: u64) -> bool {
+    let c = cells(q)
+    let all = c * 12 * (if q.groups > 0 { q.groups } else { 1 }).to_u64()
+    c > 0 && (n == all || n == all + c)
+}
+/// Numbers of a probes.bin (`w`, `n` halves in words) for at most 4 groups. Valid probes are spread into walls, so that
+/// hardware filtering never fetches black
+pub fn read_probes(w: [u32], n: u64, q: core.Probes) -> Vec<f32> {
+    let c = cells(q)
+    let all = (if q.groups > 0 { q.groups } else { 1 }).to_u64()
+    let gs = if all < 4 { all } else { 4 }
+    let d: Vec<f32> = Vec.with_capacity(c * 12 * gs)
+    for i in 0..c * 12 * gs { d.push(half_at(w, i)) }
+    let off = c * 12 * all
+    let val: Vec<bool> = Vec.with_capacity(c)
+    for i in 0..c { val.push(off + i >= n || half_at(w, off + i) > 0.5) }
+    let nx = q.dims[0].to_u64()
+    let ny = q.dims[1].to_u64()
+    let nz = q.dims[2].to_u64()
+    let fresh: Vec<u64> = []
+    for _ in 0u64..6 {
+        let left = false
+        fresh.clear()
+        for z in 0..nz {
+            for y in 0..ny {
+                for x in 0..nx {
+                    let i = x + nx * (y + ny * z)
+                    if val[i] { continue }
+                    let from: [u64; 6] = [0; 6]
+                    let k: u64 = 0
+                    if x + 1 < nx && val[i + 1] {
+                        from[k] = i + 1
+                        k += 1
+                    }
+                    if x > 0 && val[i - 1] {
+                        from[k] = i - 1
+                        k += 1
+                    }
+                    if y + 1 < ny && val[i + nx] {
+                        from[k] = i + nx
+                        k += 1
+                    }
+                    if y > 0 && val[i - nx] {
+                        from[k] = i - nx
+                        k += 1
+                    }
+                    if z + 1 < nz && val[i + nx * ny] {
+                        from[k] = i + nx * ny
+                        k += 1
+                    }
+                    if z > 0 && val[i - nx * ny] {
+                        from[k] = i - nx * ny
+                        k += 1
+                    }
+                    if k == 0 {
+                        left = true
+                        continue
+                    }
+                    for g in 0..gs {
+                        for a in 0u64..12 {
+                            let s: f32 = 0.0
+                            for j in 0..k { s = s + d[(from[j] + c * g) * 12 + a] }
+                            d[(i + c * g) * 12 + a] = s / k.to_f32()
+                        }
+                    }
+                    fresh.push(i)
+                }
+            }
+        }
+        for i in fresh { val[i] = true }
+        if !left { break }
+    }
+    d
+}
+fn Gi.probes_in(mut p: Gi, mut g: Gpu) needs { host.Js } {
+    let n = (host.Js.blob_len(p.file) / 2).to_u64()
+    let q = p.want.clone()
+    if !fits(q, n) {
+        if !fits(p.alt, n) {
+            host.fail_log("probes: ${p.want.url} holds $n floats, which does not match dims ${p.want.dims[0]},${p.want.dims[1]},${p.want.dims[2]} × ${p.want.groups} groups")
+            return
+        }
+        q = p.alt.clone()
+    }
+    let w: Vec<u32> = Vec.filled((n + 1) / 2, 0)
+    let _ = host.Js.blob_read_u32(p.file, 0, mut w)
+    let d = read_probes(w, n, q)
+    p.make_volume(mut g, q.dims[0], q.dims[1], q.dims[2])
+    p.origin = q.origin
+    p.inv_spacing = core.v3(1.0 / q.spacing.x, 1.0 / q.spacing.y, 1.0 / q.spacing.z)
+    let gs = if q.groups == 0 { 1 } else { min32(4, q.groups) }
+    p.set_sh(mut g, d, gs, q.dims)
+    p.version += 1
+}
+
+/// at most 32 cubes. None = shaders fall back to the SH volume
+pub fn Gi.load_reflections(mut p: Gi, rs: [core.Reflection]) needs { host.Js } {
+    p.jobs.clear()
+    p.at = 0
+    p.info.clear()
+    for r in rs {
+        if p.jobs.len() < 32 { p.jobs.push(ReflJob { fetch: BctFetch.start(r.url, NO_CAP), desc: r.clone() }) }
+    }
+    p.loading = true
+}
+fn volume(r: core.Reflection) -> f32 { (r.box_max.x - r.box_min.x) * (r.box_max.y - r.box_min.y) * (r.box_max.z - r.box_min.z) }
+fn Gi.cubes_in(mut p: Gi, mut g: Gpu) needs { host.Js } {
+    if p.next.tex == 0 {
+        for i in 0..p.jobs.len() { if p.jobs[i].fetch.poll() == host.PENDING { return } }
+        for i in 0..p.jobs.len() {
+            if p.jobs[i].fetch.state == host.FAILED { host.fail_log("reflection ${p.jobs[i].desc.url} ${p.jobs[i].fetch.error}") }
+            if p.jobs[i].fetch.bct.kind != BCT_RGBA16F { p.jobs[i].fetch.free() }
+        }
+        p.jobs.retain { j => j.fetch.state == host.READY && j.fetch.bct.kind == BCT_RGBA16F }
+        if p.jobs.is_empty() {
+            p.refl_count = 0
+            p.version += 1
+            p.loading = false
+            return
+        }
+        // smallest room first
+        for i in 1..p.jobs.len() {
+            let k = i
+            while k > 0 && volume(p.jobs[k - 1].desc) > volume(p.jobs[k].desc) {
+                p.jobs.swap(k - 1, k)
+                k -= 1
+            }
+        }
+        p.next = make_cubes(mut g, p.jobs.len().to_u32())
+        p.at = 0
+        p.info = Vec.filled(12 * 32, 0.0)
+    }
+    for _ in 0..p.cubes_per_step {
+        if p.at == p.jobs.len() { break }
+        let i = p.at
+        let t = p.jobs[i].fetch.bct
+        let n = (t.w * t.w * 6 * 4).to_u64()
+        while p.words.len() < n / 2 { p.words.push(0) }
+        let _ = host.Js.blob_read_u32(t.blob, BCT_HEAD, mut p.words[0..n / 2])
+        let lum = mean_light(p.words, n)
+        p.filter(p.next.tex, i.to_u32(), t.w, t.blob, BCT_HEAD)
+        let o = i * 12
+        let at = p.jobs[i].desc.pos
+        let lo = p.jobs[i].desc.box_min
+        let hi = p.jobs[i].desc.box_max
+        at.put(mut p.info, o)
+        p.info[o + 3] = i.to_f32()
+        lo.put(mut p.info, o + 4)
+        p.info[o + 7] = lum
+        hi.put(mut p.info, o + 8)
+        p.info[o + 11] = 0.6
+        p.jobs[i].fetch.free()
+        p.at += 1
+    }
+    if p.at < p.jobs.len() { return }
+    g.drop_texture(mut p.cube, F16_RGBA)
+    p.cube = p.next
+    p.next = Tex {}
+    host.Js.gpu_write_f32(p.refl_buf, 0, p.info)
+    p.refl_count = p.jobs.len().to_u32()
+    p.version += 1
+    p.jobs.clear()
+    p.loading = false
+}
+/// average brightness of a cube, from every 7th pixel
+pub fn mean_light(w: [u32], n: u64) -> f32 {
+    let s: f64 = 0.0
+    let c: f64 = 0.0
+    let k: u64 = 0
+    while k < n {
+        s = s + 0.2126 * half_at(w, k).to_f64() + 0.7152 * half_at(w, k + 1).to_f64() + 0.0722 * half_at(w, k + 2).to_f64()
+        c = c + 1.0
+        k += 28
+    }
+    (s / c).to_f32()
+}
+/// once per frame while loading: PENDING, or READY when probes and reflections are settled (what failed is logged and left out)
+pub fn Gi.poll(mut p: Gi, mut g: Gpu) -> u32 needs { host.Js } {
+    if p.file != 0 {
+        let s = host.Js.state(p.file)
+        if s == host.FAILED { host.fail_log("probes ${host.text(host.Js.error(p.file))}") }
+        if s == host.READY { p.probes_in(mut g) }
+        if s != host.PENDING { host.release(mut p.file) }
+        return host.PENDING
+    }
+    if p.loading { p.cubes_in(mut g) }
+    if p.loading { host.PENDING } else { host.READY }
+}
+
+fn array_view(t: u32, mip: u32) -> u32 needs { host.Js } { host.Js.gpu_view(t, "{\"dimension\":\"2d-array\",\"baseMipLevel\":$mip,\"mipLevelCount\":1}") }
+/// Cube `layer` of `cubes` from 6 stacked `s`×`s` faces of rgba half floats in a blob: mips, then one filtered level per roughness
+fn Gi.filter(p: Gi, cubes: u32, layer: u32, s: u32, blob: u32, from: u32) needs { host.Js } {
+    let mips = 1 + log2i(s)
+    let src = host.Js.gpu_make(host.MK_TEXTURE, "{\"label\":\"cube source\",\"size\":[$s,$s,6],\"format\":\"rgba16float\",\"mipLevelCount\":$mips,\"usage\":${host.T_STORAGE | host.T_BIND | host.T_COPY_DST}}")
+    host.Js.gpu_write_tex_blob(src, [0, 0, 0, 0, s, s, 6, s * 8, s], blob, from, s * s * 48)
+    let trash: Vec<u32> = []
+    let e = host.Js.enc_new()
+    let c = host.Js.begin_compute(e, "cube", 0, 0)
+    host.Js.pass_pipeline(c, p.p_down)
+    for m in 1..mips {
+        let a = array_view(src, m - 1)
+        let b = array_view(src, m)
+        let l = Group {}
+        l.res(5, a)
+        l.res(6, b)
+        let bg = l.make("cube mip", p.l_down)
+        host.Js.pass_group(c, 0, bg)
+        let n = (half_down(s, m) + 7) / 8
+        host.Js.pass_dispatch(c, n, n, 6)
+        for h in [a, b, bg] { trash.push(h) }
+    }
+    host.Js.pass_pipeline(c, p.p_pre)
+    let cube = host.Js.gpu_view(src, "{\"dimension\":\"cube\"}")
+    trash.push(cube)
+    for m in 0..RM {
+        let n = RS >> m
+        let u = host.Js.gpu_make(host.MK_BUFFER, "{\"size\":16,\"usage\":${host.B_UNIFORM | host.B_COPY_DST}}")
+        host.Js.gpu_write_f32(u, 0, [m.to_f32() / (RM - 1).to_f32(), n.to_f32()])
+        host.Js.gpu_write_u32(u, 8, [layer, 128])
+        let v = array_view(cubes, m)
+        let l = Group {}
+        l.buf(1, u)
+        l.res(2, cube)
+        l.res(3, p.smp)
+        l.res(4, v)
+        let bg = l.make("prefilter", p.l_pre)
+        host.Js.pass_group(c, 0, bg)
+        host.Js.pass_dispatch(c, (n + 7) / 8, (n + 7) / 8, 6)
+        for h in [u, v, bg] { trash.push(h) }
+    }
+    host.Js.pass_end(c)
+    host.Js.enc_submit(e)
+    for h in trash { host.Js.drop(h) }
+    host.Js.gpu_destroy(src)
+}
+
+fn face_dir(f: u64, u: f64, v: f64) -> [f64; 3] {
+    if f == 0 { return [1.0, 0.0 - v, 0.0 - u] }
+    if f == 1 { return [-1.0, 0.0 - v, u] }
+    if f == 2 { return [u, 1.0, v] }
+    if f == 3 { return [u, -1.0, 0.0 - v] }
+    if f == 4 { return [u, 0.0 - v, 1.0] }
+    [0.0 - u, 0.0 - v, -1.0]
+}
+fn step64(a: f64, b: f64, x: f64) -> f64 {
+    let t = sat((x - a) / (b - a))
+    t * t * (3.0 - 2.0 * t)
+}
+/// a soft box light seen in direction `d`
+fn soft_box(d: [f64; 3], x: f64, y: f64, z: f64, w: f64, s: f64) -> f64 { s * step64(w, w + 0.08, (d[0] * x + d[1] * y + d[2] * z) / (x * x + y * y + z * z).sqrt()) }
+fn env_color(kind: Env, d: [f64; 3]) -> [f64; 3] {
+    match kind {
+        .Studio => {
+            let g = 0.16 + 0.12 * d[1]
+            let k = soft_box(d, 0.8, 0.6, 0.5, 0.88, 5.0) + soft_box(d, 0.0, 1.0, 0.0, 0.9, 2.5)
+            let r = soft_box(d, -0.9, 0.3, -0.2, 0.9, 2.6)
+            [g + k + r * 0.75, g + k * 0.96 + r * 0.9, g * 1.03 + k * 0.9 + r * 1.15]
+        }
+        .Overcast => {
+            let g = step64(-0.2, 0.6, d[1]) * 1.6 + 0.1
+            [g * 0.86, g * 0.95, g * 1.08]
+        }
+        .Dark => {
+            let g = 0.006 + 0.006 * (if d[1] > 0.0 { d[1] } else { 0.0 })
+            [g * 0.8, g, g * 1.05]
+        }
+    }
+}
+/// a built-in surrounding: 6 faces of 32² rgba half floats, 12 harmonics, mean brightness
+pub struct EnvData { pub half: Vec<u8> = [], pub sh: Vec<f32> = [], pub light: f32 = 0.0 }
+pub fn env_data(kind: Env) -> EnvData {
+    let out = EnvData { half: Vec.with_capacity(49152) }
+    // rounded at every step, as the Float32Array of the TypeScript was
+    let sh: [f32; 12] = [0.0; 12]
+    let sum: f64 = 0.0
+    let lum: f64 = 0.0
+    let pi4 = 4.0 * std.f64.PI
+    for f in 0u64..6 {
+        for y in 0u64..32 {
+            for x in 0u64..32 {
+                let q = face_dir(f, (x.to_f64() + 0.5) / 32.0 * 2.0 - 1.0, (y.to_f64() + 0.5) / 32.0 * 2.0 - 1.0)
+                let l = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2]).sqrt()
+                let d: [f64; 3] = [q[0] / l, q[1] / l, q[2] / l]
+                let c = env_color(kind, d)
+                for v in c { out.half.push_u16_le(to_half(v).to_u16()) }
+                out.half.push_u16_le(0x3c00)
+                let w = 4.0 / (l * l * l) / 1024.0
+                sum = sum + w
+                lum = lum + w * (0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2])
+                for k in 0u64..3 {
+                    sh[k * 4] = (sh[k * 4].to_f64() + w * c[k] / pi4).to_f32()
+                    for a in 0u64..3 { sh[k * 4 + 1 + a] = (sh[k * 4 + 1 + a].to_f64() + w * c[k] * d[a] * 2.0 / pi4).to_f32() }
+                }
+            }
+        }
+    }
+    for v in sh { out.sh.push(v) }
+    out.light = (lum / sum).to_f32()
+    out
+}
+/// simple built-in surroundings; `Dark` is what the game starts with
+pub fn Gi.environment(mut p: Gi, mut g: Gpu, kind: Env) needs { host.Js } {
+    let d = env_data(kind)
+    p.make_volume(mut g, 1, 1, 1)
+    p.origin = core.v3(-0.5, -0.5, -0.5)
+    p.inv_spacing = core.v3(0.0001, 0.0001, 0.0001)
+    p.set_sh(mut g, d.sh, 1, [1, 1, 1])
+    g.drop_texture(mut p.cube, F16_RGBA)
+    p.cube = make_cubes(mut g, 1)
+    let b = host.Js.blob_new(d.half)
+    p.filter(p.cube.tex, 0, 32, b, 0)
+    host.Js.drop(b)
+    host.Js.gpu_write_f32(p.refl_buf, 0, [0.0, 0.0, 0.0, 0.0, -10000.0, -10000.0, -10000.0, d.light, 10000.0, 10000.0, 10000.0, 0.5])
+    p.refl_count = 1
+    p.version += 1
+}

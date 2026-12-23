@@ -1,0 +1,293 @@
+/// One living infected per frame: senses, attacks, staggering, lying down and getting up.
+namespace zombies
+
+/// Everything it does in every state. True when it has burnt to death.
+fn Zed.senses(mut z: Zed, mut e: Env, mut cx: sim.Ctx, dt: f32) -> bool {
+    let eye = cx.player.eye
+    if z.buff > 0.0 { z.buff -= dt }
+    z.cd -= dt
+    z.charge_cd -= dt
+    z.scream_cd -= dt
+    z.poise = core.maxf(0.0, z.poise - z.def.poise * 0.55 * dt)
+    z.los_t -= dt
+    if z.los_t <= 0.0 {
+        z.los_t = 0.2 + cx.rng.next() * 0.15
+        let h = z.body.node(e.a.bodies[z.bd].rig.role.head)
+        z.los = z.dist < 26.0 && cx.phys.line_of_sight(h, eye)
+        if z.los && !z.aggro && z.dist < 17.0 {
+            z.aggro = true
+            z.voice(mut e, mut cx, core.Voice.Aggro, false)
+        }
+    }
+    z.voice_t -= dt
+    if z.voice_t <= 0.0 { z.voice(mut e, mut cx, if z.dist < 7.0 { core.Voice.Aggro } else { core.Voice.Idle }, false) }
+    if z.jaw_t > 0.0 {
+        z.jaw_t -= dt
+        z.body.jaw += (0.42 + 0.12 * (e.time * 21.0).sin().to_f32() - z.body.jaw) * core.minf(1.0, dt * 12.0)
+    } else { z.body.jaw += ((if z.dist < 3.0 { 0.2 } else { 0.06 }) - z.body.jaw) * core.minf(1.0, dt * 5.0) }
+    z.body.look = eye
+    z.body.look_w = if z.st == St.Move || z.st == St.Attack { if z.aggro || z.dist < 8.0 { 1.0 } else { 0.2 } } else { if z.st == St.Stagger { 0.3 } else { 0.0 } }
+    if z.bleed > 0.0 { z.drips(mut cx, dt) }
+    if z.kind == core.ZombieKind.Burning {
+        z.burn_t += dt
+        if z.dist < 1.25 && z.burn_t > 0.5 {
+            z.burn_t = 0.0
+            z.hurt(mut cx, 3.0)
+        }
+        if z.age > 4.0 { z.hp -= dt * 1.2 }
+        if z.hp <= 0.0 {
+            z.kill(mut e, mut cx, core.HitZone.Torso, core.Source.Fire, core.UP, 0.0, 0.0, zbody.CHEST, .None, false, .None)
+            return true
+        }
+    }
+    false
+}
+
+fn Zombies.live(mut s: Zombies, mut cx: sim.Ctx, i: u64, dt: f32, engaged: u32) {
+    if s.zs[i].senses(mut s.e, mut cx, dt) { return }
+    match s.zs[i].st {
+        .Move => s.do_move(mut cx, i, dt, engaged)
+        .Attack => s.zs[i].do_attack(mut s.e, mut cx, dt)
+        .Link => s.zs[i].do_link(mut s.e, mut cx, dt)
+        .Stagger => s.zs[i].do_stagger(mut s.e, mut cx, dt)
+        .Down => s.zs[i].do_down(mut s.e, mut cx, dt)
+        .Fall => s.zs[i].do_fall(mut s.e, mut cx)
+        .Getup => s.zs[i].do_getup(mut s.e, mut cx, dt)
+        .Scream => {
+            if s.zs[i].do_scream(mut s.e, mut cx, dt) {
+                let p = s.zs[i].body.pos
+                for o in 0..s.zs.len() {
+                    if s.zs[o].dead || s.zs[o].body.pos.dist_xz(p) >= 20.0 { continue }
+                    s.zs[o].buff = 7.0
+                    s.zs[o].aggro = true
+                }
+            }
+            if s.zs[i].t > s.zs[i].dur { s.zs[i].set(St.Move) }
+            s.zs[i].slide(mut s.e, mut cx, dt)
+        }
+        .Spawn => s.zs[i].do_spawn()
+        .Dead => {}
+    }
+}
+
+fn Zed.do_getup(mut z: Zed, mut e: Env, mut cx: sim.Ctx, dt: f32) {
+    if z.body.act == NONE || z.t > z.dur {
+        z.set(St.Move)
+        z.sp = 0.0
+    }
+    z.slide(mut e, mut cx, dt)
+}
+/// true at the moment the scream goes out
+fn Zed.do_scream(mut z: Zed, mut e: Env, mut cx: sim.Ctx, dt: f32) -> bool {
+    z.sp *= (-8.0 * dt).exp()
+    z.face(cx, dt, 1.0)
+    if z.t <= 0.35 || z.hit_done { return false }
+    z.hit_done = true
+    z.voice(mut e, mut cx, core.Voice.Scream, true)
+    cx.push(core.Event.LightsFlicker { strength: 0.65, seconds: 1.6 })
+    true
+}
+/// rises out of the floor or from a seat
+fn Zed.do_spawn(mut z: Zed) {
+    z.from.x += z.body.rdx
+    z.to.x += z.body.rdx
+    z.from.z += z.body.rdz
+    z.to.z += z.body.rdz
+    z.body.rdx = 0.0
+    z.body.rdz = 0.0
+    let k = core.minf(1.0, z.t / core.maxf(0.2, z.dur * 0.55))
+    z.body.pos = z.from.lerp(z.to, k * k * (3.0 - 2.0 * k))
+    if z.t >= z.dur { z.set(St.Move) }
+}
+
+// ───────────────────────── attacks ─────────────────────────
+
+fn Zed.start_attack(mut z: Zed, mut e: Env, mut cx: sim.Ctx, lunge: bool) {
+    let k = kind_index(z.kind)
+    let c: u32 = NONE
+    if z.crawl {
+        if !e.a.clips.crawl_attack.is_empty() { c = e.a.clips.crawl_attack[0] } else { if !e.a.clips.attack.is_empty() { c = e.a.clips.attack[0] } }
+    } else {
+        c = if lunge && !e.a.clips.lunge.is_empty() { pick(mut cx.rng, e.a.clips.lunge) } else { pick(mut cx.rng, e.a.attack[k]) }
+    }
+    if c == NONE { return }
+    if !z.crawl {
+        for i in 0u32..6 {
+            let n = e.a.clips.clip(c).name
+            let no_l = (z.body.cut >> 4) & 3 != 0 || z.arm_hp[0] <= 0.0
+            let no_r = (z.body.cut >> 6) & 3 != 0 || z.arm_hp[1] <= 0.0
+            if !(n.ends_with("_l") && no_l || n.ends_with("_r") && no_r) { break }
+            c = pick(mut cx.rng, e.a.attack[k])
+        }
+    }
+    z.set(St.Attack)
+    z.hit_done = false
+    z.lunge_v = if lunge { if z.kind == core.ZombieKind.Crawler { 3.4 } else { 5.0 } } else { 0.0 }
+    let dur = e.a.clips.clip(c).dur
+    let base = dur * e.a.clips.clip(c).peak
+    let wind: f32 = if z.def.run { 0.34 } else { if z.kind == core.ZombieKind.Brute { 0.72 } else { if z.crawl { 0.4 } else { 0.52 } } }
+    let rate = core.maxf(0.75, core.minf(2.0, base / wind)) * (if z.buff > 0.0 { 1.15 } else { 1.0 })
+    z.hit_at = base / rate
+    z.dur = dur / rate
+    z.body.action(c, rate, 0.14, 0.3, !z.crawl && !lunge && z.sp > 0.5)
+    z.body.reach_w = 0.0
+    if cx.rng.next() < 0.75 { z.voice(mut e, mut cx, core.Voice.Attack, false) }
+}
+
+fn Zed.do_attack(mut z: Zed, mut e: Env, mut cx: sim.Ctx, dt: f32) {
+    let pl = cx.player
+    let d = z.dist
+    let h = z.hit_at
+    if z.t < h * 0.85 { z.face(cx, dt, 0.9) } else { z.wv *= (-6.0 * dt).exp() }
+    z.body.lean = if z.t < h * 0.55 { -0.07 } else { 0.12 }
+    z.body.reach_w = if z.t > h * 0.6 && z.t < h * 1.15 { 0.55 } else { 0.0 }
+    z.body.reach = core.v3(pl.eye.x, pl.eye.y - 0.15, pl.eye.z)
+    let sp = z.sp * (-3.5 * dt).exp()
+    if z.lunge_v > 0.0 && z.t > h * 0.3 && z.t < h * 1.1 { sp = core.maxf(sp, z.lunge_v) } else {
+        if z.lunge_v == 0.0 && z.t > h * 0.5 && z.t < h * 1.1 && d > 0.95 { sp = core.maxf(sp, 1.5) }
+    }
+    if d < 0.85 { sp = 0.0 }
+    z.sp = sp
+    z.vx = z.fx() * sp
+    z.vz = z.fz() * sp
+    z.slide(mut e, mut cx, dt)
+    if z.st != St.Attack { return }
+    // legs
+    if z.crawl { z.body.rate = 0.4 } else {
+        let c = if z.sp > 0.25 { if z.def.run && z.sp > 2.0 { z.loco } else { z.slow } } else { z.idle }
+        z.body.play(e.a.clips, c, 0.25)
+        let cs = e.a.clips.clip(c).speed
+        z.body.rate = if cs > 0.05 && c != z.idle { core.minf(1.8, z.sp / cs) } else { 1.0 }
+    }
+    if !z.hit_done && z.t >= h {
+        z.hit_done = true
+        let dx = pl.pos.x - z.body.pos.x
+        let dz = pl.pos.z - z.body.pos.z
+        let ang = zbody.wrap_pi(yaw_to(dx, dz) - z.body.yaw).abs()
+        if pl.alive && core.hypot2(dx, dz) < z.def.reach + 0.42 && ang < 0.95 && (pl.pos.y - z.body.pos.y).abs() < 1.3 {
+            z.hurt(mut cx, z.dmg * (if z.charge > 0.0 { 1.4 } else { 1.0 }))
+            if z.lunge_v != 0.0 { z.sp *= 0.2 }
+        }
+    }
+    if z.t >= z.dur {
+        z.cd = cx.rng.range(z.def.cd0, z.def.cd1)
+        z.charge = 0.0
+        z.set(St.Move)
+    }
+}
+fn Zed.hurt(z: Zed, mut cx: sim.Ctx, dmg: f32) {
+    let d = core.v3(cx.player.pos.x - z.body.pos.x, 0.0, cx.player.pos.z - z.body.pos.z)
+    cx.push(core.Event.HurtPlayer { damage: dmg, dir: d.norm(), from: z.id.to_i32() })
+}
+
+// ───────────────────────── stagger / knockdown ─────────────────────────
+
+fn Zed.do_stagger(mut z: Zed, mut e: Env, mut cx: sim.Ctx, dt: f32) {
+    z.sp = 0.0
+    let f = (-6.0 * dt).exp()
+    z.vx *= f
+    z.vz *= f
+    z.slide(mut e, mut cx, dt)
+    if z.st != St.Stagger { return }
+    // step backwards: run the walk cycle against the knock velocity
+    if !z.crawl {
+        let kv = z.kx * z.fx() + z.kz * z.fz()
+        z.body.play(e.a.clips, z.slow, 0.15)
+        let cs = e.a.clips.clip(z.slow).speed
+        let r = core.clamp(kv / (if cs != 0.0 { cs } else { 1.0 }), -1.6, 1.6)
+        z.body.rate = if r != 0.0 { r } else { 0.05 }
+    }
+    if z.t > z.dur { z.set(St.Move) }
+}
+
+/// knocks it off its feet
+fn Zed.knock(mut z: Zed, mut e: Env, mut cx: sim.Ctx, vx: f32, vz: f32, up: f32, tone: f32) {
+    if z.dead || z.st == St.Down || z.st == St.Fall { return }
+    z.body.stop_action(0.05)
+    z.body.to_ragdoll(e.a.bodies[z.bd].rig, 1.0, zbody.ALL_BODIES)
+    z.body.rag.set_tone(tone)
+    z.body.rag.tone[zbody.SHIN_L] = 0.05
+    z.body.rag.tone[zbody.SHIN_R] = 0.05
+    z.body.rag.support = 0.0
+    for k in 0..zbody.NB {
+        let h: f32 = if k <= 3 { 1.0 } else { 0.6 }
+        z.body.rag.add_vel(k, core.v3(vx * h, up, vz * h))
+    }
+    z.link = .None
+    z.airborne = false
+    z.charge = 0.0
+    z.body.reach_w = 0.0
+    z.set(St.Down)
+    z.dur = cx.rng.range(1.1, 2.1)
+    z.calm_t = 0.0
+}
+fn Zed.do_down(mut z: Zed, mut e: Env, mut cx: sim.Ctx, dt: f32) {
+    z.body.rag.set_tone(0.14 + 0.1 * core.maxf(0.0, zbody.noise1(e.time * 2.2, z.seed)))
+    if z.t > 0.8 { z.calm_t = if z.body.rag.vel(0).length() < 0.7 { z.calm_t + dt } else { 0.0 } }
+    z.fall_fx(mut e, mut cx)
+    if z.t > z.dur && z.calm_t > 0.2 || z.t > 5.0 { z.get_up(mut e, mut cx) }
+}
+fn Zed.do_fall(mut z: Zed, mut e: Env, mut cx: sim.Ctx) {
+    z.airborne = z.body.rag.grounded == 0
+    if z.body.rag.grounded > 2 {
+        z.body.rag.set_tone(0.1)
+        z.set(St.Down)
+        z.dur = cx.rng.range(0.7, 1.5)
+        z.calm_t = 0.0
+    } else { z.body.rag.set_tone(0.2 + 0.15 * zbody.noise1(e.time * 5.0, z.seed)) }
+    z.fall_fx(mut e, mut cx)
+    if z.t > 6.0 { z.get_up(mut e, mut cx) }
+}
+fn Zed.get_up(mut z: Zed, mut e: Env, mut cx: sim.Ctx) {
+    let up = z.body.rag.rot(zbody.CHEST).rot(e.a.bodies[z.bd].rig.f).y > 0.0
+    let o = z.body.rag.pos(zbody.PELVIS)
+    let h = z.body.rag.pos(zbody.HEAD).sub(o)
+    let g = cx.phys.ground_height(o.x, o.z, o.y + 0.35) ?? o.y - 0.15
+    z.gy = g
+    let head_yaw = yaw_to(h.x, h.z)
+    let at = core.v3(o.x, g, o.z)
+    if z.crawl {
+        z.body.reroot(e.a.bodies[z.bd].rig, at, head_yaw)
+        z.body.freeze(if up { 0.95 } else { 0.55 })
+        z.body.play(e.a.clips, z.crawl_c, 0.0)
+        z.body.act = NONE
+        z.set(St.Move)
+        z.sp = 0.0
+        return
+    }
+    let empty = if up { e.a.clips.up_back.is_empty() } else { e.a.clips.up_front.is_empty() }
+    if empty {
+        z.body.reroot(e.a.bodies[z.bd].rig, at, head_yaw)
+        z.body.freeze(0.8)
+        z.body.play(e.a.clips, z.idle, 0.0)
+        z.set(St.Move)
+        return
+    }
+    let c = if up { pick(mut cx.rng, e.a.clips.up_back) } else { pick(mut cx.rng, e.a.clips.up_front) }
+    z.body.reroot(e.a.bodies[z.bd].rig, at, head_yaw - e.a.clips.clip(c).head_dir - e.a.bodies[z.bd].rig.fwd_yaw)
+    z.body.freeze(0.38)
+    let rate = if z.def.run { 2.0 } else { cx.rng.range(1.2, 1.55) }
+    z.body.play(e.a.clips, z.idle, 0.0)
+    z.body.act = NONE
+    z.body.action(c, rate, 0.001, 0.35, false)
+    z.set(St.Getup)
+    z.dur = e.a.clips.clip(c).dur / rate - 0.15
+    z.sp = 0.0
+    z.vx = 0.0
+    z.vz = 0.0
+}
+/// thuds, splats and splashes of a ragdoll
+fn Zed.fall_fx(mut z: Zed, mut e: Env, mut cx: sim.Ctx) {
+    for k in 0..z.body.rag.impacts.len() {
+        let i = z.body.rag.impacts[k]
+        if i.speed <= 1.6 || i.body >= 4 { continue }
+        cx.push(core.Event.BodyFall { pos: i.pos, speed: i.speed, surface: i.surface })
+        if z.n_w > 0 && gore(cx) && i.speed > 2.0 && cx.rng.next() < 0.7 {
+            let size = cx.rng.range(0.25, 0.55)
+            let rot = cx.rng.next() * 6.28
+            e.splat(mut cx, "blood_splat", core.v3(i.pos.x, i.pos.y - 0.05, i.pos.z), size, rot)
+        }
+        if e.in_water(cx, i.pos.x, i.pos.z, i.pos.y - 0.3) { cx.engine.emit(core.Fx.Splash, core.v3(i.pos.x, e.wet_y, i.pos.z), core.FxOpts { scale: 1.2 }) }
+    }
+    z.body.rag.impacts.clear()
+}

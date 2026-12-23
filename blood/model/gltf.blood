@@ -1,0 +1,488 @@
+/// GLB files as plain data. The engine keeps GPU copies elsewhere and empties what only the GPU needs.
+namespace model
+
+pub struct Node {
+    pub name: str
+    /// -1 for a root
+    pub parent: i32
+    pub children: Vec<u32>
+    /// -1 when none
+    pub mesh: i32
+    pub skin: i32
+    pub t: core.V3
+    pub r: core.Quat
+    pub s: core.V3
+}
+
+pub struct Primitive {
+    pub material: u32
+    pub indices: Vec<u32>
+    /// xyz per vertex
+    pub position: Vec<f32>
+    pub normal: Vec<f32>
+    /// xyz + bitangent sign
+    pub tangent: Vec<f32>
+    pub uv0: Vec<f32>
+    /// empty when absent, like `color`, `joints` and `weights`
+    pub uv1: Vec<f32>
+    /// rgba
+    pub color: Vec<f32>
+    pub joints: Vec<u16>
+    pub weights: Vec<f32>
+    pub min: core.V3
+    pub max: core.V3
+}
+pub fn Primitive.verts(p: Primitive) -> u64 { p.position.len() / 3 }
+
+pub struct Mesh {
+    pub name: str
+    pub primitives: Vec<Primitive>
+}
+
+@derive(Copy, Eq)
+pub enum Alpha { Opaque, Mask, Blend }
+
+pub struct Material {
+    pub name: str = ""
+    pub base_color: [f32; 4] = [0.6, 0.6, 0.6, 1.0]
+    pub metallic: f32 = 0.0
+    pub roughness: f32 = 0.8
+    pub emissive: core.V3 = core.V3 {}
+    pub normal_scale: f32 = 1.0
+    pub occlusion_strength: f32 = 1.0
+    /// "/assets/…" URLs, "" when absent
+    pub base_color_tex: str = ""
+    pub mr_tex: str = ""
+    pub normal_tex: str = ""
+    pub occlusion_tex: str = ""
+    pub emissive_tex: str = ""
+    pub uv_scale: [f32; 2] = [1.0, 1.0]
+    pub alpha: Alpha = Alpha.Opaque
+    pub alpha_cutoff: f32 = 0.5
+    pub double_sided: bool = false
+    /// the glTF `extras` object
+    pub extras: std.json.Value = std.json.Value.from_u64(0)
+}
+
+pub struct Skin {
+    pub joints: Vec<u32>
+    /// 16 numbers per joint
+    pub inverse_bind: Vec<f32>
+}
+
+@derive(Copy, Eq)
+pub enum Path { T, R, S }
+
+pub struct Channel {
+    pub node: u32
+    pub path: Path
+    pub times: Vec<f32>
+    pub values: Vec<f32>
+    pub step: bool
+}
+
+pub struct Clip {
+    pub name: str
+    pub duration: f32
+    pub channels: Vec<Channel>
+}
+
+pub struct Model {
+    pub url: str = ""
+    pub nodes: Vec<Node> = []
+    /// parents first
+    pub order: Vec<u32> = []
+    pub meshes: Vec<Mesh> = []
+    pub materials: Vec<Material> = []
+    pub skins: Vec<Skin> = []
+    pub clips: Vec<Clip> = []
+    /// model-space matrix per node, 16 numbers each
+    pub rest_pose: Vec<f32> = []
+    pub min: core.V3 = core.V3 {}
+    pub max: core.V3 = core.V3 {}
+}
+
+/// index of the node called `name` (the last one, as in the TypeScript game)
+pub fn Model.find_node(m: Model, name: str) -> Option<u64> {
+    let r: Option<u64> = .None
+    for i in 0..m.nodes.len() {
+        if m.nodes[i].name == name { r = .Some(i) }
+    }
+    r
+}
+pub fn Model.find_clip(m: Model, name: str) -> Option<u64> { m.clips.find_index { c => c.name == name } }
+
+pub struct BadModel { pub url: str, pub why: str }
+
+@inline fn u32_at(b: [u8], o: u64) -> u32 {
+    b[o].to_u32() | (b[o + 1].to_u32() << 8) | (b[o + 2].to_u32() << 16) | (b[o + 3].to_u32() << 24)
+}
+@inline fn u16_at(b: [u8], o: u64) -> u32 { b[o].to_u32() | (b[o + 1].to_u32() << 8) }
+
+fn comp_size(c: i64) -> u64 { if c == 5120 || c == 5121 { 1 } else { if c == 5122 || c == 5123 { 2 } else { 4 } } }
+fn type_count(t: str) -> u64 {
+    if t == "SCALAR" { return 1 }
+    if t == "VEC2" { return 2 }
+    if t == "VEC3" { return 3 }
+    if t == "VEC4" { return 4 }
+    16
+}
+
+/// where an accessor's numbers sit in the file
+@derive(Copy)
+struct Acc { off: u64, stride: u64, count: u64, n: u64, comp: i64, normalized: bool, present: bool }
+
+fn acc(j: std.json.Value, i: i64, bin: u64) -> Acc {
+    let none = Acc { off: 0, stride: 0, count: 0, n: 1, comp: 5126, normalized: false, present: false }
+    if i < 0 { return none }
+    let .Some(list) = j.get_view("accessors") else { return none }
+    let .Some(a) = list.at_view(i.to_u64()) else { return none }
+    let comp = core.jint(a, "componentType", 5126)
+    let n = type_count(core.jstr(a, "type", "SCALAR"))
+    let r = Acc { off: 0, stride: comp_size(comp) * n, count: core.jint(a, "count", 0).to_u64(), n, comp, normalized: core.jbool(a, "normalized", false), present: false }
+    let v = core.jint(a, "bufferView", -1)
+    if v < 0 { return r }
+    let .Some(views) = j.get_view("bufferViews") else { return r }
+    let .Some(bv) = views.at_view(v.to_u64()) else { return r }
+    let st = core.jint(bv, "byteStride", 0).to_u64()
+    Acc { off: bin + core.jint(bv, "byteOffset", 0).to_u64() + core.jint(a, "byteOffset", 0).to_u64(), stride: if st > 0 { st } else { r.stride }, present: true, ..r }
+}
+
+fn read_f32(b: [u8], a: Acc) -> Vec<f32> {
+    let total = a.count * a.n
+    let out: Vec<f32> = Vec.with_capacity(total)
+    if !a.present {
+        for i in 0..total { out.push(0.0) }
+        return out
+    }
+    let size = comp_size(a.comp)
+    let k: f32 = if !a.normalized { 1.0 } else { if a.comp == 5120 { 1.0 / 127.0 } else { if a.comp == 5121 { 1.0 / 255.0 } else { if a.comp == 5122 { 1.0 / 32767.0 } else { 1.0 / 65535.0 } } } }
+    for i in 0..a.count {
+        for c in 0..a.n {
+            let o = a.off + i * a.stride + c * size
+            if a.comp == 5126 { out.push(std.f32.from_bits(u32_at(b, o))) }
+            else {
+                if a.comp == 5121 { out.push(b[o].to_f32() * k) }
+                else {
+                    if a.comp == 5123 { out.push(u16_at(b, o).to_f32() * k) }
+                    else {
+                        if a.comp == 5120 { out.push(b[o].to_i8().to_f32() * k) }
+                        else {
+                            if a.comp == 5122 { out.push(u16_at(b, o).to_i16().to_f32() * k) } else { out.push(u32_at(b, o).to_f32()) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+fn read_u32(b: [u8], a: Acc) -> Vec<u32> {
+    let out: Vec<u32> = Vec.with_capacity(a.count * a.n)
+    let size = comp_size(a.comp)
+    for i in 0..a.count {
+        for c in 0..a.n {
+            let o = a.off + i * a.stride + c * size
+            out.push(if size == 1 { b[o].to_u32() } else { if size == 2 { u16_at(b, o) } else { u32_at(b, o) } })
+        }
+    }
+    out
+}
+
+/// joins a relative file name to the folder of `base` ("/assets/x/y.glb" + "../tex/a.bct")
+pub fn resolve_url(base: str, rel: str) -> str {
+    if rel.starts_with("/") || rel.contains("://") { return rel.clone() }
+    let parts = base.split("/")
+    let _ = try parts.pop()
+    for p in rel.split("/") {
+        if p == ".." { let _ = try parts.pop() } else { if p != "." { parts.push(p.clone()) } }
+    }
+    std.text.join(parts, "/")
+}
+
+fn tex_url(j: std.json.Value, holder: std.json.Value, key: str, url: str) -> str {
+    let .Some(t) = holder.get_view(key) else { return "" }
+    let ti = core.jint(t, "index", -1)
+    if ti < 0 { return "" }
+    let .Some(ts) = j.get_view("textures") else { return "" }
+    let .Some(tx) = ts.at_view(ti.to_u64()) else { return "" }
+    let .Some(ims) = j.get_view("images") else { return "" }
+    let .Some(im) = ims.at_view(core.jint(tx, "source", 0).to_u64()) else { return "" }
+    let uri = core.jstr(im, "uri", "")
+    if uri.is_empty() { "" } else { resolve_url(url, uri) }
+}
+
+fn read_material(j: std.json.Value, m: std.json.Value, url: str) -> Material {
+    let empty = std.json.Value.from_u64(0)
+    let p: std.json.Value = if m.get_view("pbrMetallicRoughness") is .Some(x) { x.to_owned() } else { empty.clone() }
+    let es: f32 = 1.0
+    if m.get_view("extensions") is .Some(x) {
+        if x.get_view("KHR_materials_emissive_strength") is .Some(y) { es = core.jnum(y, "emissiveStrength", 1.0) }
+    }
+    let uv: [f32; 2] = [1.0, 1.0]
+    if p.get_view("baseColorTexture") is .Some(x) {
+        if x.get_view("extensions") is .Some(y) {
+            if y.get_view("KHR_texture_transform") is .Some(z) {
+                let s = core.jnums(z, "scale")
+                if s.len() == 2 { uv = [s[0], s[1]] }
+            }
+        }
+    }
+    let bc = core.jnums(p, "baseColorFactor")
+    let mode = core.jstr(m, "alphaMode", "OPAQUE")
+    Material {
+        name: core.jstr(m, "name", "")
+        base_color: if bc.len() == 4 { [bc[0], bc[1], bc[2], bc[3]] } else { [1.0, 1.0, 1.0, 1.0] }
+        metallic: core.jnum(p, "metallicFactor", 1.0)
+        roughness: core.jnum(p, "roughnessFactor", 1.0)
+        emissive: core.jv3(m, "emissiveFactor", core.ZERO).mul(es)
+        normal_scale: if m.get_view("normalTexture") is .Some(x) { core.jnum(x, "scale", 1.0) } else { 1.0 }
+        occlusion_strength: if m.get_view("occlusionTexture") is .Some(x) { core.jnum(x, "strength", 1.0) } else { 1.0 }
+        base_color_tex: tex_url(j, p, "baseColorTexture", url)
+        mr_tex: tex_url(j, p, "metallicRoughnessTexture", url)
+        normal_tex: tex_url(j, m, "normalTexture", url)
+        occlusion_tex: tex_url(j, m, "occlusionTexture", url)
+        emissive_tex: tex_url(j, m, "emissiveTexture", url)
+        uv_scale: uv
+        alpha: if mode == "MASK" { Alpha.Mask } else { if mode == "BLEND" { Alpha.Blend } else { Alpha.Opaque } }
+        alpha_cutoff: core.jnum(m, "alphaCutoff", 0.5)
+        double_sided: core.jbool(m, "doubleSided", false)
+        extras: if m.get_view("extras") is .Some(x) { x.to_owned() } else { empty.clone() }
+    }
+}
+
+fn flat_normals(p: [f32], ix: [u32]) -> Vec<f32> {
+    let n: Vec<f32> = Vec.filled(p.len(), 0.0)
+    for t in 0..ix.len() / 3 {
+        let a = ix[t * 3].to_u64() * 3
+        let b = ix[t * 3 + 1].to_u64() * 3
+        let c = ix[t * 3 + 2].to_u64() * 3
+        let pa = core.v3_from(p, a)
+        let f = core.v3_from(p, b).sub(pa).cross(core.v3_from(p, c).sub(pa))
+        let abc: [u64; 3] = [a, b, c]
+        for k in abc { core.v3_from(n, k).add(f).put(mut n, k) }
+    }
+    for i in 0..n.len() / 3 { core.v3_from(n, i * 3).norm().put(mut n, i * 3) }
+    n
+}
+
+fn gen_tangents(p: [f32], n: [f32], uv: [f32], ix: [u32]) -> Vec<f32> {
+    let nv = p.len() / 3
+    let tan: Vec<f32> = Vec.filled(nv * 3, 0.0)
+    let bit: Vec<f32> = Vec.filled(nv * 3, 0.0)
+    for t in 0..ix.len() / 3 {
+        let a = ix[t * 3].to_u64()
+        let b = ix[t * 3 + 1].to_u64()
+        let c = ix[t * 3 + 2].to_u64()
+        let du1 = uv[b * 2] - uv[a * 2]
+        let dv1 = uv[b * 2 + 1] - uv[a * 2 + 1]
+        let du2 = uv[c * 2] - uv[a * 2]
+        let dv2 = uv[c * 2 + 1] - uv[a * 2 + 1]
+        let d = du1 * dv2 - du2 * dv1
+        if d.abs() < 1.0e-12 { continue }
+        let r = 1.0 / d
+        let pa = core.v3_from(p, a * 3)
+        let e1 = core.v3_from(p, b * 3).sub(pa)
+        let e2 = core.v3_from(p, c * 3).sub(pa)
+        let ft = e1.mul(dv2).sub(e2.mul(dv1)).mul(r)
+        let fb = e2.mul(du1).sub(e1.mul(du2)).mul(r)
+        let abc: [u64; 3] = [a, b, c]
+        for k in abc {
+            core.v3_from(tan, k * 3).add(ft).put(mut tan, k * 3)
+            core.v3_from(bit, k * 3).add(fb).put(mut bit, k * 3)
+        }
+    }
+    let out: Vec<f32> = Vec.with_capacity(nv * 4)
+    for i in 0..nv {
+        let nn = core.v3_from(n, i * 3)
+        let tt = core.v3_from(tan, i * 3)
+        let q = tt.sub(nn.mul(nn.dot(tt)))
+        if q.length() < 1.0e-8 {
+            q = if nn.x.abs() < 0.9 { core.v3(0.0, nn.z, 0.0 - nn.y) } else { core.v3(0.0 - nn.z, 0.0, nn.x) }
+        }
+        q = q.norm()
+        out.push(q.x)
+        out.push(q.y)
+        out.push(q.z)
+        // glTF V points down while normal-map green points up: bitangent = -dP/dV
+        out.push(if nn.cross(q).dot(core.v3_from(bit, i * 3)) < 0.0 { 1.0 } else { -1.0 })
+    }
+    out
+}
+
+fn read_primitive(b: [u8], j: std.json.Value, p: std.json.Value, bin: u64) -> Primitive {
+    let empty = std.json.Value.from_u64(0)
+    let at: std.json.Value = if p.get_view("attributes") is .Some(x) { x.to_owned() } else { empty.clone() }
+    let position = read_f32(b, acc(j, core.jint(at, "POSITION", -1), bin))
+    let nv = position.len() / 3
+    let ii = core.jint(p, "indices", -1)
+    let indices: Vec<u32> = if ii >= 0 { read_u32(b, acc(j, ii, bin)) } else { Vec.from_fn(nv) { i => i.to_u32() } }
+    let ni = core.jint(at, "NORMAL", -1)
+    let normal: Vec<f32> = if ni >= 0 { read_f32(b, acc(j, ni, bin)) } else { flat_normals(position, indices) }
+    let u0 = core.jint(at, "TEXCOORD_0", -1)
+    let uv0: Vec<f32> = if u0 >= 0 { read_f32(b, acc(j, u0, bin)) } else { Vec.filled(nv * 2, 0.0) }
+    let u1 = core.jint(at, "TEXCOORD_1", -1)
+    let uv1: Vec<f32> = if u1 >= 0 { read_f32(b, acc(j, u1, bin)) } else { [] }
+    let color: Vec<f32> = []
+    let ci = core.jint(at, "COLOR_0", -1)
+    if ci >= 0 {
+        let ca = acc(j, ci, bin)
+        let c = read_f32(b, ca)
+        if ca.n == 4 { color = move c } else {
+            for i in 0..nv {
+                color.push(c[i * 3])
+                color.push(c[i * 3 + 1])
+                color.push(c[i * 3 + 2])
+                color.push(1.0)
+            }
+        }
+    }
+    let joints: Vec<u16> = []
+    let ji = core.jint(at, "JOINTS_0", -1)
+    if ji >= 0 {
+        for x in read_u32(b, acc(j, ji, bin)) { joints.push(x.to_u16()) }
+    }
+    let wi = core.jint(at, "WEIGHTS_0", -1)
+    let weights: Vec<f32> = if wi >= 0 { read_f32(b, acc(j, wi, bin)) } else { [] }
+    let ti = core.jint(at, "TANGENT", -1)
+    let tangent: Vec<f32> = if ti >= 0 { read_f32(b, acc(j, ti, bin)) } else { gen_tangents(position, normal, uv0, indices) }
+    let lo = core.v3(1.0e9, 1.0e9, 1.0e9)
+    let hi = core.v3(-1.0e9, -1.0e9, -1.0e9)
+    for i in 0..nv {
+        let v = core.v3_from(position, i * 3)
+        lo = lo.min(v)
+        hi = hi.max(v)
+    }
+    Primitive { material: core.jint(p, "material", 0).to_u32(), indices, position, normal, tangent, uv0, uv1, color, joints, weights, min: lo, max: hi }
+}
+
+fn read_clip(b: [u8], j: std.json.Value, a: std.json.Value, bin: u64) -> Clip {
+    let c = Clip { name: core.jstr(a, "name", ""), duration: 0.0, channels: [] }
+    let .Some(chs) = a.get_view("channels") else { return c }
+    let .Some(sms) = a.get_view("samplers") else { return c }
+    for i in 0..chs.len() {
+        let .Some(ch) = chs.at_view(i) else { continue }
+        let .Some(tg) = ch.get_view("target") else { continue }
+        let node = core.jint(tg, "node", -1)
+        let ps = core.jstr(tg, "path", "")
+        if node < 0 || !(ps == "translation" || ps == "rotation" || ps == "scale") { continue }
+        let path: Path = if ps == "translation" { Path.T } else { if ps == "rotation" { Path.R } else { Path.S } }
+        let .Some(s) = sms.at_view(core.jint(ch, "sampler", 0).to_u64()) else { continue }
+        let times = read_f32(b, acc(j, core.jint(s, "input", -1), bin))
+        let values = read_f32(b, acc(j, core.jint(s, "output", -1), bin))
+        let mode = core.jstr(s, "interpolation", "LINEAR")
+        if times.is_empty() { continue }
+        if mode == "CUBICSPLINE" {
+            let n: u64 = if path == Path.R { 4 } else { 3 }
+            let v: Vec<f32> = Vec.with_capacity(times.len() * n)
+            for k in 0..times.len() {
+                for q in 0..n { v.push(values[(k * 3 + 1) * n + q]) }
+            }
+            values = move v
+        }
+        let last = times[times.len() - 1]
+        if last > c.duration { c.duration = last }
+        c.channels.push(Channel { node: node.to_u32(), path, times, values, step: mode == "STEP" })
+    }
+    c
+}
+
+/// `url` is the "/assets/…" address the file came from; texture names are resolved against it
+pub fn parse_glb(b: [u8], url: str) -> Model fails { BadModel } {
+    if b.len() < 20 || u32_at(b, 0) != 0x46546c67 { fail BadModel { url: url.clone(), why: "not a GLB" } }
+    let jl = u32_at(b, 12).to_u64()
+    let bin = 20 + jl + 8
+    let j = core.json_parse(b[20..20 + jl])
+    let m = Model { url: url.clone() }
+    if j.get_view("nodes") is .Some(list) {
+        for i in 0..list.len() {
+            let .Some(n) = list.at_view(i) else { continue }
+            let t = core.jv3(n, "translation", core.ZERO)
+            let rv = core.jnums(n, "rotation")
+            let r: core.Quat = if rv.len() == 4 { core.q_from(rv, 0) } else { core.Q_IDENT }
+            let s = core.jv3(n, "scale", core.ONE)
+            let mx = core.jnums(n, "matrix")
+            if mx.len() == 16 {
+                t = core.m4_pos(mx, 0)
+                r = core.m4_quat(mx, 0)
+                s = core.v3(core.v3_from(mx, 0).length(), core.v3_from(mx, 4).length(), core.v3_from(mx, 8).length())
+            }
+            let kids: Vec<u32> = []
+            for k in core.jnums(n, "children") { kids.push(k.to_u32()) }
+            m.nodes.push(Node { name: core.jstr(n, "name", "node$i"), parent: -1, children: kids, mesh: core.jint(n, "mesh", -1).to_i32(), skin: core.jint(n, "skin", -1).to_i32(), t, r, s })
+        }
+    }
+    for i in 0..m.nodes.len() {
+        let kids = m.nodes[i].children.clone()
+        for k in kids { m.nodes[k.to_u64()].parent = i.to_i32() }
+    }
+    // depth first, children in order
+    let stack: Vec<u32> = []
+    for i in 0..m.nodes.len() {
+        if m.nodes[i].parent >= 0 { continue }
+        stack.push(i.to_u32())
+        while stack.try_pop() is .Some(x) {
+            m.order.push(x)
+            let kn = m.nodes[x.to_u64()].children.len()
+            for q in 0..kn { stack.push(m.nodes[x.to_u64()].children[kn - 1 - q]) }
+        }
+    }
+    if j.get_view("materials") is .Some(list) {
+        for i in 0..list.len() {
+            if list.at_view(i) is .Some(x) { m.materials.push(read_material(j, x, url)) }
+        }
+    }
+    if m.materials.is_empty() { m.materials.push(Material { name: "default" }) }
+    if j.get_view("meshes") is .Some(list) {
+        for i in 0..list.len() {
+            let .Some(x) = list.at_view(i) else { continue }
+            let me = Mesh { name: core.jstr(x, "name", ""), primitives: [] }
+            if x.get_view("primitives") is .Some(ps) {
+                for k in 0..ps.len() {
+                    if ps.at_view(k) is .Some(p) && core.jint(p, "mode", 4) == 4 { me.primitives.push(read_primitive(b, j, p, bin)) }
+                }
+            }
+            m.meshes.push(move me)
+        }
+    }
+    if j.get_view("skins") is .Some(list) {
+        for i in 0..list.len() {
+            let .Some(x) = list.at_view(i) else { continue }
+            let js: Vec<u32> = []
+            for k in core.jnums(x, "joints") { js.push(k.to_u32()) }
+            let ib = core.jint(x, "inverseBindMatrices", -1)
+            let inv: Vec<f32> = if ib >= 0 { read_f32(b, acc(j, ib, bin)) } else { core.m4_idents(js.len()) }
+            m.skins.push(Skin { joints: js, inverse_bind: inv })
+        }
+    }
+    if j.get_view("animations") is .Some(list) {
+        for i in 0..list.len() {
+            if list.at_view(i) is .Some(x) { m.clips.push(read_clip(b, j, x, bin)) }
+        }
+    }
+    m.rest_pose = Vec.filled(m.nodes.len() * 16, 0.0)
+    for q in 0..m.order.len() {
+        let i = m.order[q].to_u64()
+        let l = core.m4_trs(m.nodes[i].t, m.nodes[i].r, m.nodes[i].s)
+        let par = m.nodes[i].parent
+        let w: [f32; 16] = if par < 0 { l } else { core.m4_mul(m.rest_pose, par.to_u64() * 16, l, 0) }
+        core.m4_put(w, mut m.rest_pose, i * 16)
+    }
+    let lo = core.v3(1.0e9, 1.0e9, 1.0e9)
+    let hi = core.v3(-1.0e9, -1.0e9, -1.0e9)
+    for i in 0..m.nodes.len() {
+        let me = m.nodes[i].mesh
+        if me < 0 { continue }
+        for p in m.meshes[me.to_u64()].primitives {
+            for c in 0u32..8 {
+                let q = core.v3(if c & 1 > 0 { p.max.x } else { p.min.x }, if c & 2 > 0 { p.max.y } else { p.min.y }, if c & 4 > 0 { p.max.z } else { p.min.z })
+                let w: core.V3 = if m.nodes[i].skin >= 0 { q } else { core.m4_point(m.rest_pose, i * 16, q) }
+                lo = lo.min(w)
+                hi = hi.max(w)
+            }
+        }
+    }
+    m.min = lo
+    m.max = hi
+    m
+}

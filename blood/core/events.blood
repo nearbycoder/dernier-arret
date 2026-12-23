@@ -1,0 +1,70 @@
+/// The event bus. Systems push into `Events.queue`; `app` hands every event to every listener after each system has run,
+/// in order, including events pushed by listeners. There are no callbacks.
+namespace core
+
+pub enum Event {
+    Phase { phase: Phase, prev: Phase }
+    Shot { weapon: Weapon, pos: V3, dir: V3, mag: u32, reserve: u32, ads: bool }
+    Dryfire { weapon: Weapon }
+    Reload { weapon: Weapon, stage: ReloadStage, pos: V3 }
+    /// `from` is None at the start of a run
+    WeaponSwitch { from: Option<Weapon>, to: Weapon }
+    WeaponGiven { weapon: Weapon }
+    Casing { pos: V3, surface: Surface, weapon: Weapon }
+    Impact { pos: V3, normal: V3, surface: Surface, weapon: Weapon }
+    Explosion { pos: V3, radius: f32 }
+    Melee { pos: V3, hit: bool }
+    ZombieHit { id: u32, kind: ZombieKind, zone: HitZone, damage: f32, pos: V3, dir: V3, weapon: Source, killed: bool }
+    ZombieKill { id: u32, kind: ZombieKind, zone: HitZone, pos: V3, weapon: Source, distance: f32, dismember: Option<HitZone>, airborne: bool }
+    ZombieVoice { id: u32, kind: ZombieKind, voice: Voice, pos: V3 }
+    ZombieStep { id: u32, pos: V3, surface: Surface, heavy: bool }
+    BodyFall { pos: V3, speed: f32, surface: Surface }
+    /// The only way to damage the player: a request. `game` applies armour and invulnerability, then pushes PlayerHit.
+    /// `dir` points from the attacker to the player; `from` is a zombie id, -1 for the environment.
+    HurtPlayer { damage: f32, dir: V3, from: i32 }
+    PlayerHit { damage: f32, hp: f32, dir: V3, from: i32 }
+    PlayerHeal { hp: f32 }
+    PlayerDeath { pos: V3 }
+    Step { pos: V3, surface: Surface, sprint: bool, foot: u32 }
+    Land { speed: f32, surface: Surface }
+    WaveStart { wave: u32, count: u32, title: str, special: str }
+    WaveClear { wave: u32, bonus: u32, accuracy: f32 }
+    Intermission { seconds: u32, next_wave: u32 }
+    /// one line of points; `pos` anchors the floating number in the world
+    Score { delta: i32, total: u32, label: str, pos: Option<V3>, tier: u32 }
+    Combo { mult: f32, chain: u32, window: f32, left: f32 }
+    ComboEnd { mult: f32, chain: u32 }
+    Reward { id: str, title: str, subtitle: str, points: u32, tier: u32, pos: Option<V3> }
+    PowerupSpawn { id: u32, kind: Powerup, pos: V3 }
+    PowerupTake { kind: Powerup, duration: f32, pos: V3 }
+    PowerupEnd { kind: Powerup }
+    Announce { text: str, sub: str, tier: u32 }
+    Slowmo { scale: f32, seconds: f32 }
+    LightsFlicker { strength: f32, seconds: f32 }
+    Results { stats: RunStats, rank: u32 }
+    /// a sound of the interface (hover, click, flap, punch, stamp …) with its one optional number
+    Ui { sound: str, value: f32 }
+    /// what a button of the interface asks for
+    Act(Action)
+}
+
+@derive(Copy, Eq, Show)
+pub enum ReloadStage { Start, MagOut, MagIn, Bolt, ShellIn, Pump, End }
+
+pub enum Action {
+    Start
+    Resume
+    Pause
+    Restart
+    Menu
+    RequestLock
+    /// first user gesture: sound may start
+    Unlock
+    SubmitScore { name: str }
+    /// scope: "day", "week" or "all"
+    Board { scope: str }
+    Settings { settings: Settings }
+}
+
+pub struct Events { pub queue: Vec<Event> = [] }
+pub fn Events.push(mut e: Events, move ev: Event) { e.queue.push(move ev) }

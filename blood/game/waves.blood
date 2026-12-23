@@ -1,0 +1,533 @@
+/// Wave table and spawn director: pacing, choice of the spawn point, hunt at the end, recovery of stuck zombies.
+/// Port of src/game/waves.ts.
+namespace game
+
+@derive(Copy, Eq, Show)
+pub enum Special { Rush, Blackout, Brutes, Fire }
+pub fn Special.name(s: Special) -> str { match s { .Rush => "rush", .Blackout => "blackout", .Brutes => "brutes", .Fire => "fire" } }
+@derive(Copy)
+pub struct Share { pub kind: core.ZombieKind, pub weight: f32 }
+/// `health` and `damage` multiply the kind's base values; `speed` is for the shamblers
+pub struct WaveSpec {
+    pub n: u32
+    pub title: str
+    pub sub: str
+    pub special: Option<Special> = .None
+    pub count: u32
+    pub max_alive: f32
+    pub speed: f32
+    pub hp: f32
+    pub damage: f32
+    /// seconds between packs
+    pub interval: f32
+    pub pack_min: u32
+    pub pack_max: u32
+    pub mix: Vec<Share>
+    /// kinds that are certain to come
+    pub must: Vec<core.ZombieKind> = []
+}
+pub const INTERMISSION: f32 = 8.0
+const FAR: f32 = 1000000000.0
+
+const COUNT: [u32; 10] = [8, 11, 14, 17, 28, 19, 22, 25, 28, 24]
+const ALIVE: [u32; 10] = [6, 8, 11, 13, 20, 16, 18, 20, 21, 18]
+const TITLES: [str; 20] = [
+    "PREMIER MÉTRO", "VOYAGEURS PRESSÉS", "TRAFIC PERTURBÉ", "ANNONCE SONORE", "HEURE DE POINTE", "OBJET ENCOMBRANT", "TÊTE DE TRAIN", "RETARD INDÉTERMINÉ", "SERVICE MINIMUM", "PANNE DE COURANT",
+    "DERNIÈRE CORRESPONDANCE", "VOIE OCCUPÉE", "CONTRÔLE DES TITRES", "QUAI BONDÉ", "CONVOI EXCEPTIONNEL", "FERMETURE DÉFINITIVE", "LIGNE ZÉRO", "SANS RETOUR", "TERMINUS", "VOIE EN FEU"
+]
+const SUBS: [str; 20] = [
+    "They heard you come down", "Some of them run", "Watch the floor", "Silence the screamers", "Rush hour", "Something heavy on the line", "Fire walks", "They keep coming", "Hold the platform", "Lights out",
+    "No way back", "Everyone off", "Tickets, please", "Standing room only", "Oversized load", "The gates are shut", "Off the map", "One way", "End of the line", "The tunnel burns"
+]
+
+fn round_u(x: f32) -> u32 { (x + 0.5).floor().to_u32() }
+
+pub fn wave_spec(n: u32) -> WaveSpec {
+    let over: f32 = if n > 10 { (n - 10).to_f32() } else { 0.0 }
+    let m = (n - 1).to_f32()
+    let nf = n.to_f32()
+    let ti: u32 = if n <= 20 { n - 1 } else {
+        if n % 5 == 0 { 4 + 5 * ((n / 5 - 1) % 4) } else {
+            let k = (n * 7) % 9
+            10 + (if k == 4 { 0 } else { k })
+        }
+    }
+    let i = ti.to_u64()
+    let s = WaveSpec {
+        n, title: TITLES[i].clone(), sub: SUBS[i].clone()
+        count: if n <= 10 { COUNT[m.to_u64()] } else { min_u(60, round_u(26.0 + over * 2.2)) }
+        max_alive: if n <= 10 { ALIVE[m.to_u64()].to_f32() } else { core.minf(26.0, 21.0 + round_u(over * 0.5).to_f32()) }
+        speed: core.minf(2.0, 1.08 + 0.075 * m)
+        hp: 1.0 + 0.06 * m + 0.008 * m * m
+        damage: core.minf(2.4, 0.72 + 0.085 * m)
+        interval: core.maxf(0.55, 2.1 - 0.15 * m)
+        pack_min: if n < 7 { 1 } else { 2 }
+        pack_max: if n < 3 { 2 } else { if n < 7 { 3 } else { 4 } }
+        mix: [Share { kind: core.ZombieKind.Walker, weight: core.maxf(0.3, 1.0 - nf * 0.055) }]
+    }
+    if n >= 2 { s.mix.push(Share { kind: core.ZombieKind.Runner, weight: core.minf(0.8, 0.08 + nf * 0.062) }) }
+    if n >= 3 { s.mix.push(Share { kind: core.ZombieKind.Crawler, weight: 0.12 }) }
+    if n >= 7 { s.mix.push(Share { kind: core.ZombieKind.Burning, weight: 0.07 }) }
+    if n == 2 { s.want(core.ZombieKind.Runner, 2) }
+    if n == 4 { s.want(core.ZombieKind.Screamer, 2) } else {
+        if n > 5 { s.want(core.ZombieKind.Screamer, min_u(3, n / 5)) }
+    }
+    if n == 6 { s.want(core.ZombieKind.Brute, 1) } else {
+        if n >= 8 && n % 2 == 0 { s.want(core.ZombieKind.Brute, min_u(3, 1 + (n - 8) / 6)) }
+    }
+    if n % 5 != 0 { return s }
+    match (n / 5 - 1) % 4 {
+        0 => {
+            s.special = .Some(Special.Rush)
+            s.mix = [Share { kind: core.ZombieKind.Runner, weight: 0.85 }, Share { kind: core.ZombieKind.Walker, weight: 0.15 }]
+            s.hp = s.hp * 0.6
+            s.count = round_u(28.0 + over * 2.0)
+            s.max_alive = core.minf(26.0, 20.0 + over / 5.0)
+            s.interval = 0.7
+            s.pack_min = 3
+            s.pack_max = 5
+            s.must.clear()
+        }
+        1 => {
+            s.special = .Some(Special.Blackout)
+            s.mix = [Share { kind: core.ZombieKind.Walker, weight: 0.6 }, Share { kind: core.ZombieKind.Crawler, weight: 0.3 }, Share { kind: core.ZombieKind.Runner, weight: 0.1 }]
+            s.speed = s.speed * 0.86
+            s.interval = 1.3
+            s.must.clear()
+            s.want(core.ZombieKind.Screamer, 2)
+        }
+        2 => {
+            s.special = .Some(Special.Brutes)
+            s.mix = [Share { kind: core.ZombieKind.Walker, weight: 0.7 }, Share { kind: core.ZombieKind.Runner, weight: 0.3 }]
+            s.count = round_u(20.0 + over)
+            s.max_alive = 14.0
+            s.must.clear()
+            s.want(core.ZombieKind.Brute, 4 + (over / 10.0).to_u32() * 2)
+        }
+        _ => {
+            s.special = .Some(Special.Fire)
+            s.mix = [Share { kind: core.ZombieKind.Burning, weight: 0.7 }, Share { kind: core.ZombieKind.Runner, weight: 0.3 }]
+            s.interval = 0.8
+        }
+    }
+    s
+}
+fn min_u(a: u32, b: u32) -> u32 { if a < b { a } else { b } }
+fn WaveSpec.want(mut s: WaveSpec, k: core.ZombieKind, n: u32) { for i in 0..n { s.must.push(k) } }
+
+@derive(Copy, Eq, Show)
+pub enum Pace { Idle, Intermission, Active }
+pub fn Pace.name(p: Pace) -> str { match p { .Idle => "idle", .Intermission => "intermission", .Active => "active" } }
+/// what an update of the director has brought about
+@derive(Copy, Eq, Show)
+pub enum Beat { Nothing, Started, Cleared }
+
+@derive(Copy)
+struct Track { id: u32, at: core.V3, t: f32, lost: f32, kind: core.ZombieKind }
+
+pub struct Director {
+    pub wave: u32 = 0
+    pub spec: WaveSpec
+    pub state: Pace = Pace.Idle
+    pub timer: f32 = 0.0
+    pub living: u32 = 0
+    pub frozen: bool = false
+    pub stress: f32 = 0.0
+    /// path length to the nearest living zombie, m
+    pub threat: f32 = 1000000000.0
+    pub queue: Vec<core.ZombieKind> = []
+    pack_t: f32 = 0.0
+    relax_t: f32 = 0.0
+    peak_t: f32 = 0.0
+    scan_t: f32 = 0.0
+    flick_t: f32 = 0.0
+    empty_t: f32 = 0.0
+    hunt: u32 = 0
+    frontload: i32 = 0
+    opener: i32 = 0
+    clock: f64 = 0.0
+    /// by spawn point: when it was last used, where a body lands, whether a crawler gets out
+    used: Vec<f64> = []
+    feet: Vec<Option<core.V3>> = []
+    exits: Vec<Option<bool>> = []
+    /// by spawn point: the first spawn point of the same zone
+    zone_of: Vec<u64> = []
+    crowd: Vec<u32> = []
+    weight: Vec<f32> = []
+    track: Vec<Track> = []
+    seen_now: Vec<sim.Walker> = []
+}
+pub fn Director.new() -> Director { Director { spec: wave_spec(1) } }
+pub fn Director.remaining(d: Director) -> u32 { d.queue.len().to_u32() + d.living }
+
+/// per-spawn-point memory, made on first use because the level loads later
+fn Director.prepare(mut d: Director, cx: sim.Ctx) {
+    let n = cx.level.spawns.len()
+    if d.zone_of.len() == n { return }
+    d.used = Vec.filled(n, -99.0)
+    d.feet = Vec.filled(n, Option.None)
+    d.exits = Vec.filled(n, Option.None)
+    d.crowd = Vec.filled(n, 0)
+    d.weight = Vec.filled(n, 0.0)
+    d.zone_of.clear()
+    for i in 0..n {
+        let k: u64 = 0
+        while cx.level.spawns[k].zone != cx.level.spawns[i].zone { k += 1 }
+        d.zone_of.push(k)
+    }
+}
+/// Under a hole in the ceiling the path starts where they land.
+fn Director.foot(mut d: Director, cx: sim.Ctx, i: u64) -> core.V3 {
+    if d.feet[i] is .Some(f) { return f }
+    let p = cx.level.spawns[i].pos
+    let f = core.v3(p.x, cx.phys.ground_height(p.x, p.z, p.y + 0.3) ?? p.y, p.z)
+    d.feet[i] = .Some(f)
+    f
+}
+/// "train" spawns sit under the wreck: usable only when a prone body really can crawl out from there
+fn Director.can_exit(mut d: Director, cx: sim.Ctx, i: u64) -> bool {
+    if d.exits[i] is .Some(ok) { return ok }
+    let p = d.foot(cx, i)
+    let n: u32 = 0
+    while n < 260 {
+        let .Some(r) = cx.nav.sample(p) else { break }
+        p = cx.phys.move_capsule(p, 0.27, 0.6, core.v3(r.dir_x * 0.05, -0.05, r.dir_z * 0.05), 0.42).pos
+        n += 1
+    }
+    let ok = p.dist_xz(cx.level.spawns[i].pos) > 2.5 || n < 5
+    d.exits[i] = .Some(ok)
+    ok
+}
+fn path_dist(cx: sim.Ctx, p: core.V3) -> f32 { core.minf(cx.nav.path_dist(p), FAR) }
+/// can the player see somebody standing at `p`?
+fn seen(cx: sim.Ctx, p: core.V3) -> bool {
+    let e = cx.player.eye
+    let dx = p.x - e.x
+    let dz = p.z - e.z
+    let l = core.hypot2(dx, dz)
+    if l == 0.0 { l = 1.0 }
+    let f = (0.0 - cx.player.yaw.sin() * dx - cx.player.yaw.cos() * dz) / l
+    f > 0.45 && (cx.phys.line_of_sight(e, core.v3(p.x, p.y + 1.4, p.z)) || cx.phys.line_of_sight(e, core.v3(p.x, p.y + 0.5, p.z)))
+}
+@inline fn sq(x: f32) -> f32 { x * x }
+
+/// chooses a spawn point; `near` for the opening packs and the ones a scream calls
+fn Director.pick(mut d: Director, mut cx: sim.Ctx, kind: core.ZombieKind, near: bool) -> Option<u64> {
+    d.prepare(cx)
+    let n = cx.level.spawns.len()
+    if n == 0 { return .None }
+    let pp = cx.player.pos
+    let yaw = cx.player.yaw
+    for i in 0..n { d.crowd[i] = 0 }
+    for z in cx.horde {
+        let b: u64 = 0
+        let bd: f32 = 1000000000.0
+        for i in 0..n {
+            let s = cx.level.spawns[i].pos
+            let q = sq(s.x - z.pos.x) + sq(s.z - z.pos.z)
+            if q < bd {
+                bd = q
+                b = i
+            }
+        }
+        d.crowd[d.zone_of[b]] = d.crowd[d.zone_of[b]] + 1
+    }
+    let total: f32 = 0.0
+    let ideal: f32 = if near { 13.0 } else { 19.0 }
+    let crawler = kind == core.ZombieKind.Crawler
+    for i in 0..n {
+        let v: f32 = 0.0
+        let sp = cx.level.spawns[i].pos
+        let sk = cx.level.spawns[i].kind
+        let far = core.hypot2(sp.x - pp.x, sp.z - pp.z)
+        let foot = d.foot(cx, i)
+        let pd = path_dist(cx, foot)
+        let climb = sk == core.SpawnKind.Climb
+        let window = sk == core.SpawnKind.Window
+        let tunnel = sk == core.SpawnKind.Tunnel
+        if far > 6.5 && pd < 90.0 {
+            let vis = seen(cx, sp)
+            if !vis || far >= 12.0 {
+                v = (0.0 - sq((pd - ideal) / (if near { 7.0 } else { 14.0 }))).exp() + 0.03
+                if vis { v = v * (if climb || window || tunnel { 0.8 } else { 0.12 }) } else { v = v * 1.15 }
+                if near && tunnel { v = v * 1.5 }
+                v = v / (1.0 + 0.7 * d.crowd[d.zone_of[i]].to_f32())
+                let u = (d.clock - d.used[i]).to_f32()
+                if u < 6.0 { v = v * (0.05 + u / 6.0 * 0.6) }
+                if kind == core.ZombieKind.Brute && (climb || window) { v = 0.0 }
+                // under the wreck: 1 m of headroom
+                if sk == core.SpawnKind.Train { v = v * (if crawler && d.can_exit(cx, i) { 3.0 } else { 0.0 }) }
+                if crawler && climb { v = v * 0.3 }
+                if kind == core.ZombieKind.Runner && sk == core.SpawnKind.Corridor { v = v * 1.4 }
+                let f = 0.0 - yaw.sin() * (sp.x - pp.x) - yaw.cos() * (sp.z - pp.z)
+                // from behind, once the basics are learnt
+                if f < 0.0 && cx.stats.wave > 2 { v = v * 1.35 }
+            }
+        }
+        // the first two climb out right in front of you
+        if d.opener > 0 { v = if far > 7.5 && far < 24.0 && pd < 60.0 && seen(cx, sp) { (0.0 - sq((far - 11.0) / 5.0)).exp() } else { v * 0.02 } }
+        d.weight[i] = v
+        total = total + v
+    }
+    if total <= 0.0 {
+        let b: u64 = 0
+        let bd: f32 = 0.0
+        for i in 0..n {
+            let sp = cx.level.spawns[i].pos
+            let far = core.hypot2(sp.x - pp.x, sp.z - pp.z)
+            let foot = d.foot(cx, i)
+            if far > bd && path_dist(cx, foot) < FAR {
+                bd = far
+                b = i
+            }
+        }
+        return .Some(b)
+    }
+    let r = cx.rng.next() * total
+    for i in 0..n {
+        r = r - d.weight[i]
+        if r <= 0.0 { return .Some(i) }
+    }
+    .Some(n - 1)
+}
+/// already quick: their speed grows gently, the shamblers' a lot
+fn quick(k: core.ZombieKind) -> bool { k == core.ZombieKind.Runner || k == core.ZombieKind.Crawler || k == core.ZombieKind.Burning }
+
+/// the k-th of a pack comes out beside the point; answers the zombie's id, 0 when there is no spawn point
+fn Director.place(mut d: Director, mut cx: sim.Ctx, mut z: zombies.Zombies, kind: core.ZombieKind, at: Option<u64>, k: u32) -> u32 {
+    let .Some(i) = at else { return 0 }
+    d.used[i] = d.clock
+    let sp = cx.level.spawns[i].pos
+    let pos = sp
+    let n = d.spec.n.to_f32()
+    if k > 0 {
+        let j = 0.35 + k.to_f32() * 0.3
+        let a = cx.rng.next() * 6.28
+        let x = sp.x + a.cos() * j
+        let y = sp.z + a.sin() * j
+        if cx.nav.walkable(x, y) && (cx.nav.height(x, y) - sp.y).abs() < 0.4 { pos = core.v3(x, sp.y, y) }
+    }
+    let health = d.spec.hp * (if kind == core.ZombieKind.Brute { 0.9 + 0.1 * n / 6.0 } else { 1.0 })
+    let speed = (if quick(kind) { core.minf(1.22, 0.86 + 0.028 * (n - 1.0)) } else { d.spec.speed }) * (0.92 + cx.rng.next() * 0.16)
+    // spawn_at reads the point from the level: lend it the shifted place, its kind and yaw still count
+    cx.level.spawns[i].pos = pos
+    let id = z.spawn_at(mut cx, kind, i, zombies.SpawnOpts { health, speed, damage: d.spec.damage })
+    cx.level.spawns[i].pos = sp
+    if id > 0 {
+        d.living += 1
+        d.track.push(Track { id, at: core.v3(0.0, -99.0, 0.0), t: 0.0, lost: 0.0, kind })
+        horde_add(mut cx, id, kind, pos)
+    }
+    id
+}
+/// cx.horde is rewritten only when the zombies update; keep it right in between, as positions() was
+fn horde_add(mut cx: sim.Ctx, id: u32, kind: core.ZombieKind, pos: core.V3) {
+    for h in cx.horde {
+        if h.id == id { return }
+    }
+    let y = cx.phys.ground_height(pos.x, pos.z, pos.y + 0.3) ?? pos.y
+    cx.horde.push(sim.Walker { id, kind, pos: core.v3(pos.x, y, pos.z), hp: 1.0 })
+}
+fn horde_drop(mut cx: sim.Ctx, id: u32) { cx.horde.retain { h => h.id != id } }
+
+pub fn Director.reset(mut d: Director, mut cx: sim.Ctx, mut z: zombies.Zombies) {
+    d.queue.clear()
+    d.living = 0
+    d.state = Pace.Idle
+    d.wave = 0
+    d.stress = 0.0
+    d.track.clear()
+    for i in 0..d.used.len() { d.used[i] = -99.0 }
+    z.clear(mut cx)
+    cx.horde.clear()
+    z.speed_scale = 1.0
+    d.hunt = 0
+}
+pub fn Director.begin(mut d: Director, mut cx: sim.Ctx, mut z: zombies.Zombies) {
+    d.reset(mut cx, mut z)
+    d.state = Pace.Intermission
+    d.timer = 0.7
+    d.spec = wave_spec(1)
+}
+/// The caller answers with what TypeScript did in onWaveStart.
+pub fn Director.start_wave(mut d: Director, mut cx: sim.Ctx, mut z: zombies.Zombies, n: u32) {
+    d.wave = n
+    d.spec = wave_spec(n)
+    cx.stats.wave = n
+    d.queue.clear()
+    let tw: f32 = 0.0
+    for s in d.spec.mix { tw = tw + s.weight }
+    for i in d.spec.must.len()..d.spec.count.to_u64() {
+        let r = cx.rng.next() * tw
+        let k = d.spec.mix[0].kind
+        for s in d.spec.mix {
+            r = r - s.weight
+            if r <= 0.0 {
+                k = s.kind
+                break
+            }
+        }
+        d.queue.push(k)
+    }
+    let total = d.spec.must.len()
+    for i in 0..total {
+        let k = d.spec.must[i]
+        let f: f64 = if k == core.ZombieKind.Brute { 0.35 + 0.5 * i.to_f64() / total.to_f64() } else { 0.2 + 0.6 * cx.rng.next().to_f64() }
+        let at = (f * d.queue.len().to_f64()).floor().to_u64()
+        try { d.queue.insert(at, k)? } catch { _ => d.queue.push(k) }
+    }
+    d.state = Pace.Active
+    d.pack_t = 0.0
+    d.relax_t = 0.0
+    d.peak_t = 0.0
+    d.stress = 0.0
+    d.empty_t = 0.0
+    d.flick_t = 0.0
+    d.hunt = 0
+    d.opener = if n == 1 { 2 } else { 0 }
+    d.frontload = if n == 1 { 5 } else { min_u(8, 3 + n).to_i32() }
+    z.speed_scale = 1.0
+    let special: str = if d.spec.special is .Some(s) { s.name() } else { "" }
+    cx.push(core.Event.WaveStart { wave: n, count: d.spec.count, title: d.spec.title.clone(), special })
+    if !d.is(Special.Blackout) { cx.push(core.Event.LightsFlicker { strength: 0.5, seconds: 0.9 }) }
+}
+fn Director.is(d: Director, k: Special) -> bool { if d.spec.special is .Some(s) { s == k } else { false } }
+pub fn Director.hurt(mut d: Director, damage: f32) { d.stress = d.stress + damage / 45.0 }
+/// answers true when that was the last one of the wave
+pub fn Director.killed(mut d: Director, id: u32) -> bool {
+    if d.track.find_index({ t => t.id == id }) is .Some(i) {
+        let _ = d.track.try_remove(i)
+        if d.living > 0 { d.living -= 1 }
+    }
+    d.state == Pace.Active && d.queue.is_empty() && d.living == 0
+}
+pub fn Director.spawn_kind(mut d: Director, mut cx: sim.Ctx, mut z: zombies.Zombies, kind: core.ZombieKind, near: bool) -> u32 {
+    let at = d.pick(mut cx, kind, near)
+    d.place(mut cx, mut z, kind, at, 0)
+}
+pub fn Director.scream(mut d: Director, mut cx: sim.Ctx, mut z: zombies.Zombies) {
+    if d.state != Pace.Active { return }
+    cx.push(core.Event.LightsFlicker { strength: 0.7, seconds: 0.7 })
+    for i in 0u32..3 {
+        if d.queue.is_empty() || d.living.to_f32() >= d.spec.max_alive + 3.0 { return }
+        let k = d.next()
+        let _ = d.spawn_kind(mut cx, mut z, k, true)
+    }
+}
+fn Director.next(mut d: Director) -> core.ZombieKind { d.queue.try_remove(0) ?? core.ZombieKind.Walker }
+
+pub fn Director.update(mut d: Director, mut cx: sim.Ctx, mut z: zombies.Zombies, dt: f32) -> Beat {
+    d.clock = d.clock + dt.to_f64()
+    if d.frozen || d.state == Pace.Idle { return Beat.Nothing }
+    if d.state == Pace.Intermission {
+        d.timer = d.timer - dt
+        if d.timer > 0.0 { return Beat.Nothing }
+        let n = d.wave + 1
+        d.start_wave(mut cx, mut z, n)
+        return Beat.Started
+    }
+    let blackout = d.is(Special.Blackout)
+    d.stress = core.maxf(0.0, d.stress - dt * 0.14)
+    if blackout {
+        d.flick_t = d.flick_t - dt
+        if d.flick_t <= 0.0 {
+            d.flick_t = 5.0
+            cx.push(core.Event.LightsFlicker { strength: 1.0, seconds: 5.3 })
+        }
+    }
+    d.scan_t = d.scan_t - dt
+    if d.scan_t <= 0.0 { d.scan(mut cx, mut z) }
+    // build, peak, relax
+    if d.relax_t > 0.0 { d.relax_t = d.relax_t - dt } else {
+        if d.stress > 1.0 && !d.is(Special.Rush) {
+            d.peak_t = d.peak_t + dt
+            if d.peak_t > 2.5 {
+                d.peak_t = 0.0
+                d.relax_t = core.lerp(5.0, 2.5, core.clamp01(d.spec.n.to_f32() / 12.0))
+            }
+        } else { d.peak_t = 0.0 }
+    }
+    let most = d.spec.max_alive.floor().to_u32()
+    d.pack_t = d.pack_t - dt * (if d.relax_t > 0.0 { 0.3 } else { if d.living.to_f32() < d.spec.max_alive * 0.4 { 3.0 } else { 1.0 } })
+    if !d.queue.is_empty() && d.pack_t <= 0.0 && d.living < most { d.pack(mut cx, mut z, most - d.living) }
+    // the last ones hunt
+    if d.queue.is_empty() && d.living > 0 {
+        d.empty_t = d.empty_t + dt
+        let l: u32 = if d.living <= 3 && d.empty_t > 4.0 { if d.living == 1 && d.empty_t > 9.0 { 2 } else { 1 } } else { 0 }
+        if l != d.hunt {
+            d.hunt = l
+            z.speed_scale = if l == 2 { 1.8 } else { if l == 1 { 1.35 } else { 1.0 } }
+        }
+    } else { d.empty_t = 0.0 }
+    if d.queue.is_empty() && d.living == 0 {
+        d.state = Pace.Intermission
+        d.timer = INTERMISSION
+        d.track.clear()
+        z.speed_scale = 1.0
+        if blackout { cx.push(core.Event.LightsFlicker { strength: 0.4, seconds: 1.5 }) }
+        return Beat.Cleared
+    }
+    Beat.Nothing
+}
+fn Director.pack(mut d: Director, mut cx: sim.Ctx, mut z: zombies.Zombies, room: u32) {
+    let near = d.frontload > 0
+    let want = d.spec.pack_min + (cx.rng.next() * (d.spec.pack_max - d.spec.pack_min + 1).to_f32()).floor().to_u32()
+    let n = min_u(min_u(d.queue.len().to_u32(), room), want)
+    let first = d.queue[0]
+    let sp = d.pick(mut cx, first, near)
+    d.opener -= 1
+    for i in 0..n {
+        if d.queue[0] == core.ZombieKind.Brute && i > 0 { break }
+        let k = d.next()
+        let at = if k == core.ZombieKind.Brute { d.pick(mut cx, k, false) } else { sp }
+        let _ = d.place(mut cx, mut z, k, at, i)
+    }
+    d.frontload -= n.to_i32()
+    d.pack_t = if near { 0.5 } else { d.spec.interval * (0.7 + cx.rng.next() * 0.6) * (0.6 + n.to_f32() * 0.3) }
+}
+/// four times a second: how close they are, who is stuck, who vanished
+fn Director.scan(mut d: Director, mut cx: sim.Ctx, mut z: zombies.Zombies) {
+    d.scan_t = 0.25
+    let near_n: u32 = 0
+    d.threat = FAR
+    let all = std.mem.take(mut d.seen_now)
+    all.clear()
+    all.append_copy(cx.horde)
+    for w in all {
+        let pd = path_dist(cx, w.pos)
+        if pd < d.threat { d.threat = pd }
+        if pd < 4.5 { near_n += 1 }
+        let id = w.id
+        let .Some(i) = d.track.find_index({ t => t.id == id }) else { continue }
+        if pd < 2.5 || w.pos.dist(d.track[i].at) > 0.8 {
+            d.track[i].at = w.pos
+            d.track[i].t = 0.0
+            continue
+        }
+        d.track[i].t = d.track[i].t + 0.25
+        // wedged somewhere: back into the queue
+        if d.track[i].t > 9.0 && (!seen(cx, w.pos) || d.track[i].t > 25.0) {
+            z.remove(mut cx, id)
+            horde_drop(mut cx, id)
+            let _ = d.track.try_remove(i)
+            if d.living > 0 { d.living -= 1 }
+            d.queue.push(w.kind)
+        }
+    }
+    // gone without a kill event
+    let i: u64 = 0
+    while i < d.track.len() {
+        let id = d.track[i].id
+        if !std.slice.any(all, { w => w.id == id }) {
+            d.track[i].lost = d.track[i].lost + 0.25
+            if d.track[i].lost > 20.0 {
+                let _ = d.track.try_remove(i)
+                if d.living > 0 { d.living -= 1 }
+                continue
+            }
+        }
+        i += 1
+    }
+    d.seen_now = all
+    d.stress = d.stress + near_n.to_f32() * 0.03
+}

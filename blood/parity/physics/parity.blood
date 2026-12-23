@@ -1,0 +1,68 @@
+/// Exports for parity/physics/run.mjs, which compares every query with src/physics on the real level.
+/// Batches: `q` holds N numbers per query, `out` receives M per answer (the first one is 0 for "nothing").
+namespace parity_physics
+
+struct WBox { w: physics.World }
+
+@export("pp_world")
+pub fn pp_world(glb: [u8]) -> u64 {
+    let s = if glb.len() == 0 { physics.blueprint_soup() } else { physics.soup_from_glb(glb, "/collision.glb") }
+    std.hot.box_new<WBox>(WBox { w: physics.build(s) })
+}
+fn v(q: [f32], o: u64) -> core.V3 { core.v3_from(q, o) }
+
+@export("pp_info")
+pub fn pp_info(h: u64, mut out: [f32]) {
+    let .Some(b) = std.hot.try_box_take<WBox>(h) else { return }
+    out[0] = b.w.tri_count.to_f32()
+    b.w.min.put(mut out, 1)
+    b.w.max.put(mut out, 4)
+    std.hot.box_put<WBox>(h, move b)
+}
+
+/// kind 0 raycast (o, d, max), 1 line of sight (a, b), 2 ground (x, z, y), 3 capsule (pos, delta, r, h, step), 4 sphere (p, r), 5 fits (p, r, h, skirt), 6 headroom (p, r, from)
+@export("pp_run")
+pub fn pp_run(h: u64, kind: u32, q: [f32], n: u32, mut out: [f32]) {
+    let .Some(b) = std.hot.try_box_take<WBox>(h) else { return }
+    let k = if n == 0 { 1 } else { q.len() / n.to_u64() }
+    for i in 0..n.to_u64() {
+        let o = i * k
+        let r = i * 9
+        if kind == 0 {
+            if b.w.raycast(v(q, o), v(q, o + 3), q[o + 6]) is .Some(x) {
+                out[r] = 1.0
+                out[r + 1] = x.dist
+                x.pos.put(mut out, r + 2)
+                x.normal.put(mut out, r + 5)
+                out[r + 8] = x.surface.index().to_f32()
+            } else { out[r] = 0.0 }
+        } else { if kind == 1 {
+            out[r] = if b.w.line_of_sight(v(q, o), v(q, o + 3)) { 1.0 } else { 0.0 }
+        } else { if kind == 2 {
+            if b.w.ground_height(q[o], q[o + 1], q[o + 2]) is .Some(y) {
+                out[r] = 1.0
+                out[r + 1] = y
+            } else { out[r] = 0.0 }
+        } else { if kind == 3 {
+            let m = b.w.move_capsule(v(q, o), q[o + 6], q[o + 7], v(q, o + 3), q[o + 8])
+            out[r] = 1.0
+            m.pos.put(mut out, r + 1)
+            m.ground_normal.put(mut out, r + 4)
+            out[r + 7] = m.surface.index().to_f32()
+            out[r + 8] = (if m.grounded { 1.0 } else { 0.0 }) + (if m.hit_wall { 2.0 } else { 0.0 })
+        } else { if kind == 4 {
+            if b.w.collide_sphere(v(q, o), q[o + 3]) is .Some(x) {
+                out[r] = 1.0
+                x.pos.put(mut out, r + 1)
+                x.normal.put(mut out, r + 4)
+                out[r + 7] = x.surface.index().to_f32()
+            } else { out[r] = 0.0 }
+        } else { if kind == 5 {
+            out[r] = if b.w.fits(v(q, o), q[o + 3], q[o + 4], q[o + 5]) { 1.0 } else { 0.0 }
+        } else { out[r] = b.w.headroom(v(q, o), q[o + 3], q[o + 4]) } } } } } }
+    }
+    std.hot.box_put<WBox>(h, move b)
+}
+
+@export("pp_surface")
+pub fn pp_surface(name: [u8]) -> u32 { physics.surface_from_name(std.text.from_utf8_lossy(name)).to_u32() }

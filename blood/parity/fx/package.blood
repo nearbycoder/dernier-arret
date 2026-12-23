@@ -1,0 +1,6 @@
+Package {
+    name: "parity_fx"
+    src: "."
+    deps: [Dep { name: "host", allow_ffi: true }, Dep { name: "core", allow_ffi: true }, Dep { name: "model", allow_ffi: true }, Dep { name: "physics", allow_ffi: true }, Dep { name: "gfx", allow_ffi: true }, Dep { name: "fx", allow_ffi: true }]
+    ffi: Ffi { symbols: ["pf_*"] }
+}

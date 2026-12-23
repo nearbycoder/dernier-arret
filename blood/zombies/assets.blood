@@ -1,0 +1,286 @@
+/// Loads bodies, clips and gore (docs/ZOMBIES.md); without bodies.json everybody is the placeholder. Port of src/zombies/assets.ts.
+/// `Zombies.load` talks to the browser; `plan` and `build` do not, so that tests can run them on files from disk.
+namespace zombies
+
+pub struct BodyDef {
+    pub id: str
+    pub kinds: Vec<core.ZombieKind>
+    pub lo: f32
+    pub hi: f32
+    /// engine models by level of detail; NONE = the body has none
+    pub model: [u32; 3]
+    pub rig: zbody.Rig
+    /// spawned so far
+    pub uses: u32 = 0
+}
+struct Cap { joint: str, model: u32, offset: core.V3, scale: f32 }
+
+pub struct Assets {
+    pub bodies: Vec<BodyDef> = []
+    pub clips: zbody.ClipSet = zbody.ClipSet {}
+    /// clips by kind of infected (`kind_index`)
+    walk: [Vec<u32>; 6] = [[], [], [], [], [], []]
+    idle: [Vec<u32>; 6] = [[], [], [], [], [], []]
+    crawl: [Vec<u32>; 6] = [[], [], [], [], [], []]
+    attack: [Vec<u32>; 6] = [[], [], [], [], [], []]
+    window_out: u32 = NONE
+    drop_land: u32 = NONE
+    /// first crawl for somebody without legs
+    legless: u32 = NONE
+    /// hit reactions: head l r, gut, shoulder l r, leg l r, chest
+    hits: [u32; 8] = [NONE; 8]
+    caps: Vec<Cap> = []
+    gib_models: Vec<u32> = []
+    pub placeholder: bool = false
+}
+
+const DIR: str = "/assets/zombies/"
+fn url(u: str) -> str { if u.starts_with("/") || u.starts_with("http:") || u.starts_with("https:") { u.clone() } else { "$DIR$u" } }
+
+/// one body as bodies.json has it; `file` = numbers in Loader.files
+struct BodyPlan { id: str, kinds: Vec<core.ZombieKind>, lo: f32, hi: f32, file: [u32; 3] }
+struct PartPlan { joint: str, file: u32, offset: core.V3, scale: f32 }
+
+@derive(Copy, Eq)
+enum Step { Start, Lists, Files, Rigs, Clips, Done }
+
+/// loading in progress
+pub struct Loader {
+    step: Step = Step.Start
+    json: [u32; 3] = [0; 3]
+    /// everything wanted from the engine, and its model numbers there
+    pub files: Vec<str> = []
+    pub ids: Vec<u32> = []
+    bodies: Vec<BodyPlan> = []
+    caps: Vec<PartPlan> = []
+    gibs: Vec<PartPlan> = []
+    clips_file: u32 = NONE
+    meta: std.json.Value = std.json.Value.from_u64(0)
+    next: u64 = 0
+    baker: Option<zbody.Baker> = .None
+    baked: Vec<zbody.Baked> = []
+    /// why it failed
+    pub why: str = ""
+}
+fn Loader.want(mut l: Loader, u: str) -> u32 {
+    l.files.push(url(u))
+    (l.files.len() - 1).to_u32()
+}
+fn Loader.part(mut l: Loader, joint: str, v: std.json.Value) -> PartPlan {
+    let s = core.jnum(v, "scale", 1.0)
+    let u = v.as_str() ?? core.jstr(v, "url", "")
+    PartPlan { joint: joint.clone(), file: l.want(u), offset: core.jv3(v, "offset", core.ZERO), scale: if s != 0.0 { s } else { 1.0 } }
+}
+
+/// reads the three lists and fills `files`; the caller has them loaded and puts the model numbers into `ids`
+pub fn Loader.plan(mut l: Loader, bodies: [u8], clips: [u8], gore: [u8]) {
+    let bj = core.json_parse(bodies)
+    if bj.is_array() { l.plan_bodies(bj) } else {
+        if bj.get_view("bodies") is .Some(x) { l.plan_bodies(x) }
+    }
+    if l.bodies.is_empty() { l.plan_placeholder() }
+    let cj = core.json_parse(clips)
+    if cj.get_view("clips") is .Some(x) {
+        l.clips_file = l.want("clips.glb")
+        l.meta = x.to_owned()
+    }
+    let gj = core.json_parse(gore)
+    if gj.get_view("caps") is .Some(x) {
+        if x is .Object { keys, values } {
+            for i in 0..keys.len() {
+                let p = l.part(keys[i], values[i])
+                l.caps.push(move p)
+            }
+        }
+    }
+    if gj.get_view("gibs") is .Some(x) {
+        for i in 0u64..x.len() {
+            if x.at_view(i) is .Some(v) {
+                let p = l.part("", v)
+                l.gibs.push(move p)
+            }
+        }
+    }
+    l.step = Step.Rigs
+}
+fn Loader.plan_bodies(mut l: Loader, list: std.json.Value) {
+    for i in 0u64..list.len() {
+        let .Some(b) = list.at_view(i) else { continue }
+        let id = core.jstr(b, "id", "")
+        let kinds: Vec<core.ZombieKind> = []
+        if b.get_view("kinds") is .Some(ks) {
+            for k in 0u64..ks.len() {
+                if ks.at_view(k) is .Some(n) {
+                    if core.ZombieKind.parse(n.as_str() ?? "") is .Some(kind) { kinds.push(kind) }
+                }
+            }
+        }
+        let lo: f32 = 0.96
+        let hi: f32 = 1.05
+        if b.get_view("scale") is .Some(s) {
+            lo = core.jat(s, 0, lo)
+            hi = core.jat(s, 1, hi)
+        }
+        let file: [u32; 3] = [NONE; 3]
+        let f0 = core.jstr(b, "lod0", "")
+        file[0] = l.want(if f0.is_empty() { "$id.glb" } else { f0 })
+        let f1 = core.jstr(b, "lod1", "")
+        let f2 = core.jstr(b, "lod2", "")
+        if !f1.is_empty() {
+            file[1] = l.want(f1)
+            if !f2.is_empty() { file[2] = l.want(f2) }
+        }
+        l.bodies.push(BodyPlan { id, kinds: move kinds, lo, hi, file })
+    }
+    for i in 1..l.bodies.len() {
+        let k = i
+        while k > 0 && l.bodies[k].id < l.bodies[k - 1].id {
+            l.bodies.swap(k, k - 1)
+            k -= 1
+        }
+    }
+}
+fn Loader.plan_placeholder(mut l: Loader) {
+    let f = l.want("placeholder.glb")
+    l.bodies.push(BodyPlan { id: "placeholder", kinds: core.ZOMBIE_KINDS.to_vec(), lo: 0.95, hi: 1.06, file: [f, NONE, NONE] })
+}
+/// model number of a planned file, NONE when it did not load
+fn Loader.got(l: Loader, cx: sim.Ctx, file: u32) -> u32 {
+    if file == NONE { return NONE }
+    let id = l.ids[file.to_u64()]
+    if cx.engine.models[id.to_u64()].state == host.READY { id } else { NONE }
+}
+fn Loader.arriving(l: Loader, cx: sim.Ctx) -> u64 {
+    let n: u64 = 0
+    for id in l.ids {
+        if cx.engine.models[id.to_u64()].state == host.PENDING { n += 1 }
+    }
+    n
+}
+
+/// loads bodies, clips and gore; call every frame until it is not Working
+pub fn Zombies.load(mut s: Zombies, mut cx: sim.Ctx) -> engine.Progress needs { host.Js } {
+    if s.loader.step == Step.Start {
+        s.loader.json = [host.Js.fetch("${DIR}bodies.json"), host.Js.fetch("${DIR}clips.json"), host.Js.fetch("${DIR}gore.json")]
+        s.loader.step = Step.Lists
+    }
+    if s.loader.step == Step.Lists {
+        for h in s.loader.json {
+            if host.Js.state(h) == host.PENDING { return engine.Progress.Working { done: 0.0 } }
+        }
+        let t: [Vec<u8>; 3] = [[], [], []]
+        for i in 0u64..3 {
+            let h = s.loader.json[i]
+            if host.Js.state(h) == host.READY { t[i] = host.bytes(h) } else { host.Js.drop(h) }
+        }
+        s.loader.plan(t[0], t[1], t[2])
+    }
+    // anything planned is asked for at once; that includes the placeholder when no body could be used
+    while s.loader.ids.len() < s.loader.files.len() {
+        let id = cx.engine.load_model(s.loader.files[s.loader.ids.len()])
+        s.loader.ids.push(id)
+    }
+    let p = s.build(mut cx)
+    if p == engine.Progress.Failed { host.fail_log("[zombies] ${s.loader.why}") }
+    p
+}
+
+/// a bounded piece of work with the files that have arrived: one rig, or a few clips
+pub fn Zombies.build(mut s: Zombies, mut cx: sim.Ctx) -> engine.Progress {
+    let n = s.loader.files.len()
+    let left = s.loader.arriving(cx)
+    let share = if n == 0 { 0.0 } else { (n - left).to_f32() / n.to_f32() }
+    if s.loader.step == Step.Rigs {
+        if s.loader.next < s.loader.bodies.len() {
+            let i = s.loader.next
+            for f in s.loader.bodies[i].file {
+                if f != NONE && cx.engine.models[s.loader.ids[f.to_u64()].to_u64()].state == host.PENDING { return engine.Progress.Working { done: share * 0.7 } }
+            }
+            s.loader.next += 1
+            let f = s.loader.bodies[i].file
+            let m: [u32; 3] = [s.loader.got(cx, f[0]), s.loader.got(cx, f[1]), s.loader.got(cx, f[2])]
+            if m[0] != NONE {
+                try {
+                    let rig = zbody.build_rig(cx.engine.models[m[0].to_u64()].data)?
+                    let b: view BodyPlan = s.loader.bodies[i]
+                    s.e.a.bodies.push(BodyDef { id: b.id.clone(), kinds: b.kinds.clone(), lo: b.lo, hi: b.hi, model: m, rig: move rig })
+                } catch { x => s.loader.why = "body ${s.loader.bodies[i].id}: ${x.why}" }
+            }
+            return engine.Progress.Working { done: share * 0.7 }
+        }
+        if s.e.a.bodies.is_empty() {
+            if s.loader.bodies[s.loader.bodies.len() - 1].id == "placeholder" {
+                if s.loader.why.is_empty() { s.loader.why = "no body could be loaded" }
+                return engine.Progress.Failed
+            }
+            s.loader.plan_placeholder()
+            return engine.Progress.Working { done: share * 0.7 }
+        }
+        s.e.a.placeholder = s.e.a.bodies[0].id == "placeholder"
+        s.loader.step = Step.Clips
+        s.loader.next = 0
+    }
+    if left > 0 { return engine.Progress.Working { done: share * 0.7 } }
+    if s.loader.step == Step.Clips {
+        let src = s.loader.got(cx, s.loader.clips_file)
+        if src == NONE || cx.engine.models[src.to_u64()].data.clips.is_empty() {
+            // the clips a body brings along
+            src = s.e.a.bodies[0].model[0]
+            if cx.engine.models[src.to_u64()].data.clips.len() < 4 {
+                s.loader.why = "no animation clips"
+                return engine.Progress.Failed
+            }
+        }
+        let m: view model.Model = cx.engine.models[src.to_u64()].data
+        let baker = s.loader.baker.take() ?? zbody.Baker.new(m, s.e.a.bodies[0].rig, 0.0)
+        for _ in 0u64..4 {
+            if s.loader.next >= m.clips.len() { break }
+            let c: view model.Clip = m.clips[s.loader.next]
+            let meta = if s.loader.meta.get_view(c.name) is .Some(v) { zbody.clip_meta(v) } else { zbody.ClipMeta {} }
+            s.loader.baked.push(baker.bake(c, m, s.e.a.bodies[0].rig, meta))
+            s.loader.next += 1
+        }
+        let done = s.loader.next.to_f32() / m.clips.len().to_f32()
+        if s.loader.next < m.clips.len() {
+            s.loader.baker = .Some(move baker)
+            return engine.Progress.Working { done: 0.7 + 0.3 * done }
+        }
+        s.finish(cx)
+        s.loader = Loader { step: Step.Done }
+    }
+    engine.Progress.Finished
+}
+fn Zombies.finish(mut s: Zombies, cx: sim.Ctx) {
+    let cs = zbody.classify(std.mem.take(mut s.loader.baked))
+    for i in 0u64..6 {
+        let k = core.ZOMBIE_KINDS[i]
+        s.e.a.walk[i] = zbody.for_kind(cs, cs.walk, k)
+        s.e.a.idle[i] = zbody.for_kind(cs, cs.idle, k)
+        s.e.a.crawl[i] = if cs.crawl.is_empty() { cs.walk.clone() } else { zbody.for_kind(cs, cs.crawl, k) }
+        s.e.a.attack[i] = zbody.for_kind(cs, cs.attack, k)
+    }
+    s.e.a.window_out = cs.find("window_out")
+    s.e.a.drop_land = cs.find("drop_land")
+    let names: [str; 8] = ["hit_head_l", "hit_head_r", "hit_gut", "hit_shoulder_l", "hit_shoulder_r", "hit_leg_l", "hit_leg_r", "hit_chest"]
+    for i in 0u64..8 { s.e.a.hits[i] = cs.find(names[i]) }
+    for c in cs.crawl {
+        if cs.clip(c).has_tag("legless") {
+            s.e.a.legless = c
+            break
+        }
+    }
+    s.e.a.clips = move cs
+    for p in s.loader.caps {
+        let m = s.loader.got(cx, p.file)
+        if m != NONE { s.e.a.caps.push(Cap { joint: p.joint.clone(), model: m, offset: p.offset, scale: p.scale }) }
+    }
+    let parts: Vec<zbody.GibPart> = []
+    for p in s.loader.gibs {
+        let m = s.loader.got(cx, p.file)
+        if m == NONE { continue }
+        s.e.a.gib_models.push(m)
+        let d = cx.engine.models[m.to_u64()].data.max.sub(cx.engine.models[m.to_u64()].data.min)
+        parts.push(zbody.GibPart { scale: p.scale, extent: core.maxf(d.x, core.maxf(d.y, d.z)) })
+    }
+    s.e.gibs = zbody.Gibs.new(move parts)
+}

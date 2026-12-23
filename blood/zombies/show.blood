@@ -1,0 +1,127 @@
+/// What the engine gets to see: poses, levels of detail, emitters, stump lids, the lamp of a burning one.
+namespace zombies
+
+/// writes a body into its engine instance
+fn show_body(b: zbody.Body, mut cx: sim.Ctx, inst: u32, posed: bool) {
+    let i = inst.to_u64()
+    cx.engine.instances[i].transform = b.transform()
+    cx.engine.instances[i].moved = true
+    if !posed { return }
+    let n = b.pose.len()
+    if cx.engine.instances[i].pose.len() != n { cx.engine.instances[i].pose = b.pose.clone() } else { let _ = std.slice.copy_from(mut cx.engine.instances[i].pose, b.pose) }
+}
+/// brings the visible instance up to date when something moved
+fn Zed.sync(mut z: Zed, mut cx: sim.Ctx) {
+    if !z.touched { return }
+    z.touched = false
+    let i = z.inst[z.tier]
+    show_body(z.body, mut cx, i, z.shown != i || z.shown_stamp != z.body.stamp || z.body.cut != 0)
+    z.shown = i
+    z.shown_stamp = z.body.stamp
+}
+
+/// a full animated pose; `near` adds foot placement and small motions
+fn Zed.pose(mut z: Zed, e: Env, cx: sim.Ctx, dt: f32, near: bool) {
+    let g = zbody.FootGround { on: near && !z.crawl && (z.st == St.Move || z.st == St.Attack || z.st == St.Stagger || z.st == St.Scream) }
+    if g.on {
+        z.g_t -= 1
+        if z.g_t <= 0 {
+            z.g_t = if z.dist < 9.0 { 2 } else { 4 }
+            let role = e.a.bodies[z.bd].rig.role
+            let l = z.body.node(role.foot_l)
+            let r = z.body.node(role.foot_r)
+            z.gl = cx.phys.ground_height(l.x, l.z, z.gy + 0.5) ?? z.gy
+            z.gr = cx.phys.ground_height(r.x, r.z, z.gy + 0.5) ?? z.gy
+        }
+        g.gl = if z.gl < z.gy - 0.5 { z.gy - 0.1 } else { z.gl }
+        g.gr = if z.gr < z.gy - 0.5 { z.gy - 0.1 } else { z.gr }
+    }
+    z.body.animate(e.a.bodies[z.bd].rig, e.a.clips, dt, g, near)
+    z.touched = true
+}
+
+/// picks the mesh for the distance and animates the far and the unseen less often
+fn Zed.lod(mut z: Zed, e: Env, mut cx: sim.Ctx, dt: f32) {
+    let d = z.dist
+    if z.inst[1] != NONE {
+        let t = z.tier
+        if (if t == 0 { d > 9.8 } else { d < 9.0 }) { t = if d < 9.4 { 0 } else { 1 } }
+        if z.inst[2] != NONE {
+            if d > 17.5 { t = 2 } else { if t == 2 && d < 16.0 { t = 1 } }
+        }
+        if t != z.tier {
+            z.tier = t
+            for k in 0u64..3 {
+                if z.inst[k] != NONE { cx.engine.instances[z.inst[k].to_u64()].visible = k == t }
+            }
+            z.touched = true
+        }
+    }
+    if z.limp_body() { return }
+    let cam = cx.engine.camera.pos
+    let dx = z.body.pos.x - cam.x
+    let dz = z.body.pos.z - cam.z
+    let l = core.hypot2(dx, dz)
+    let f = cx.engine.camera.quat.rot(core.v3(0.0, 0.0, -1.0))
+    let vis = l < 5.0 || dx * f.x + dz * f.z > l * 0.25
+    let k: u64 = if !vis { 4 } else { if l < 15.0 { 1 } else { if l < 26.0 { 2 } else { 3 } } }
+    z.lod_acc += dt
+    z.touched = true
+    if (e.frame + z.id.to_u64()) % k != 0 { return }
+    z.pose(e, cx, z.lod_acc, l < 16.0 && vis)
+    z.lod_acc = 0.0
+}
+
+/// an emitter that rides on a node for `life` seconds; more than 1e8 = until long after death
+fn Zed.attach(mut z: Zed, mut cx: sim.Ctx, kind: core.EmitterKind, node: u64, life: f32, pulse: bool, scale: f32) {
+    let h = cx.engine.add_emitter(kind, z.body.node(node), core.FxOpts { scale, dir: .Some(core.UP) })
+    z.emit.push(Emit { h, node, t: life, pulse, keep: life > 1.0e8 })
+}
+
+fn Zed.attachments(mut z: Zed, e: Env, mut cx: sim.Ctx, dt: f32) {
+    let rig = e.a.bodies[z.bd].rig
+    let i = z.emit.len()
+    while i > 0 {
+        i -= 1
+        z.emit[i].t -= dt
+        let m = z.emit[i]
+        if m.t <= 0.0 && !m.keep {
+            cx.engine.remove_emitter(m.h)
+            let _ = try z.emit.remove(i)
+            continue
+        }
+        let v = z.body.node(m.node)
+        let h = m.h.to_u64()
+        cx.engine.emitters[h].pos = v
+        if m.pulse {
+            if rig.parent[m.node] >= 0 {
+                let u = v.sub(z.body.node(rig.parent[m.node].to_u64())).norm()
+                cx.engine.emitters[h].dir = core.v3(u.x, u.y + 0.15, u.z)
+            }
+            let s = core.maxf(0.0, (z.t * 11.0).sin())
+            cx.engine.emitters[h].gain = core.minf(1.0, m.t * 0.7) * (0.25 + 0.75 * s * s)
+        } else { if z.dead { cx.engine.emitters[h].gain = core.maxf(0.0, 1.0 - z.t / 14.0) } }
+        if m.keep && z.dead && z.t > 14.0 {
+            z.emit[i].keep = false
+            z.emit[i].t = 0.0
+        }
+    }
+    if z.touched || z.lidded {
+        z.lidded = false
+        let y = zbody.q_yaw(z.body.theta())
+        let k = z.body.scale
+        for c in z.caps_on {
+            let q = y.mul(z.body.gq_at(c.node)).norm()
+            let s = c.s * k
+            let at = c.i.to_u64()
+            cx.engine.instances[at].transform = core.m4_trs(z.body.node(c.node).add(q.rot(c.off.mul(k))), q, core.v3(s, s, s))
+            cx.engine.instances[at].moved = true
+        }
+    }
+    if z.light != NONE {
+        let v = z.body.node(rig.role.chest)
+        let at = z.light.to_u64()
+        cx.engine.lamps[at].desc.pos = core.v3(v.x, v.y + 0.25, v.z)
+        if z.dead { cx.engine.lamps[at].gain = core.maxf(0.0, 0.8 * (1.0 - z.t / 14.0)) }
+    }
+}

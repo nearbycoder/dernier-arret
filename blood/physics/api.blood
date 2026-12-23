@@ -1,0 +1,715 @@
+/// Static-world queries: triangle soup in a BVH (rays, capsules) and a dilated grid (spheres). Port of src/physics/index.ts.
+///
+/// Queries read the world only, keep their scratch on the stack and never allocate. They compute in f64 like the original,
+/// so the answers agree with it to the last bits of the f32 results.
+namespace physics
+
+pub struct Soup {
+    /// 9 numbers per triangle, world space, counter-clockwise front
+    pub tris: Vec<f32> = []
+    /// core.SURFACE_NAMES index per triangle
+    pub surf: Vec<u8> = []
+}
+@derive(Copy)
+pub struct Moved { pub pos: core.V3, pub grounded: bool, pub ground_normal: core.V3, pub surface: core.Surface, pub hit_wall: bool }
+@derive(Copy)
+pub struct Contact { pub pos: core.V3, pub normal: core.V3, pub surface: core.Surface }
+
+pub struct World {
+    pub tri_count: u64 = 0
+    pub min: core.V3 = core.V3 {}
+    pub max: core.V3 = core.V3 {}
+    /// TS numbers per triangle in leaf order: three corners, normal
+    tri: Vec<f32> = []
+    surf: Vec<u8> = []
+    /// min xyz, max xyz per node
+    nb: Vec<f32> = []
+    /// first triangle of a leaf, or left child (the right one follows it)
+    na: Vec<u32> = []
+    /// triangles in a leaf, 0 for an inner node
+    nc: Vec<u32> = []
+    g0: [f64; 3] = [0.0, 0.0, 0.0]
+    gx: u64 = 0
+    gy: u64 = 0
+    gz: u64 = 0
+    start: Vec<u32> = []
+    items: Vec<u32> = []
+}
+
+/// smallest |normal.y| to stand on (about 56 degrees)
+const WALKABLE: f64 = 0.55
+/// candidates kept on the stack by the usual query; crowded places repeat it with MAX_CAND
+const CAND: u64 = 256
+const MAX_CAND: u64 = 4096
+const NONE: u64 = 0xffffffff
+const INF: f64 = 1.0e300
+const SKIN: f64 = 0.002
+
+@derive(Copy)
+struct Hit { tri: u64, t: f64 }
+@derive(Copy)
+struct Ray { ox: f64, oy: f64, oz: f64, ix: f64, iy: f64, iz: f64 }
+
+@inline fn guard0(d: f64) -> f64 { if d.abs() < 0.000000000001 { 0.000000000001 } else { d } }
+
+/// distance at which the ray enters box i, INF when it misses
+@inline(always)
+@overflow(wrap)
+fn enter(nb: [f32], i: u64, r: Ray) -> f64 {
+    let o = i * 6
+    let x1 = (nb[o].to_f64() - r.ox) * r.ix
+    let x2 = (nb[o + 3].to_f64() - r.ox) * r.ix
+    let y1 = (nb[o + 1].to_f64() - r.oy) * r.iy
+    let y2 = (nb[o + 4].to_f64() - r.oy) * r.iy
+    let z1 = (nb[o + 2].to_f64() - r.oz) * r.iz
+    let z2 = (nb[o + 5].to_f64() - r.oz) * r.iz
+    let a = if x1 < x2 { x1 } else { x2 }
+    let b = if x1 < x2 { x2 } else { x1 }
+    let ya = if y1 < y2 { y1 } else { y2 }
+    let yb = if y1 < y2 { y2 } else { y1 }
+    let za = if z1 < z2 { z1 } else { z2 }
+    let zb = if z1 < z2 { z2 } else { z1 }
+    if ya > a { a = ya }
+    if yb < b { b = yb }
+    if za > a { a = za }
+    if zb < b { b = zb }
+    if b >= a && b >= 0.0 { if a < 0.0 { 0.0 } else { a } } else { INF }
+}
+
+/// nearest triangle along the ray within `max`, or any one when `any`
+@overflow(wrap)
+fn cast(w: World, ox: f64, oy: f64, oz: f64, dx: f64, dy: f64, dz: f64, max: f64, any: bool) -> Hit {
+    let hit = Hit { tri: NONE, t: max }
+    if w.tri_count == 0 { return hit }
+    let nb: [f32] = w.nb
+    let na: [u32] = w.na
+    let nc: [u32] = w.nc
+    let q: [f32] = w.tri
+    let r = Ray { ox, oy, oz, ix: 1.0 / guard0(dx), iy: 1.0 / guard0(dy), iz: 1.0 / guard0(dz) }
+    if !(enter(nb, 0, r) <= hit.t) { return hit }
+    let stack: [u32; 64] = [0; 64]
+    let near: [f64; 64] = [0.0; 64]
+    let sp: u64 = 0
+    let node: u64 = 0
+    while true {
+        let c = nc[node].to_u64()
+        let first = na[node].to_u64()
+        if c > 0 {
+            for t in first..first + c {
+                let o = t * TS
+                let x0 = q[o].to_f64()
+                let y0 = q[o + 1].to_f64()
+                let z0 = q[o + 2].to_f64()
+                let e1x = q[o + 3].to_f64() - x0
+                let e1y = q[o + 4].to_f64() - y0
+                let e1z = q[o + 5].to_f64() - z0
+                let e2x = q[o + 6].to_f64() - x0
+                let e2y = q[o + 7].to_f64() - y0
+                let e2z = q[o + 8].to_f64() - z0
+                let px = dy * e2z - dz * e2y
+                let py = dz * e2x - dx * e2z
+                let pz = dx * e2y - dy * e2x
+                let det = e1x * px + e1y * py + e1z * pz
+                if det > -0.000000000001 && det < 0.000000000001 { continue }
+                let inv = 1.0 / det
+                let tx = ox - x0
+                let ty = oy - y0
+                let tz = oz - z0
+                let u = (tx * px + ty * py + tz * pz) * inv
+                if u < -0.000001 || u > 1.000001 { continue }
+                let qx = ty * e1z - tz * e1y
+                let qy = tz * e1x - tx * e1z
+                let qz = tx * e1y - ty * e1x
+                let v = (dx * qx + dy * qy + dz * qz) * inv
+                if v < -0.000001 || u + v > 1.000001 { continue }
+                let d = (e2x * qx + e2y * qy + e2z * qz) * inv
+                if d >= 0.0 && d < hit.t {
+                    hit = Hit { tri: t, t: d }
+                    if any { return hit }
+                }
+            }
+        } else {
+            let a = first
+            let b = first + 1
+            let ta = enter(nb, a, r)
+            let tb = enter(nb, b, r)
+            if tb < ta {
+                a = b
+                b = first
+                let s = ta
+                ta = tb
+                tb = s
+            }
+            if ta < hit.t {
+                if tb < hit.t {
+                    stack[sp] = b.to_u32()
+                    near[sp] = tb
+                    sp = sp + 1
+                }
+                node = a
+                continue
+            }
+        }
+        // next box that starts before the best hit
+        let found = false
+        while sp > 0 && !found {
+            sp = sp - 1
+            if near[sp] < hit.t {
+                node = stack[sp].to_u64()
+                found = true
+            }
+        }
+        if !found { return hit }
+    }
+    hit
+}
+
+pub fn World.raycast(w: World, o: core.V3, d: core.V3, max: f32) -> Option<core.RayHit> {
+    let ox = o.x.to_f64()
+    let oy = o.y.to_f64()
+    let oz = o.z.to_f64()
+    let dx = d.x.to_f64()
+    let dy = d.y.to_f64()
+    let dz = d.z.to_f64()
+    let h = cast(w, ox, oy, oz, dx, dy, dz, max.to_f64(), false)
+    if h.tri == NONE { return .None }
+    let n = core.v3_from(w.tri, h.tri * TS + 9)
+    if n.x.to_f64() * dx + n.y.to_f64() * dy + n.z.to_f64() * dz > 0.0 { n = n.neg() }
+    .Some(core.RayHit { pos: core.v3((ox + dx * h.t).to_f32(), (oy + dy * h.t).to_f32(), (oz + dz * h.t).to_f32()), normal: n, dist: h.t.to_f32(), surface: core.Surface.from_index(w.surf[h.tri].to_u64()) })
+}
+pub fn World.line_of_sight(w: World, a: core.V3, b: core.V3) -> bool {
+    let dx = b.x.to_f64() - a.x.to_f64()
+    let dy = b.y.to_f64() - a.y.to_f64()
+    let dz = b.z.to_f64() - a.z.to_f64()
+    let l = (dx * dx + dy * dy + dz * dz).sqrt()
+    if l < 0.0001 { return true }
+    cast(w, a.x.to_f64(), a.y.to_f64(), a.z.to_f64(), dx / l, dy / l, dz / l, l - 0.001, true).tri == NONE
+}
+/// height of the first floor below `from_y`
+pub fn World.ground_height(w: World, x: f32, z: f32, from_y: f32) -> Option<f32> {
+    if ground_f64(w, x.to_f64(), z.to_f64(), from_y.to_f64()) is .Some(y) { .Some(y.to_f32()) } else { .None }
+}
+fn ground_f64(w: World, x: f64, z: f64, from_y: f64) -> Option<f64> {
+    let y = from_y
+    for i in 0u64..6 {
+        let h = cast(w, x, y, z, 0.0, -1.0, 0.0, 60.0, false)
+        if h.tri == NONE { return .None }
+        let g = y - h.t
+        if w.tri[h.tri * TS + 10].to_f64().abs() > 0.35 { return .Some(g) }
+        y = g - 0.01
+    }
+    .None
+}
+
+@derive(Copy)
+struct Box3 { x0: f64, y0: f64, z0: f64, x1: f64, y1: f64, z1: f64 }
+
+/// triangles overlapping a box, at most as many as `out` holds; returns how many
+@overflow(wrap)
+fn gather(w: World, b: Box3, mut out: [u32]) -> u64 {
+    if w.tri_count == 0 { return 0 }
+    // a lost number would match everything
+    if !(b.x0 <= b.x1 && b.y0 <= b.y1 && b.z0 <= b.z1) { return 0 }
+    let nb: [f32] = w.nb
+    let q: [f32] = w.tri
+    let stack: [u32; 64] = [0; 64]
+    let sp: u64 = 1
+    let n: u64 = 0
+    while sp > 0 {
+        sp = sp - 1
+        let i = stack[sp].to_u64()
+        let o = i * 6
+        if nb[o].to_f64() > b.x1 || nb[o + 3].to_f64() < b.x0 || nb[o + 1].to_f64() > b.y1 || nb[o + 4].to_f64() < b.y0 || nb[o + 2].to_f64() > b.z1 || nb[o + 5].to_f64() < b.z0 { continue }
+        let c = w.nc[i].to_u64()
+        let first = w.na[i].to_u64()
+        if c == 0 {
+            stack[sp] = first.to_u32()
+            stack[sp + 1] = first.to_u32() + 1
+            sp = sp + 2
+            continue
+        }
+        for t in first..first + c {
+            let k = t * TS
+            if min3(q[k], q[k + 3], q[k + 6]).to_f64() > b.x1 || max3(q[k], q[k + 3], q[k + 6]).to_f64() < b.x0 { continue }
+            if min3(q[k + 1], q[k + 4], q[k + 7]).to_f64() > b.y1 || max3(q[k + 1], q[k + 4], q[k + 7]).to_f64() < b.y0 { continue }
+            if min3(q[k + 2], q[k + 5], q[k + 8]).to_f64() > b.z1 || max3(q[k + 2], q[k + 5], q[k + 8]).to_f64() < b.z0 { continue }
+            if n >= out.len() { return n }
+            out[n] = t.to_u32()
+            n = n + 1
+        }
+    }
+    n
+}
+
+@derive(Copy)
+struct Band { d: f64, x: f64, z: f64 }
+
+/// keeps the part of a polygon where s * (y - at) >= 0; xyz triples, returns the new corner count
+@overflow(wrap)
+fn clip_y(p: [f64; 24], m: u64, at: f64, s: f64, mut q: [f64; 24]) -> u64 {
+    let k: u64 = 0
+    for i in 0..m {
+        let a = i * 3
+        let b = (if i + 1 == m { 0 } else { i + 1 }) * 3
+        let da = (p[a + 1] - at) * s
+        let db = (p[b + 1] - at) * s
+        if da >= 0.0 && k < 8 {
+            q[k * 3] = p[a]
+            q[k * 3 + 1] = p[a + 1]
+            q[k * 3 + 2] = p[a + 2]
+            k = k + 1
+        }
+        if (da < 0.0) != (db < 0.0) && k < 8 {
+            let u = da / (da - db)
+            q[k * 3] = p[a] + (p[b] - p[a]) * u
+            q[k * 3 + 1] = at
+            q[k * 3 + 2] = p[a + 2] + (p[b + 2] - p[a + 2]) * u
+            k = k + 1
+        }
+    }
+    k
+}
+
+/// squared horizontal distance from the vertical axis (x, z) to the part of triangle t within [y0, y1], and the closest point; 0 = axis inside, INF = outside the band
+@overflow(wrap)
+fn band_dist2(w: World, t: u64, x: f64, z: f64, y0: f64, y1: f64) -> Band {
+    let v: [f32] = w.tri
+    let o = t * TS
+    let lo = min3(v[o + 1], v[o + 4], v[o + 7]).to_f64()
+    let hi = max3(v[o + 1], v[o + 4], v[o + 7]).to_f64()
+    let r = Band { d: INF, x: 0.0, z: 0.0 }
+    if hi <= y0 || lo >= y1 { return r }
+    let p: [f64; 24] = [0.0; 24]
+    for i in 0u64..9 { p[i] = v[o + i].to_f64() }
+    let m: u64 = 3
+    if lo < y0 {
+        let q: [f64; 24] = [0.0; 24]
+        m = clip_y(p, m, y0, 1.0, mut q)
+        p = q
+    }
+    if hi > y1 {
+        let q: [f64; 24] = [0.0; 24]
+        m = clip_y(p, m, y1, -1.0, mut q)
+        p = q
+    }
+    if m == 0 { return r }
+    let pos = false
+    let neg = false
+    for i in 0..m {
+        let a = i * 3
+        let b = (if i + 1 == m { 0 } else { i + 1 }) * 3
+        let ax = p[a]
+        let az = p[a + 2]
+        let ex = p[b] - ax
+        let ez = p[b + 2] - az
+        let wx = x - ax
+        let wz = z - az
+        let l = ex * ex + ez * ez
+        let cr = ex * wz - ez * wx
+        if cr > 0.000000001 { pos = true } else { if cr < -0.000000001 { neg = true } }
+        let s = if l > 0.00000000000001 { (wx * ex + wz * ez) / l } else { 0.0 }
+        if s < 0.0 { s = 0.0 }
+        if s > 1.0 { s = 1.0 }
+        let qx = ax + ex * s
+        let qz = az + ez * s
+        let d = (x - qx) * (x - qx) + (z - qz) * (z - qz)
+        if d < r.d { r = Band { d, x: qx, z: qz } }
+    }
+    if pos != neg && v[o + 10].to_f64().abs() > 0.02 { r.d = 0.0 }
+    r
+}
+
+/// the triangle as seen from above, for repeated vertical lines
+@derive(Copy)
+struct Plan { ax: f64, ay: f64, az: f64, bx: f64, bz: f64, cx: f64, cz: f64, nx: f64, ny: f64, nz: f64 }
+@inline(always)
+@overflow(wrap)
+fn plan(v: [f32], t: u64) -> Plan {
+    let o = t * TS
+    Plan { ax: v[o].to_f64(), ay: v[o + 1].to_f64(), az: v[o + 2].to_f64(), bx: v[o + 3].to_f64(), bz: v[o + 5].to_f64(), cx: v[o + 6].to_f64(), cz: v[o + 8].to_f64(), nx: v[o + 9].to_f64(), ny: v[o + 10].to_f64(), nz: v[o + 11].to_f64() }
+}
+/// height of the triangle on the vertical line (x, z), -INF where it has none
+@inline(always)
+fn y_at(p: Plan, x: f64, z: f64) -> f64 {
+    let d1 = (p.bx - p.ax) * (z - p.az) - (p.bz - p.az) * (x - p.ax)
+    let d2 = (p.cx - p.bx) * (z - p.bz) - (p.cz - p.bz) * (x - p.bx)
+    let d3 = (p.ax - p.cx) * (z - p.cz) - (p.az - p.cz) * (x - p.cx)
+    let e: f64 = 0.0000001
+    if (d1 < 0.0 - e || d2 < 0.0 - e || d3 < 0.0 - e) && (d1 > e || d2 > e || d3 > e) { return 0.0 - INF }
+    if p.ny < 0.0001 && p.ny > -0.0001 { return 0.0 - INF }
+    p.ay - (p.nx * (x - p.ax) + p.nz * (z - p.az)) / p.ny
+}
+const RX: [f64; 9] = [0.0, 1.0, 0.7071, 0.0, -0.7071, -1.0, -0.7071, 0.0, 0.7071]
+const RZ: [f64; 9] = [0.0, 0.0, 0.7071, 1.0, 0.7071, 0.0, -0.7071, -1.0, -0.7071]
+
+@derive(Copy)
+struct Ground { y: f64, tri: u64 }
+/// highest walkable support for a disc, within [lo, hi]
+@overflow(wrap)
+fn ground(w: World, cand: [u32], x: f64, z: f64, r: f64, lo: f64, hi: f64) -> Ground {
+    let v: [f32] = w.tri
+    let best = Ground { y: 0.0 - INF, tri: NONE }
+    for c in 0..cand.len() {
+        let t = cand[c].to_u64()
+        let o = t * TS
+        let ny = v[o + 10].to_f64()
+        if ny < WALKABLE && ny > 0.0 - WALKABLE { continue }
+        if max3(v[o + 1], v[o + 4], v[o + 7]).to_f64() < best.y { continue }
+        if min3(v[o], v[o + 3], v[o + 6]).to_f64() > x + r || max3(v[o], v[o + 3], v[o + 6]).to_f64() < x - r { continue }
+        if min3(v[o + 2], v[o + 5], v[o + 8]).to_f64() > z + r || max3(v[o + 2], v[o + 5], v[o + 8]).to_f64() < z - r { continue }
+        let p = plan(v, t)
+        // the plane under the centre: a rim point never lifts the disc above it
+        let pc = p.ay - (p.nx * (x - p.ax) + p.nz * (z - p.az)) / ny
+        for k in 0u64..9 {
+            let y = y_at(p, x + RX[k] * r, z + RZ[k] * r)
+            if y > hi || y < lo { continue }
+            if pc < y { y = if pc < lo { lo } else { pc } }
+            if y > best.y { best = Ground { y, tri: t } }
+        }
+    }
+    best
+}
+@overflow(wrap)
+fn ceiling(w: World, cand: [u32], x: f64, z: f64, r: f64, lo: f64, hi: f64) -> f64 {
+    let v: [f32] = w.tri
+    let best = hi
+    for c in 0..cand.len() {
+        let t = cand[c].to_u64()
+        let o = t * TS
+        if v[o + 10].to_f64().abs() < 0.3 { continue }
+        if min3(v[o], v[o + 3], v[o + 6]).to_f64() > x + r + 0.001 || max3(v[o], v[o + 3], v[o + 6]).to_f64() < x - r - 0.001 { continue }
+        if min3(v[o + 2], v[o + 5], v[o + 8]).to_f64() > z + r + 0.001 || max3(v[o + 2], v[o + 5], v[o + 8]).to_f64() < z - r - 0.001 { continue }
+        let p = plan(v, t)
+        for k in 0u64..5 {
+            let y = y_at(p, x + RX[k * 2] * r, z + RZ[k * 2] * r)
+            if y > lo && y < best { best = y }
+        }
+    }
+    best
+}
+
+@derive(Copy)
+struct Pushed { ok: bool, wall: bool, x: f64, z: f64 }
+/// pushes the cylinder out horizontally, deepest contact first; ok = false: still stuck
+@overflow(wrap)
+fn resolve(w: World, cand: [u32], x: f64, z: f64, r: f64, y0: f64, y1: f64, sx: f64, sz: f64) -> Pushed {
+    let v: [f32] = w.tri
+    let s = Pushed { ok: false, wall: false, x, z }
+    for it in 0u64..8 {
+        let best = Band { d: r * r * 0.9999, x: 0.0, z: 0.0 }
+        let bt = NONE
+        for c in 0..cand.len() {
+            let t = cand[c].to_u64()
+            let o = t * TS
+            if min3(v[o], v[o + 3], v[o + 6]).to_f64() > s.x + r || max3(v[o], v[o + 3], v[o + 6]).to_f64() < s.x - r { continue }
+            if min3(v[o + 2], v[o + 5], v[o + 8]).to_f64() > s.z + r || max3(v[o + 2], v[o + 5], v[o + 8]).to_f64() < s.z - r { continue }
+            let d = band_dist2(w, t, s.x, s.z, y0, y1)
+            if d.d < best.d {
+                if d.d == 0.0 && v[o + 10].to_f64().abs() > 0.98 { continue }
+                best = d
+                bt = t
+            }
+        }
+        if bt == NONE {
+            s.ok = true
+            return s
+        }
+        s.wall = true
+        let dx = s.x - best.x
+        let dz = s.z - best.z
+        let l = best.d.sqrt()
+        if l < 0.00001 {
+            // on the surface: leave towards the side the move came from
+            dx = v[bt * TS + 9].to_f64()
+            dz = v[bt * TS + 11].to_f64()
+            let k: f64 = if (sx - best.x) * dx + (sz - best.z) * dz < 0.0 { -1.0 } else { 1.0 }
+            let q = (dx * dx + dz * dz).sqrt()
+            if q == 0.0 { q = 1.0 }
+            dx = dx * (k / q)
+            dz = dz * (k / q)
+            l = 0.0
+        } else {
+            dx = dx / l
+            dz = dz / l
+        }
+        let push = r - l + SKIN
+        s.x = s.x + dx * push
+        s.z = s.z + dz * push
+    }
+    s
+}
+
+@inline fn dmin(a: f64, b: f64) -> f64 { if a < b { a } else { b } }
+@inline fn dmax(a: f64, b: f64) -> f64 { if a > b { a } else { b } }
+
+/// swept slide-and-step capsule; `pos` = feet
+pub fn World.move_capsule(w: World, pos: core.V3, radius: f32, height: f32, delta: core.V3, step: f32) -> Moved {
+    let x = pos.x.to_f64()
+    let y = pos.y.to_f64()
+    let z = pos.z.to_f64()
+    let hx = delta.x.to_f64()
+    let hz = delta.z.to_f64()
+    let dy = delta.y.to_f64()
+    let m = radius.to_f64() + 0.06
+    let b = Box3 { x0: dmin(x, x + hx) - m, y0: dmin(y, y + dy) - 0.45, z0: dmin(z, z + hz) - m, x1: dmax(x, x + hx) + m, y1: dmax(y, y + dy) + height.to_f64() + step.to_f64() + 0.05, z1: dmax(z, z + hz) + m }
+    let few: [u32; 256] = [0; 256]
+    let n = gather(w, b, mut few)
+    if n < CAND { sweep(w, few[0..n], pos, radius, height, delta, step) } else { sweep_crowded(w, b, pos, radius, height, delta, step) }
+}
+@inline(never)
+fn sweep_crowded(w: World, b: Box3, pos: core.V3, radius: f32, height: f32, delta: core.V3, step: f32) -> Moved {
+    let many: [u32; 4096] = [0; 4096]
+    let n = gather(w, b, mut many)
+    sweep(w, many[0..n], pos, radius, height, delta, step)
+}
+fn sweep(w: World, cand: [u32], pos: core.V3, radius: f32, height0: f32, delta: core.V3, step0: f32) -> Moved {
+    let x = pos.x.to_f64()
+    let y = pos.y.to_f64()
+    let z = pos.z.to_f64()
+    let r = radius.to_f64()
+    let height = height0.to_f64()
+    let step = step0.to_f64()
+    let hx = delta.x.to_f64()
+    let hz = delta.z.to_f64()
+    let dy = delta.y.to_f64()
+    let foot = r * 0.6
+    let wall = false
+    // was standing: stick to the ground on stairs and slopes
+    let g0 = ground(w, cand, x, z, foot, y - 0.05, y + step)
+    let snap = dy <= 0.000001 && g0.tri != NONE
+    let tri = g0.tri
+    let grounded = false
+    if snap && g0.y > y { y = g0.y }
+    let want = (dmax((hx * hx + hz * hz).sqrt(), dy.abs()) / (r * 0.35)).ceil()
+    let steps = if want > 1.0 { dmin(want, 100000.0) } else { 1.0 }
+    let sx = hx / steps
+    let sz = hz / steps
+    let sy = dy / steps
+    for s in 0..steps.to_u64() {
+        let px = x
+        let pz = z
+        if sy > 0.0 {
+            let c = ceiling(w, cand, x, z, r * 0.7, y + height * 0.6, y + height + sy + 0.01)
+            y = dmax(y, dmin(y + sy, c - height - 0.01))
+        }
+        // stepping up needs headroom; the band test rejects the move if there is none
+        let a = resolve(w, cand, x + sx, z + sz, r, y + step, y + height, px, pz)
+        wall = wall || a.wall
+        if !a.ok {
+            a = resolve(w, cand, px, pz, r, y + step, y + height, px, pz)
+            wall = wall || a.wall
+        }
+        if a.ok {
+            x = a.x
+            z = a.z
+        }
+        let fall = if sy <= 0.0 { y + sy } else { y }
+        let lo = if snap { dmin(fall, y - step) } else { fall }
+        let g = ground(w, cand, x, z, foot, lo - 0.0001, y + step)
+        if g.tri != NONE && (sy <= 0.0 || g.y > y + 0.02) {
+            if g.y > y + 0.02 && ceiling(w, cand, x, z, r * 0.7, g.y + step, g.y + height) < g.y + height - 0.01 {
+                x = px
+                z = pz
+                wall = true
+                if sy <= 0.0 { grounded = true }
+                continue
+            }
+            y = g.y
+            grounded = true
+            snap = sy <= 0.0
+            tri = g.tri
+        } else {
+            grounded = false
+            if sy <= 0.0 { y = fall }
+            snap = false
+        }
+    }
+    let out = Moved { pos: core.v3(x.to_f32(), y.to_f32(), z.to_f32()), grounded, ground_normal: core.UP, surface: core.Surface.Concrete, hit_wall: wall }
+    if grounded && tri != NONE {
+        let n = core.v3_from(w.tri, tri * TS + 9)
+        out.ground_normal = if n.y < 0.0 { n.neg() } else { n }
+        out.surface = core.Surface.from_index(w.surf[tri].to_u64())
+    }
+    out
+}
+
+/// pushes a sphere out of the world
+@overflow(wrap)
+pub fn World.collide_sphere(w: World, p: core.V3, r: f32) -> Option<Contact> {
+    let px = p.x.to_f64()
+    let py = p.y.to_f64()
+    let pz = p.z.to_f64()
+    let rad = r.to_f64()
+    if rad > DILATE { return collide_big(w, px, py, pz, rad) }
+    // compared as floats, so that a lost position is simply outside
+    let cx = ((px - w.g0[0]) * 2.0).floor()
+    let cy = ((py - w.g0[1]) * 2.0).floor()
+    let cz = ((pz - w.g0[2]) * 2.0).floor()
+    if !(cx >= 0.0 && cy >= 0.0 && cz >= 0.0 && cx < w.gx.to_f64() && cy < w.gy.to_f64() && cz < w.gz.to_f64()) { return .None }
+    let c = (cz.to_u64() * w.gy + cy.to_u64()) * w.gx + cx.to_u64()
+    let b = w.start[c].to_u64()
+    let e = w.start[c + 1].to_u64()
+    if b == e { return .None }
+    push_out(w, w.items[b..e], px, py, pz, rad)
+}
+@inline(never)
+fn collide_big(w: World, px: f64, py: f64, pz: f64, r: f64) -> Option<Contact> {
+    let b = Box3 { x0: px - r, y0: py - r, z0: pz - r, x1: px + r, y1: py + r, z1: pz + r }
+    let few: [u32; 256] = [0; 256]
+    let n = gather(w, b, mut few)
+    if n < CAND { return push_out(w, few[0..n], px, py, pz, r) }
+    let many: [u32; 4096] = [0; 4096]
+    let k = gather(w, b, mut many)
+    push_out(w, many[0..k], px, py, pz, r)
+}
+@overflow(wrap)
+fn push_out(w: World, list: [u32], px: f64, py: f64, pz: f64, r: f64) -> Option<Contact> {
+    let v: [f32] = w.tri
+    let x = px
+    let y = py
+    let z = pz
+    let nx: f64 = 0.0
+    let ny: f64 = 0.0
+    let nz: f64 = 0.0
+    let best_tri = NONE
+    let best_pen: f64 = 0.0
+    for i in 0..list.len() {
+        let t = list[i].to_u64()
+        let o = t * TS
+        let tx = v[o + 9].to_f64()
+        let ty = v[o + 10].to_f64()
+        let tz = v[o + 11].to_f64()
+        let ax = v[o].to_f64()
+        let ay = v[o + 1].to_f64()
+        let az = v[o + 2].to_f64()
+        let apx = x - ax
+        let apy = y - ay
+        let apz = z - az
+        let pd = apx * tx + apy * ty + apz * tz
+        // floors are one-sided: limbs that sank through come back up
+        let back = pd < 0.0 && ty > 0.7
+        if pd > r || pd < (if back { 0.0 - DILATE } else { 0.0 - r }) { continue }
+        // closest point on the triangle (Ericson)
+        let abx = v[o + 3].to_f64() - ax
+        let aby = v[o + 4].to_f64() - ay
+        let abz = v[o + 5].to_f64() - az
+        let acx = v[o + 6].to_f64() - ax
+        let acy = v[o + 7].to_f64() - ay
+        let acz = v[o + 8].to_f64() - az
+        let q = closest(ax, ay, az, abx, aby, abz, acx, acy, acz, apx, apy, apz)
+        if back {
+            if !q.inside { continue }
+            let pen = r - pd
+            x = x + tx * pen
+            y = y + ty * pen
+            z = z + tz * pen
+            if pen > best_pen {
+                best_pen = pen
+                best_tri = t
+                nx = tx
+                ny = ty
+                nz = tz
+            }
+            continue
+        }
+        let dx = if q.inside { tx * pd } else { x - q.x }
+        let dy = if q.inside { ty * pd } else { y - q.y }
+        let dz = if q.inside { tz * pd } else { z - q.z }
+        let dd = dx * dx + dy * dy + dz * dz
+        if dd >= r * r { continue }
+        let l = dd.sqrt()
+        let ux = tx
+        let uy = ty
+        let uz = tz
+        if l > 0.000001 {
+            ux = dx / l
+            uy = dy / l
+            uz = dz / l
+        }
+        let pen = r - l
+        x = x + ux * pen
+        y = y + uy * pen
+        z = z + uz * pen
+        if pen > best_pen {
+            best_pen = pen
+            best_tri = t
+            nx = ux
+            ny = uy
+            nz = uz
+        }
+    }
+    if best_tri == NONE { return .None }
+    .Some(Contact { pos: core.v3(x.to_f32(), y.to_f32(), z.to_f32()), normal: core.v3(nx.to_f32(), ny.to_f32(), nz.to_f32()), surface: core.Surface.from_index(w.surf[best_tri].to_u64()) })
+}
+/// a point of the triangle's border, or `inside`: straight along the normal
+@derive(Copy)
+struct Near { inside: bool, x: f64, y: f64, z: f64 }
+@inline(always)
+fn closest(ax: f64, ay: f64, az: f64, abx: f64, aby: f64, abz: f64, acx: f64, acy: f64, acz: f64, apx: f64, apy: f64, apz: f64) -> Near {
+    let d1 = abx * apx + aby * apy + abz * apz
+    let d2 = acx * apx + acy * apy + acz * apz
+    if d1 <= 0.0 && d2 <= 0.0 { return Near { inside: false, x: ax, y: ay, z: az } }
+    let bpx = apx - abx
+    let bpy = apy - aby
+    let bpz = apz - abz
+    let d3 = abx * bpx + aby * bpy + abz * bpz
+    let d4 = acx * bpx + acy * bpy + acz * bpz
+    if d3 >= 0.0 && d4 <= d3 { return Near { inside: false, x: ax + abx, y: ay + aby, z: az + abz } }
+    let vc = d1 * d4 - d3 * d2
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        let s = d1 / (d1 - d3)
+        return Near { inside: false, x: ax + abx * s, y: ay + aby * s, z: az + abz * s }
+    }
+    let cpx = apx - acx
+    let cpy = apy - acy
+    let cpz = apz - acz
+    let d5 = abx * cpx + aby * cpy + abz * cpz
+    let d6 = acx * cpx + acy * cpy + acz * cpz
+    if d6 >= 0.0 && d5 <= d6 { return Near { inside: false, x: ax + acx, y: ay + acy, z: az + acz } }
+    let vb = d5 * d2 - d1 * d6
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        let s = d2 / (d2 - d6)
+        return Near { inside: false, x: ax + acx * s, y: ay + acy * s, z: az + acz * s }
+    }
+    let va = d3 * d6 - d5 * d4
+    if va <= 0.0 && d4 - d3 >= 0.0 && d5 - d6 >= 0.0 {
+        let s = (d4 - d3) / (d4 - d3 + (d5 - d6))
+        return Near { inside: false, x: ax + abx + (acx - abx) * s, y: ay + aby + (acy - aby) * s, z: az + abz + (acz - abz) * s }
+    }
+    Near { inside: true, x: 0.0, y: 0.0, z: 0.0 }
+}
+
+/// true when an upright cylinder (feet at `pos`) overlaps nothing above `skirt` (0.38 in the TypeScript game unless given)
+pub fn World.fits(w: World, pos: core.V3, radius: f32, height: f32, skirt: f32) -> bool { fits_f64(w, pos.x.to_f64(), pos.y.to_f64(), pos.z.to_f64(), radius.to_f64(), height.to_f64(), skirt.to_f64()) }
+fn fits_f64(w: World, x: f64, y: f64, z: f64, r: f64, height: f64, skirt: f64) -> bool {
+    let y0 = y + skirt
+    let y1 = y + height
+    let b = Box3 { x0: x - r, y0, z0: z - r, x1: x + r, y1, z1: z + r }
+    let few: [u32; 256] = [0; 256]
+    let n = gather(w, b, mut few)
+    if n < CAND { return clear_of(w, few[0..n], x, z, r, y0, y1) }
+    let many: [u32; 4096] = [0; 4096]
+    let k = gather(w, b, mut many)
+    clear_of(w, many[0..k], x, z, r, y0, y1)
+}
+fn clear_of(w: World, cand: [u32], x: f64, z: f64, r: f64, y0: f64, y1: f64) -> bool {
+    for c in 0..cand.len() {
+        if band_dist2(w, cand[c].to_u64(), x, z, y0, y1).d < r * r * 0.98 { return false }
+    }
+    true
+}
+/// free height for a standing capsule here, looking from `from` above the feet up to 3 m
+pub fn World.headroom(w: World, pos: core.V3, radius: f32, from: f32) -> f32 {
+    let x = pos.x.to_f64()
+    let y = pos.y.to_f64()
+    let z = pos.z.to_f64()
+    let r = radius.to_f64()
+    let lo = y + from.to_f64()
+    let b = Box3 { x0: x - r, y0: lo, z0: z - r, x1: x + r, y1: y + 3.0, z1: z + r }
+    let few: [u32; 256] = [0; 256]
+    let n = gather(w, b, mut few)
+    if n < CAND { return (ceiling(w, few[0..n], x, z, r * 0.8, lo, y + 3.0) - y).to_f32() }
+    let many: [u32; 4096] = [0; 4096]
+    let k = gather(w, b, mut many)
+    (ceiling(w, many[0..k], x, z, r * 0.8, lo, y + 3.0) - y).to_f32()
+}

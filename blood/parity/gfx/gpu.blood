@@ -1,0 +1,227 @@
+/// Exports for parity/gfx/page.js: the parts of `gfx` that need a real GPU.
+namespace parity_gfx
+
+struct Rig {
+    g: gfx.Gpu
+    tc: gfx.TextureCache
+    gi: gfx.Gi
+    dec: gfx.Decals
+    occ: gfx.Occlusion
+    pool: gfx.LodPool = gfx.LodPool {}
+    grow: gfx.GrowBuf
+    tex: Vec<gfx.Tex> = []
+    level: core.Level = core.Level {}
+}
+fn with(h: u64) -> Rig { std.hot.box_take<Rig>(h) }
+
+@export("gt_new")
+pub fn gt_new(info: [u8], linear: u32) -> u64 needs { host.Js } {
+    let g = gfx.Gpu.new(core.json_parse(info))
+    g.timer.start(g.timestamps)
+    let tc = gfx.TextureCache.new(mut g)
+    let gi = gfx.Gi.new(mut g, linear)
+    let dec = gfx.Decals.new(mut g)
+    let occ = gfx.Occlusion.new(mut g)
+    let grow = gfx.GrowBuf.new(mut g, "grow", 64, host.B_STORAGE)
+    std.hot.box_new<Rig>(Rig { g, tc, gi, dec, occ, grow })
+}
+/// a new, empty texture cache; what the old one held is destroyed
+@export("gt_cache")
+pub fn gt_cache(h: u64, max_size: u32) needs { host.Js } {
+    let r = with(h)
+    let gone: Set<u32> = Set.new()
+    for s in r.tc.slots {
+        let t = s.tex
+        if t.tex == r.tc.white.tex || gone.contains(t.tex) { continue }
+        gone.insert(t.tex)
+        r.g.drop_texture(mut t, "rgba8unorm")
+    }
+    r.tc = gfx.TextureCache.new(mut r.g)
+    r.tc.max_size = max_size
+    std.hot.box_put<Rig>(h, move r)
+}
+@export("gt_load")
+pub fn gt_load(h: u64, url: [u8], cap: u32, mips: u32) -> u32 needs { host.Js } {
+    let r = with(h)
+    let id = r.tc.load(std.text.from_utf8_lossy(url), if cap == 0 { gfx.NO_CAP } else { cap }, if mips == 0 { gfx.NO_CAP } else { mips })
+    std.hot.box_put<Rig>(h, move r)
+    id
+}
+/// one frame of the texture cache; how many are settled
+@export("gt_poll")
+pub fn gt_poll(h: u64) -> u32 needs { host.Js } {
+    let r = with(h)
+    r.tc.poll(mut r.g)
+    let n = r.tc.done
+    std.hot.box_put<Rig>(h, move r)
+    n
+}
+@export("gt_tex")
+pub fn gt_tex(h: u64, id: u32) -> u32 {
+    let r = with(h)
+    let t = r.tc.tex(id).tex
+    std.hot.box_put<Rig>(h, move r)
+    t
+}
+/// handles: 0 white, 1 detail, 2..4 probe, 5 cube, 6 lut, 7 reflection infos, 8..10 decal arrays, 11 decals, 12 noise, 13 blue noise, 14 reflection count
+@export("gt_get")
+pub fn gt_get(h: u64, what: u32) -> u32 needs { host.Js } {
+    let r = with(h)
+    if what >= 12 && what < 14 && r.tex.is_empty() {
+        r.tex.push(gfx.make_noise3d(mut r.g))
+        r.tex.push(gfx.make_blue_noise(mut r.g))
+    }
+    let x = match what {
+        0 => r.tc.white.tex
+        1 => r.tc.detail.tex
+        2 | 3 | 4 => r.gi.probe[(what - 2).to_u64()].tex
+        5 => r.gi.cube.tex
+        6 => r.gi.lut.tex
+        7 => r.gi.refl_buf
+        8 | 9 | 10 => r.dec.tex[(what - 8).to_u64()].tex
+        11 => r.dec.buf
+        12 | 13 => r.tex[(what - 12).to_u64()].tex
+        _ => r.gi.refl_count
+    }
+    std.hot.box_put<Rig>(h, move r)
+    x
+}
+/// starts everything a level needs apart from its textures
+@export("gt_level")
+pub fn gt_level(h: u64, json: [u8], atlas: [u8], size: u32) needs { host.Js } {
+    let r = with(h)
+    r.level = core.parse_level(json)
+    r.gi.load_probes(r.level.probes, core.Probes {})
+    r.gi.load_reflections(r.level.reflections)
+    r.dec.load_atlas(std.text.from_utf8_lossy(atlas), size)
+    std.hot.box_put<Rig>(h, move r)
+}
+/// state of the lighting + 4 × state of the decal atlas
+@export("gt_level_poll")
+pub fn gt_level_poll(h: u64) -> u32 needs { host.Js } {
+    let r = with(h)
+    let a = r.gi.poll(mut r.g)
+    let b = r.dec.poll(mut r.g)
+    if a == host.READY && b == host.READY && r.dec.n_static == 0 { r.dec.set_static(r.level.decals) }
+    std.hot.box_put<Rig>(h, move r)
+    a + 4 * b
+}
+/// frame: probe sum, occlusion and timer in one submit, as the engine does it
+@export("gt_frame")
+pub fn gt_frame(h: u64, gain: [f32], depth: u32, dw: u32, dh: u32, w: u32, hh: u32, near: f32, vp: [f32], x: f32, y: f32, z: f32, k: f32) needs { host.Js } {
+    let r = with(h)
+    r.g.timer.begin()
+    r.occ.begin(core.v3(x, y, z), k)
+    let e = host.Js.enc_new()
+    let q = r.g.timer.pass("empty")
+    let p = host.Js.begin_compute(e, "empty", r.g.timer.query_set, q)
+    host.Js.pass_end(p)
+    r.gi.update(e, [gain[0], gain[1], gain[2], gain[3]])
+    if depth != 0 {
+        let v = if r.tex.len() > 2 { r.tex[2].view } else {
+            let v = host.Js.gpu_view(depth, "{}")
+            let _ = gt_noise(mut r)
+            r.tex.push(gfx.Tex { tex: depth, view: v, w: dw, h: dh })
+            v
+        }
+        r.occ.encode(mut r.g, e, gfx.Tex { tex: depth, view: v, w: dw, h: dh }, w, hh, near, core.m4_get(vp, 0), core.v3(x, y, z))
+    }
+    r.g.timer.resolve(e)
+    host.Js.enc_submit(e)
+    r.g.timer.collect()
+    r.occ.submitted()
+    std.hot.box_put<Rig>(h, move r)
+}
+fn gt_noise(mut r: Rig) -> u32 needs { host.Js } {
+    if r.tex.is_empty() {
+        r.tex.push(gfx.make_noise3d(mut r.g))
+        r.tex.push(gfx.make_blue_noise(mut r.g))
+    }
+    0
+}
+@export("gt_begin")
+pub fn gt_begin(h: u64, x: f32, y: f32, z: f32, k: f32) needs { host.Js } {
+    let r = with(h)
+    r.occ.begin(core.v3(x, y, z), k)
+    std.hot.box_put<Rig>(h, move r)
+}
+@export("gt_hidden")
+pub fn gt_hidden(h: u64, v: [f32], mut out: [f32]) -> u32 {
+    let r = with(h)
+    for i in 0..out.len() { out[i] = if r.occ.hidden(core.v3_from(v, i * 7), core.v3_from(v, i * 7 + 3), v[i * 7 + 6] > 0.0) { 1.0 } else { 0.0 } }
+    let n = r.occ.culled
+    std.hot.box_put<Rig>(h, move r)
+    n
+}
+/// frames measured, last total in ms, vram of textures and buffers in MB
+@export("gt_stats")
+pub fn gt_stats(h: u64, mut out: [f32]) {
+    let r = with(h)
+    out[0] = r.g.timer.seq.to_f32()
+    out[1] = r.g.timer.last_total
+    out[2] = (r.g.vram_tex / 1000000.0).to_f32()
+    out[3] = (r.g.vram_buf / 1000000.0).to_f32()
+    std.hot.box_put<Rig>(h, move r)
+}
+/// grows the buffer to hold `d`, writes it; handle of the buffer
+@export("gt_grow")
+pub fn gt_grow(h: u64, d: [f32]) -> u32 needs { host.Js } {
+    let r = with(h)
+    let _ = r.grow.ensure(mut r.g, d.len().to_u32() * 4)
+    host.Js.gpu_write_f32(r.grow.buf, 0, d)
+    let b = r.grow.buf
+    std.hot.box_put<Rig>(h, move r)
+    b
+}
+@export("gt_lods")
+pub fn gt_lods(h: u64, pos: [f32], uv: [f32], idx: [u32]) -> u32 needs { host.Js } {
+    let r = with(h)
+    let j = gfx.LodJob.new()
+    j.add(pos, uv, 1, idx, gfx.LOD_PRUNE)
+    let t = r.pool.run(j)
+    std.hot.box_put<Rig>(h, move r)
+    t
+}
+/// 0 = not yet, else 1 + number of values: step, deviation, indices, sum of indices per level
+@export("gt_lods_take")
+pub fn gt_lods_take(h: u64, t: u32, mut out: [f64]) -> u32 needs { host.Js } {
+    let r = with(h)
+    let n: u32 = 0
+    if r.pool.take(t) is .Some(x) {
+        n = 1
+        for l in x.parts[0] {
+            let s: f64 = 0.0
+            for i in l.at..l.at + l.n { s = s + x.words[i].to_f64() }
+            for v in [l.step.to_f64(), l.err.to_f64(), l.n.to_f64(), s] {
+                out[(n - 1).to_u64()] = v
+                n += 1
+            }
+        }
+    }
+    std.hot.box_put<Rig>(h, move r)
+    n
+}
+/// one frame with two timed passes of `n` and `2 n` groups; out: seq, last total, passes a and b (smoothed)
+@export("gt_time")
+pub fn gt_time(h: u64, pipe: u32, group: u32, n: u32, mut out: [f32]) needs { host.Js } {
+    let r = with(h)
+    r.g.timer.begin()
+    let e = host.Js.enc_new()
+    for k in 0u32..2 {
+        let name = if k == 0 { "a" } else { "b" }
+        let q = r.g.timer.pass(name)
+        let p = host.Js.begin_compute(e, name, r.g.timer.query_set, q)
+        host.Js.pass_pipeline(p, pipe)
+        host.Js.pass_group(p, 0, group)
+        host.Js.pass_dispatch(p, n * (k + 1), 1, 1)
+        host.Js.pass_end(p)
+    }
+    r.g.timer.resolve(e)
+    host.Js.enc_submit(e)
+    r.g.timer.collect()
+    out[0] = r.g.timer.seq.to_f32()
+    out[1] = r.g.timer.last_total
+    out[2] = r.g.timer.passes.lookup("a") ?? -1.0
+    out[3] = r.g.timer.passes.lookup("b") ?? -1.0
+    std.hot.box_put<Rig>(h, move r)
+}

@@ -1,0 +1,38 @@
+// The scripts both games play. An entry is [seconds, 'state' | 'event', data]. Numbers that are places or speeds are f32 on both sides.
+const f = Math.fround, V = (x, y, z) => [f(x), f(y), f(z)], S = ['concrete', 'tile', 'metal', 'glass', 'wood', 'water', 'dirt', 'flesh', 'cloth', 'plastic'], G = ['pistol', 'shotgun', 'smg', 'rifle'], K = ['walker', 'runner', 'brute', 'crawler', 'screamer', 'burning'], Z = ['head', 'neck', 'torso', 'gut', 'armL', 'legR'];
+export const quat = (yaw, pitch) => { const a = Math.sin(yaw / 2), b = Math.cos(yaw / 2), c = Math.sin(pitch / 2), d = Math.cos(pitch / 2); return [f(b * c), f(a * d), f(-a * c), f(b * d)]; };
+export function rng(seed) { let s = seed; return () => { s |= 0; s = s + 0x6D2B79F5 | 0; let t = Math.imul(s ^ s >>> 15, 1 | s); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return (((t ^ t >>> 14) >>> 0) >>> 8) / 16777216; }; }
+/** a whole evening: menu, a run through every room with every event there is, pause, death, results, menu, a second run */
+export function evening(seed) {
+  const r = rng(seed), T = [], at = (t, k, d) => T.push([t, k, d]), ev = (t, ev, d = {}) => at(t, 'event', { ev, ...d }), st = (t, d) => at(t, 'state', d), pick = a => a[Math.floor(r() * a.length)], R = (a, b) => a + (b - a) * r(); let prev = 'boot';
+  const phase = (t, p) => { st(t, { phase: p }); ev(t, 'phase', { phase: p, prev }); prev = p; };
+  st(0, { cam: V(3, 2.4, 14), quat: quat(.7, -.2), eye: V(-5.4, 1.62, 6), master: f(.9), music: f(.55), sfx: 1, bodycam: true, magSize: 15 }); phase(.1, 'menu'); for (let i = 0; i < 24; i++) ev(1 + i * .21, 'ui:' + ['hover', 'click', 'flap', 'punch', 'stamp', 'tick', 'print', 'flap'][i % 8], {});
+  const run = (t0, len, wave0) => {
+    st(t0, { hp: 100, alive: true, horde: [] }); phase(t0, 'playing'); const horde = []; let id = wave0 * 100, wave = wave0, mult = 1, chain = 0;
+    const SPOTS = [[-5.4, 1.62, 6], [-5.2, 1.62, -6], [1.7, 1.65, 11], [.1, 1.6, -4.2], [-14, 1.65, 5], [9, 1.62, 22], [0, 2, -28], [0, .5, -46], [0, .5, 44], [-3, 1.62, 20]];
+    for (let t = t0 + .3, i = 0; t < t0 + len; t += R(.02, .13), i++) {
+      const w = ((t - t0) / len) * (SPOTS.length - 1), a = SPOTS[Math.floor(w)], b = SPOTS[Math.min(SPOTS.length - 1, Math.floor(w) + 1)], q = Math.min(1, (w % 1) * 1.4), eye = V(...a.map((x, k) => x + (b[k] - x) * q)), yaw = f(Math.sin(t * .4) * 3), near = () => V(eye[0] + R(-9, 9), R(-.2, 2), eye[2] + R(-14, 14));
+      st(t, { eye, cam: eye, quat: quat(yaw, .1), yaw, sprinting: Math.floor(t / 7) % 2 === 1, moving: f(.4 + .5 * r()) }); while (horde.length < 5 + (wave * 3) % 19) horde.push({ id: id++, kind: pick(K), pos: near() }); for (const z of horde) z.pos = V(z.pos[0] + R(-.1, .1), z.pos[1], z.pos[2] + R(-.1, .1)); if (i % 5 === 0) st(t, { horde: horde.map(z => ({ ...z })) });
+      const z = pick(horde), g = pick(G), s = pick(S), p = z.pos, x = r();
+      if (x < .2) { ev(t, 'shot', { weapon: g, pos: eye, dir: V(0, 0, -1), mag: Math.floor(R(0, 15)) }); if (r() < .4) ev(t, 'impact', { pos: near(), surface: s, weapon: g }); else ev(t, 'zombieHit', { id: z.id, kind: z.kind, zone: pick(Z), pos: p, dir: V(0, 0, -1), weapon: pick([...G, 'melee', 'fire', 'env']) }); ev(t + .4, 'casing', { pos: near(), surface: s, weapon: g }); }
+      else if (x < .42) ev(t, 'zombieVoice', { id: z.id, kind: z.kind, voice: pick(['idle', 'idle', 'aggro', 'attack', 'hurt', 'death', 'scream']), pos: p }); else if (x < .62) ev(t, 'zombieStep', { id: z.id, pos: p, surface: s, heavy: z.kind === 'brute' });
+      else if (x < .74) ev(t, 'step', { pos: eye, surface: s, sprint: r() < .5, foot: i & 1 });
+      else if (x < .83) { horde.splice(horde.indexOf(z), 1); ev(t, 'zombieKill', { id: z.id, kind: z.kind, zone: pick(Z), pos: p, weapon: pick([...G, 'grenade', 'env', 'fire', 'melee']), ...(r() < .4 ? { dismember: pick(['head', 'armL', 'legR']) } : {}) }); chain++; if (r() < .5) mult = Math.min(9, mult + 1); ev(t, 'combo', { mult, chain }); ev(t, 'ui:comboUp', { mult }); ev(t + .5, 'bodyFall', { pos: p, speed: f(R(0, 8)), surface: s }); ev(t, 'score', { tier: Math.floor(R(0, 4)) }); }
+      else if (x < .86) ev(t, 'reload', { weapon: g, stage: pick(g === 'shotgun' ? ['start', 'shellIn', 'pump', 'end'] : ['start', 'magOut', 'magIn', 'bolt', 'end']), pos: eye }); else if (x < .875) { ev(t, 'weaponSwitch', { from: 'pistol', to: g }); st(t, { magSize: { pistol: 15, shotgun: 8, smg: 32, rifle: 30 }[g] }); }
+      else if (x < .885) ev(t, 'dryfire', { weapon: g }); else if (x < .895) ev(t, 'melee', { pos: p, hit: r() < .6 }); else if (x < .91) { st(t, { hp: f(R(8, 60)) }); ev(t, 'playerHit', { dir: V(R(-1, 1), 0, R(-1, 1)) }); } else if (x < .92) { st(t, { hp: 100 }); ev(t, 'playerHeal', {}); }
+      else if (x < .93) ev(t, 'land', { speed: f(R(1, 10)), surface: s }); else if (x < .937) ev(t, 'explosion', { pos: near(), radius: 6 }); else if (x < .945) { ev(t, 'comboEnd', { mult, chain }); ev(t, 'ui:comboBreak'); mult = 1; chain = 0; } else if (x < .955) ev(t, 'reward', { tier: Math.floor(R(1, 4)) });
+      else if (x < .962) { const k = pick(['instakill', 'double', 'maxammo', 'nuke', 'medkit', 'rapid']); ev(t, 'powerupSpawn', { id: 1, power: k, pos: p }); ev(t + 1, 'powerupTake', { power: k, pos: p }); ev(t + 4, 'powerupEnd', { power: k }); } else if (x < .967) ev(t, 'announce', { tier: Math.floor(R(0, 4)) }); else if (x < .97) ev(t, 'slowmo', { scale: f(.3), seconds: f(1.6) });
+      else if (x < .975) ev(t, 'lightsFlicker', { strength: f(r()), seconds: f(R(.5, 2)) }); else if (x < .98) ev(t, 'weaponGiven', { weapon: g }); else if (x < .985) st(t, { flashlight: r() < .5 }); else if (x < .988) st(t, { sfx: f(R(.5, 1)), music: f(R(.3, .8)), bodycam: r() < .5 }); else ev(t, 'ui:' + pick(['tick', 'hover', 'click']));
+      if (i % 280 === 5) { ev(t, 'ui:waveSlam'); ev(t, 'waveStart', { wave, ...(wave % 4 === 0 ? { special: 'brume' } : {}) }); wave++; } if (i % 280 === 250) { ev(t, 'waveClear'); ev(t, 'intermission'); }
+      if (i % 700 === 400) { phase(t + .001, 'paused'); phase(t + .9, 'playing'); t += .95; }
+    }
+    const e = t0 + len; st(e, { hp: 0, alive: false }); ev(e, 'playerDeath', { pos: V(0, 0, 0) }); phase(e, 'dying'); st(e + 3, { horde: [] }); phase(e + 3, 'results'); ev(e + 3, 'results'); phase(e + 9, 'menu'); st(e + 9, { cam: V(-5, 1.8, 10), quat: quat(.2, 0) });
+  };
+  run(8, 100, 1); run(124, 50, 4); return T.map((x, i) => [x, i]).sort((a, b) => a[0][0] - b[0][0] || a[1] - b[1]).map(x => x[0]);
+}
+/** far more than the pool can hold */
+export function crush(seed) {
+  const r = rng(seed), T = [[0, 'state', { phase: 'playing', eye: V(-5.4, 1.62, 6), cam: V(-5.4, 1.62, 6), quat: quat(0, 0), magSize: 30, hp: 100, alive: true }], [0, 'event', { ev: 'phase', phase: 'playing', prev: 'menu' }]], zs = Array.from({ length: 60 }, (_, i) => ({ id: i, kind: K[i % 6], pos: V(-7 + (i % 12), 0, -4 - i * .4) })); T.push([.1, 'state', { horde: zs }]); T.push([.2, 'event', { ev: 'waveStart', wave: 3 }]);
+  for (let i = 0; i < 1500; i++) { const t = 1 + i * .012, z = zs[Math.floor(r() * 60)], e = (ev, d) => T.push([t, 'event', { ev, ...d }]); e('zombieVoice', { id: z.id, kind: z.kind, voice: ['aggro', 'attack', 'hurt', 'death'][i % 4], pos: z.pos }); e('zombieStep', { id: z.id, pos: z.pos, surface: S[i % 10], heavy: i % 7 === 0 }); if (i % 6 === 0) { e('shot', { weapon: 'smg', pos: V(-5.4, 1.62, 6), dir: V(0, 0, -1), mag: 20 }); e('impact', { pos: z.pos, surface: 'metal', weapon: 'smg' }); e('casing', { pos: V(-5, 0, 6), surface: 'tile', weapon: 'smg' }); } if (i % 150 === 0) e('explosion', { pos: V(-3, 0, -2), radius: 6 }); }
+  return T;
+}

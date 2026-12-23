@@ -1,0 +1,55 @@
+/// A GPU buffer that grows. Port of GrowBuf and mapped() in src/engine/gpu.ts.
+namespace gfx
+
+pub struct GrowBuf {
+    pub buf: u32 = 0
+    pub size: u32 = 0
+    /// goes up when `buf` is a new object: rebuild bind groups
+    pub version: u32 = 0
+    usage: u32 = 0
+    label: str = ""
+}
+/// `usage` = host.B_* flags; COPY_SRC and COPY_DST are added
+pub fn GrowBuf.new(mut g: Gpu, label: str, size: u32, usage: u32) -> GrowBuf needs { host.Js } {
+    GrowBuf { buf: g.buffer(label, size, usage | host.B_COPY_SRC), size, usage, label: label.clone() }
+}
+/// true when the buffer was replaced: what it held is gone, write it again
+pub fn GrowBuf.ensure(mut b: GrowBuf, mut g: Gpu, bytes: u32) -> bool needs { host.Js } {
+    if bytes <= b.size { return false }
+    g.drop_buffer(mut b.buf, b.size)
+    while b.size < bytes { b.size = b.size * 2 }
+    b.buf = g.buffer(b.label, b.size, b.usage | host.B_COPY_SRC)
+    b.version += 1
+    true
+}
+/// destroys a buffer made with `size` and forgets it
+pub fn Gpu.drop_buffer(mut g: Gpu, mut h: u32, size: u32) needs { host.Js } {
+    if h == 0 { return }
+    let s: u32 = if size < 16 { 16 } else { (size + 3) & 0xfffffffc }
+    g.vram_buf = g.vram_buf - s.to_f64()
+    host.Js.gpu_destroy(h)
+    h = 0
+}
+/// a buffer holding `data`
+pub fn Gpu.buffer_f32(mut g: Gpu, label: str, data: [f32], usage: u32) -> u32 needs { host.Js } {
+    let b = g.buffer(label, data.len().to_u32() * 4, usage)
+    host.Js.gpu_write_f32(b, 0, data)
+    b
+}
+pub fn Gpu.buffer_u32(mut g: Gpu, label: str, data: [u32], usage: u32) -> u32 needs { host.Js } {
+    let b = g.buffer(label, data.len().to_u32() * 4, usage)
+    host.Js.gpu_write_u32(b, 0, data)
+    b
+}
+/// bytes; the length must be a multiple of 4
+pub fn Gpu.buffer_u8(mut g: Gpu, label: str, data: [u8], usage: u32) -> u32 needs { host.Js } {
+    let b = g.buffer(label, data.len().to_u32(), usage)
+    host.Js.gpu_write_u8(b, 0, data)
+    b
+}
+/// an even number of values
+pub fn Gpu.buffer_u16(mut g: Gpu, label: str, data: [u16], usage: u32) -> u32 needs { host.Js } {
+    let b = g.buffer(label, data.len().to_u32() * 2, usage)
+    host.Js.gpu_write_u16(b, 0, data)
+    b
+}

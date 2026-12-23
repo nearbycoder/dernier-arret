@@ -1,0 +1,162 @@
+/// The whole game as one value, and the five functions the browser calls. Port of src/main.ts.
+namespace app
+
+struct World {
+    cx: sim.Ctx
+    zombies: zombies.Zombies
+    weapons: weapons.Weapons
+    game: game.Game
+    audio: audio.Audio
+    ui: ui.Ui
+    boot: Boot
+    /// performance.now() of the last frame, ms
+    last: f64 = 0.0
+    lost: bool = false
+    pace: Pace = Pace {}
+}
+
+@export("app_new")
+pub fn app_new() -> u64 needs { host.Js } {
+    let settings = sim.load_settings()
+    let seed: u32 = if host.query("seed") is .Some(s) { (try { std.num.parse_u64(s)? } catch { _ => 1 }).to_u32() } else { host.Js.seed() }
+    let w = World {
+        cx: sim.Ctx.new(settings, seed)
+        zombies: zombies.Zombies.new()
+        weapons: weapons.Weapons.new()
+        game: game.Game.new()
+        audio: audio.Audio.new()
+        ui: ui.Ui.new()
+        boot: Boot {}
+        pace: Pace { on: !sim.has_settings() }
+    }
+    w.ui.init(w.cx)
+    w.game.listen()
+    // ?hz=120 aims at 120 frames a second without waiting for the display to show them
+    if host.query("hz") is .Some(v) { w.cx.engine.aim(try { std.num.parse_u64(v)? } catch { _ => 0 }.to_i32()) }
+    w.boot.gpu = host.Js.gpu_init()
+    host.Js.listen(host.WINDOW, "pointerdown", TAG_GESTURE, 4)
+    host.Js.listen(host.WINDOW, "keydown", TAG_GESTURE, 4)
+    std.hot.box_new<World>(move w)
+}
+
+/// a user gesture, so that sound may start
+const TAG_GESTURE: u32 = 1
+
+@export("app_frame")
+pub fn app_frame(h: u64, now: f64) needs { host.Js } {
+    let .Some(w) = std.hot.try_box_take<World>(h) else { return }
+    defer { std.hot.box_put<World>(h, move w) }
+    let d = if w.last > 0.0 { core.clamp(((now - w.last) / 1000.0).to_f32(), 0.0, 0.1) } else { 0.016 }
+    w.last = now
+    if w.boot.stage != Stage.Done {
+        w.boot_step(d)
+        return
+    }
+    if w.lost || w.game.manual { return }
+    if host.Js.gpu_lost() == 1 {
+        w.lost = true
+        w.ui.boot_error("device lost")
+        return
+    }
+    w.cx.engine.frame_began()
+    w.keep_pace(d)
+    w.frame(d)
+}
+
+/// One full frame.
+fn World.frame(mut w: World, real_dt: f32) needs { host.Js } {
+    w.simulate(real_dt)
+    w.cx.engine.render(w.cx.phys, w.cx.time.dt, real_dt)
+}
+/// Everything of a frame but the picture. Deterministic when driven by the `step` command.
+fn World.simulate(mut w: World, real_dt: f32) needs { host.Js } {
+    w.game.update(mut w.cx, mut w.weapons, mut w.zombies, real_dt)
+    w.dispatch()
+    let dt = w.cx.time.dt
+    if w.cx.phase == core.Phase.Playing || w.cx.phase == core.Phase.Dying {
+        w.zombies.update(mut w.cx, dt)
+        w.dispatch()
+    }
+    w.weapons.update(mut w.cx, mut w.zombies, dt)
+    w.dispatch()
+    w.ui.update(mut w.cx, w.game, real_dt)
+    w.dispatch()
+    w.audio.update(mut w.cx, real_dt)
+    w.dispatch()
+}
+
+/// Hands every queued event to every listener, oldest first, until the queue is dry.
+fn World.dispatch(mut w: World) needs { host.Js } {
+    // a listener may push more; the bound only guards against two listeners answering each other for ever
+    for round in 0u32..64 {
+        if w.cx.events.queue.is_empty() { return }
+        let batch = std.mem.take(mut w.cx.events.queue)
+        for e in batch {
+            w.game.on_event(mut w.cx, mut w.weapons, mut w.zombies, e)
+            w.zombies.on_event(mut w.cx, e)
+            w.weapons.on_event(mut w.cx, e)
+            w.ui.on_event(mut w.cx, w.game, e)
+            w.audio.on_event(mut w.cx, e)
+            if e is .Act(a) && a is .Settings { settings } {
+                w.pace.on = false
+                sim.save_settings(settings)
+            }
+            if e is .Act(a) && a is .Unlock { w.audio.unlock() }
+        }
+    }
+    host.warn("events: still busy after 64 rounds, dropping ${w.cx.events.queue.len()}")
+    w.cx.events.queue.clear()
+}
+
+@export("app_event")
+pub fn app_event(h: u64, tag: u32, x: f32, y: f32, px: f32, py: f32, mods: u32) needs { host.Js } {
+    let .Some(w) = std.hot.try_box_take<World>(h) else { return }
+    defer { std.hot.box_put<World>(h, move w) }
+    if tag == TAG_GESTURE { w.audio.unlock() }
+    if tag >= 0x1000 && tag < 0x2000 { w.game.on_dom(mut w.cx, tag, x, y, px, py, mods) }
+    if tag >= 0x2000 && tag < 0x3000 { w.ui.on_dom(mut w.cx, tag, x, y, px, py, mods) }
+    if w.boot.stage == Stage.Done { w.dispatch() }
+}
+
+/// `window.__game.name(...args)`: JSON `[name, ...args]` in, a text blob with JSON out (0 = nothing).
+@export("app_command")
+pub fn app_command(h: u64, json: [u8]) -> u32 needs { host.Js } {
+    let .Some(w) = std.hot.try_box_take<World>(h) else { return 0 }
+    defer { std.hot.box_put<World>(h, move w) }
+    let v = core.json_parse(json)
+    let name = if v.at_view(0) is .Some(n) { n.as_str() ?? "" } else { "" }
+    if name == "ready" { return host.Js.blob_new(if w.boot.stage == Stage.Done { "true" } else { "false" }) }
+    if name == "stage" { return host.Js.blob_new("\"${w.boot.stage}\"") }
+    if name == "step" {
+        // step(n, dt, every): n whole frames of dt seconds, drawing one in `every`; the live loop stands still until `resume`
+        w.game.manual = true
+        let n = core.jat(v, 1, 1.0).to_u64()
+        let dt = core.jat(v, 2, 0.016666668)
+        let every = std.num.max(core.jat(v, 3, 1.0).to_u64(), 1)
+        for i in 0..n {
+            w.simulate(dt)
+            if i % every == 0 { w.cx.engine.render(w.cx.phys, w.cx.time.dt, dt) }
+        }
+        return host.Js.blob_new("${w.cx.time.t}")
+    }
+    let out = w.game.command(mut w.cx, mut w.weapons, mut w.zombies, name, v)
+    w.dispatch()
+    if out.is_empty() { 0 } else { host.Js.blob_new(out) }
+}
+
+/// Steps the quality down when nobody chose a preset and the machine cannot keep up.
+struct Pace { on: bool = false, times: Vec<f32> = [] }
+fn World.keep_pace(mut w: World, d: f32) needs { host.Js } {
+    if !w.pace.on || host.Js.num(host.DOCUMENT, "hidden") > 0.0 { return }
+    w.pace.times.push(d)
+    if w.pace.times.len() < 150 { return }
+    std.slice.sort_f32(mut w.pace.times)
+    let m = w.pace.times[75]
+    w.pace.times.clear()
+    let next: core.Quality = match w.cx.settings.quality { .Ultra => core.Quality.High, .High => core.Quality.Medium, .Medium => core.Quality.Low, .Low => return }
+    if m > 1.0 / 34.0 {
+        host.info("[quality] ${(1.0 / m).round()} fps: ${w.cx.settings.quality.name()} -> ${next.name()}")
+        w.cx.settings.quality = next
+        w.cx.engine.set_quality(next)
+    }
+}

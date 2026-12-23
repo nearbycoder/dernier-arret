@@ -1,0 +1,201 @@
+/// Loading as a state machine: one `boot_step` per browser frame, nothing ever blocks.
+namespace app
+
+@derive(Copy, Eq, Show)
+enum Stage { Gpu, Visited, Gate, Engine, LevelFile, Level, Parts, Prepare, Done, Dead }
+
+struct Boot {
+    stage: Stage = Stage.Gpu
+    gpu: u32 = 0
+    visited: u32 = 0
+    file: u32 = 0
+    collision: u32 = 0
+    nav: u32 = 0
+    nav_bin: u32 = 0
+    info: std.json.Value = std.json.Value.from_u64(0)
+    vendor: str = ""
+    arch: str = ""
+    solid: bool = false
+    /// weapons, zombies, audio, game
+    parts: [bool; 4] = [false, false, false, false]
+    at: f32 = 0.0
+    label: str = ""
+    shown: f32 = 0.0
+    /// seconds in this stage, and since the page last changed
+    waited: f32 = 0.0
+}
+
+/// megabytes fetched on a first visit, measured on the published build
+fn download_mb(q: core.Quality) -> u32 { match q { .Low => 430, .Medium => 430, .High => 510, .Ultra => 680 } }
+
+fn World.stage(mut w: World, s: Stage) {
+    w.boot.stage = s
+    w.boot.waited = 0.0
+}
+fn World.progress(mut w: World, f: f32, label: str) needs { host.Js } {
+    w.boot.at = f
+    w.boot.label = label.clone()
+    w.show()
+}
+fn World.show(mut w: World) needs { host.Js } {
+    w.boot.shown = 0.0
+    let mb = host.Js.net_got() / 1000000.0
+    let l = if mb > 1.0 && w.boot.at < 1.0 { "${w.boot.label} · ${mb.round().to_u64()} MB" } else { w.boot.label.clone() }
+    w.ui.boot_progress(w.boot.at, l)
+}
+fn World.die(mut w: World, why: str) needs { host.Js } {
+    host.fail_log("boot: $why")
+    w.ui.boot_error(why)
+    w.boot.stage = Stage.Dead
+}
+
+fn World.boot_step(mut w: World, dt: f32) needs { host.Js } {
+    w.boot.waited = w.boot.waited + dt
+    w.boot.shown = w.boot.shown + dt
+    if w.boot.shown > 0.5 && w.boot.stage != Stage.Dead && w.boot.stage != Stage.Gate { w.show() }
+    // a stage that neither it nor the network has moved for 90 s must end in a message, not in a frozen percentage
+    if w.boot.waited > 90.0 && host.Js.net_quiet() > 90.0 && w.boot.stage != Stage.Gate && w.boot.stage != Stage.Dead {
+        w.die("timeout: ${w.boot.stage}")
+        return
+    }
+    match w.boot.stage {
+        .Gpu => {
+            let s = host.Js.state(w.boot.gpu)
+            if s == host.FAILED {
+                w.die("WEBGPU_UNSUPPORTED")
+                return
+            }
+            if s == host.PENDING { return }
+            let info = core.json_parse(host.text(w.boot.gpu))
+            w.boot.vendor = core.jstr(info, "vendor", "")
+            w.boot.arch = core.jstr(info, "architecture", "")
+            w.boot.info = info
+            let v = w.boot.vendor.clone()
+            // graphics built into the processor
+            if w.pace.on && (v.contains("intel") || v.contains("qualcomm")) && !w.boot.arch.contains("hpg") {
+                w.cx.settings.quality = core.Quality.Medium
+                w.cx.engine.quality = core.Quality.Medium
+            }
+            w.boot.visited = host.Js.visited()
+            w.stage(Stage.Visited)
+        }
+        .Visited => {
+            if host.Js.state(w.boot.visited) == host.PENDING { return }
+            if host.Js.num(w.boot.visited, "") == 1.0 { w.begin() } else {
+                w.ui.boot_gate(download_mb(w.cx.settings.quality))
+                w.stage(Stage.Gate)
+            }
+        }
+        .Gate => { if w.ui.gate_open { w.begin() } }
+        .Engine => match w.cx.engine.start(w.boot.info) {
+            .Working { done } => { w.boot.at = 0.02 + done * 0.03 }
+            .Failed => w.die(w.cx.engine.error.clone())
+            .Finished => {
+                w.boot.file = host.Js.fetch("/assets/level/level.json")
+                w.stage(Stage.LevelFile)
+            }
+        }
+        .LevelFile => {
+            let s = host.Js.state(w.boot.file)
+            if s == host.PENDING { return }
+            if s == host.FAILED {
+                w.die("level.json: ${host.text(host.Js.error(w.boot.file))}")
+                return
+            }
+            w.cx.level = core.parse_level(host.bytes(w.boot.file))
+            w.boot.collision = host.Js.fetch(w.cx.level.collision)
+            w.boot.nav = host.Js.fetch(w.cx.level.nav)
+            w.boot.nav_bin = host.Js.fetch(w.cx.level.nav.replace(".json", ".bin"))
+            w.stage(Stage.Level)
+        }
+        .Level => w.level_step()
+        .Parts => w.parts_step()
+        .Prepare => match w.cx.engine.prepare(w.cx.phys) {
+            .Working { done } => { w.boot.at = 0.97 + done * 0.025 }
+            .Failed => w.die(w.cx.engine.error.clone())
+            .Finished => {
+                w.progress(1.0, "Terminus")
+                w.boot.stage = Stage.Done
+                w.game.to_menu(mut w.cx, mut w.zombies)
+                w.dispatch()
+            }
+        }
+        .Done => {}
+        .Dead => {}
+    }
+}
+fn World.begin(mut w: World) needs { host.Js } {
+    w.stage(Stage.Engine)
+    w.progress(0.02, "Mise sous tension")
+}
+
+fn World.level_step(mut w: World) needs { host.Js } {
+    if !w.boot.solid {
+        let a = host.Js.state(w.boot.collision)
+        let b = host.Js.state(w.boot.nav)
+        let c = host.Js.state(w.boot.nav_bin)
+        if a != host.PENDING && b != host.PENDING && c != host.PENDING {
+            let soup: physics.Soup = if a == host.READY { physics.soup_from_glb(host.bytes(w.boot.collision), w.cx.level.collision) } else {
+                host.warn("[physics] collision mesh unavailable, using the synthetic blueprint level")
+                physics.blueprint_soup()
+            }
+            w.cx.phys = physics.build(soup)
+            if b == host.READY && c == host.READY { w.cx.nav = physics.nav_from_files(host.bytes(w.boot.nav), host.bytes(w.boot.nav_bin)) }
+            if w.cx.nav.node_count == 0 {
+                host.warn("[physics] walking map unavailable, using the one of the blueprint level")
+                w.cx.nav = physics.blueprint_nav(physics.build(physics.blueprint_soup()))
+            }
+            w.boot.solid = true
+        }
+    }
+    match w.cx.engine.load_level(w.cx.level) {
+        .Working { done } => {
+            w.boot.at = 0.05 + done * 0.6
+            w.boot.label = "Relevé des voies"
+        }
+        .Failed => w.die(w.cx.engine.error.clone())
+        .Finished => {
+            if w.boot.solid {
+                w.stage(Stage.Parts)
+                w.progress(0.72, "Armurerie")
+            }
+        }
+    }
+}
+
+/// weapons, zombies, sound and pickups load side by side
+fn World.parts_step(mut w: World) needs { host.Js } {
+    // models asked for by the parts arrive through here
+    w.cx.engine.pump()
+    let before = parts_done(w.boot)
+    if !w.boot.parts[0] { w.boot.parts[0] = settled("weapons", w.weapons.load(mut w.cx)) }
+    if !w.boot.parts[1] { w.boot.parts[1] = settled("zombies", w.zombies.load(mut w.cx)) }
+    if !w.boot.parts[2] { w.boot.parts[2] = settled("audio", w.audio.load(w.cx)) }
+    if !w.boot.parts[3] { w.boot.parts[3] = settled("game", w.game.load(mut w.cx)) }
+    let n = parts_done(w.boot)
+    if n == 4 {
+        w.stage(Stage.Prepare)
+        w.progress(0.97, "Essais de ligne")
+        return
+    }
+    if n != before {
+        w.boot.waited = 0.0
+        w.progress(0.72 + n.to_f32() * 0.06, if !w.boot.parts[0] { "Armurerie" } else { if !w.boot.parts[1] { "Voyageurs" } else { "Sonorisation" } })
+    }
+}
+fn parts_done(b: Boot) -> u64 {
+    let n: u64 = 0
+    for p in b.parts { if p { n += 1 } }
+    n
+}
+/// a part that fails says so and is left out: the rest of the game still runs
+fn settled(what: str, p: engine.Progress) -> bool needs { host.Js } {
+    match p {
+        .Working { .. } => false
+        .Finished => true
+        .Failed => {
+            host.fail_log("$what: failed to load")
+            true
+        }
+    }
+}

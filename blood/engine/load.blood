@@ -1,0 +1,491 @@
+/// Start-up, level loading, model loading, warm-up: state machines that do a bounded piece of work per call.
+/// Port of createEngine, loadLevel, loadModel and prepare in src/engine/index.ts.
+namespace engine
+
+/// main-thread milliseconds a loading call may take
+const WORK_MS: f64 = 20.0
+
+struct Boot { at: u32 = 0, noise: gfx.Noise3d = gfx.Noise3d {} }
+
+/// a file on its way to being a `Source`
+struct LevelFile { url: str, h: u32, items: Vec<Placed>, done: bool = false }
+@derive(Copy, Eq)
+enum LoadStep { Begin, Side, Files, World, Textures, Done }
+fn LoadStep.to_index(s: LoadStep) -> u32 { match s { .Begin => 0, .Side => 1, .Files => 2, .World => 3, .Textures => 4, .Done => 5 } }
+struct Load {
+    step: LoadStep = LoadStep.Begin
+    /// lightmaps.json, reflections.json, probes.json
+    side: [u32; 3] = [0; 3]
+    files: Vec<LevelFile> = []
+    srcs: Vec<Option<Source>> = []
+    left: u64 = 0
+    maps: Vec<core.Lightmap> = []
+    /// 4 textures per light map page, NO_TEX = none; their scales
+    lm_tex: Vec<u32> = []
+    lm_scale: Vec<f32> = []
+    build: Build = Build {}
+    glass: Vec<GlassJob> = []
+}
+struct GlassJob { model: u32, items: Vec<Placed> }
+/// a model asked for with `load_model`
+struct ModelJob { model: u64, h: u32, mats: Vec<u32> = [] }
+
+@derive(Copy, Eq)
+enum WarmStep { Pipes, Lods, Draw, Wait, Done }
+struct Warm {
+    step: WarmStep = WarmStep.Pipes
+    since: f64 = 0.0
+    at: u64 = 0
+    list: Vec<u32> = []
+    tmp: Vec<u32> = []
+    n: u32 = 0
+    done: u32 = 0
+    dyn_on: bool = true
+}
+const ALL_FX: [core.Fx; 20] = [
+    core.Fx.Muzzle, core.Fx.MuzzleSmoke, core.Fx.Tracer, core.Fx.ImpactConcrete, core.Fx.ImpactTile, core.Fx.ImpactMetal, core.Fx.ImpactGlass, core.Fx.ImpactWood, core.Fx.ImpactWater, core.Fx.ImpactDirt
+    core.Fx.BloodSpray, core.Fx.BloodMist, core.Fx.GibBurst, core.Fx.HeadPop, core.Fx.Explosion, core.Fx.SparksBurst, core.Fx.DustFall, core.Fx.Splash, core.Fx.PowerupBurst, core.Fx.ElectricArc
+]
+
+fn Engine.fail(mut e: Engine, why: str) -> Progress {
+    e.error = why.clone()
+    Progress.Failed
+}
+
+/// Device, shaders, pipelines. Call every frame until it is not Working. `info` = the adapter JSON of `host.Js.gpu_init`, which has succeeded.
+pub fn Engine.start(mut e: Engine, info: std.json.Value) -> Progress needs { host.Js } {
+    let k = e.r.boot.at
+    if k < 100 { e.r.boot.at += 1 }
+    match k {
+        0 => {
+            e.gpu = gfx.Gpu.new(info)
+            e.gpu.timer.start(e.gpu.timestamps)
+            let wrap = "\"addressModeU\":\"repeat\",\"addressModeV\":\"repeat\""
+            let lin = "\"magFilter\":\"linear\",\"minFilter\":\"linear\",\"mipmapFilter\":\"linear\""
+            e.r.lin_s = host.Js.gpu_make(host.MK_SAMPLER, "{$lin}")
+            e.r.rep_s = host.Js.gpu_make(host.MK_SAMPLER, "{$lin,$wrap,\"addressModeW\":\"repeat\"}")
+            e.r.point_s = host.Js.gpu_make(host.MK_SAMPLER, "{}")
+            e.r.cmp_s = host.Js.gpu_make(host.MK_SAMPLER, "{\"magFilter\":\"linear\",\"minFilter\":\"linear\",\"compare\":\"greater-equal\"}")
+            e.r.sc.init(mut e.gpu)
+            let aniso: u32 = if quality_id(e.quality) < 3 { 4 } else { 16 }
+            e.r.sc.mats.aniso = host.Js.gpu_make(host.MK_SAMPLER, "{$lin,$wrap,\"maxAnisotropy\":$aniso}")
+            e.r.sc.mats.normal_max = preset(e.quality).normal
+            e.r.pipes.layouts()
+        }
+        1 => {
+            e.r.tc = gfx.TextureCache.new(mut e.gpu)
+            e.r.tc.max_size = preset(e.quality).tex
+            e.r.blue = gfx.make_blue_noise(mut e.gpu)
+            e.r.boot.noise = gfx.Noise3d.new()
+        }
+        2 => {
+            e.r.gi = gfx.Gi.new(mut e.gpu, e.r.lin_s)
+            e.r.occ = gfx.Occlusion.new(mut e.gpu)
+            e.r.decals = gfx.Decals.new(mut e.gpu)
+            e.r.decals.load_atlas("/assets/decals/atlas.json", if quality_id(e.quality) < 2 { 1024 } else { 2048 })
+            let u = host.B_UNIFORM
+            let s = host.B_STORAGE
+            e.r.frame_b = e.gpu.buffer("frame", FRAME_F.to_u32() * 4, u)
+            e.r.light_b = e.gpu.buffer("lights", (gfx.LF * gfx.MAXL * 4).to_u32(), s)
+            e.r.cluster_b = e.gpu.buffer("clusters", 16 * 10 * 24 * 16, s)
+            e.r.view_b = e.gpu.buffer("views", 80 * 64, s)
+            e.r.vpl_b = e.gpu.buffer("vpls", 48 * 16, s)
+            e.r.shadow_u = e.gpu.buffer("shadowU", 256 * 80, u)
+            e.r.hero_inv = e.gpu.buffer("heroInv", 64, u)
+            e.r.water_b = e.gpu.buffer("water", 32 * 16, s)
+            let g = gfx.Group {}
+            g.part(0, e.r.shadow_u, 0, 64)
+            e.r.shadow_bg = g.make("shadow", e.r.pipes.shadow)
+            e.r.fr = Vec.filled(FRAME_F, 0.0)
+            e.r.su = Vec.filled(64 * gfx.MAXV, 0.0)
+            e.make_lights()
+        }
+        3 => {
+            // the 3D noise, a few slices a call
+            if !e.r.boot.noise.step(6) {
+                e.r.boot.at = 3
+                return Progress.Working { done: 0.1 }
+            }
+            e.r.noise = e.r.boot.noise.upload(mut e.gpu)
+            e.r.boot.noise = gfx.Noise3d {}
+        }
+        4 => {
+            // the rest of the pipelines compiles while the level loads
+            if !e.r.pipes.step(e.gpu, e.r.sc.draw_bgl, e.r.sc.mat_bgl) {
+                e.r.boot.at = 4
+                return Progress.Working { done: 0.2 + e.r.pipes.at.to_f32() * 0.03 }
+            }
+        }
+        5 => {
+            e.configure(false)
+            e.build_scene()
+        }
+        _ => {
+            let ctx = e.pass_ctx()
+            let s = e.r.fx.start(mut e.gpu, ctx)
+            if s == host.PENDING { return Progress.Working { done: 0.8 } }
+            if s == host.FAILED { return e.fail("effects: ${e.r.fx.error}") }
+            e.r.last_t = host.Js.now()
+            e.r.started = true
+            let q = e.quality; e.set_quality(q)
+            return Progress.Finished
+        }
+    }
+    Progress.Working { done: 0.1 }
+}
+/// shadow layers and light slots of the preset; lamps are added again by the next `sync`
+fn Engine.make_lights(mut e: Engine) needs { host.Js } {
+    let p = preset(e.quality)
+    e.r.preset = e.quality
+    e.r.sh.make(mut e.gpu, e.quality)
+    e.r.lights = gfx.Lights.new(LAYERS, p.layer, p.hero)
+    for i in 0..e.lamps.len() { e.lamps[i].gid = -1 }
+    e.r.flash_ids.clear()
+}
+
+/// Moves everything that loads in the background along: textures, materials, models, LODs. `render`, `load_level` and `prepare` call it;
+/// call it once a frame while only waiting for models.
+pub fn Engine.pump(mut e: Engine) needs { host.Js } {
+    let until = host.Js.now() + WORK_MS
+    if !e.r.tc.idle() { e.r.tc.poll(mut e.gpu) }
+    if e.r.sc.mats.waiting.len() > 0 { e.r.sc.poll_materials(e.r.tc) }
+    let i: u64 = 0
+    while i < e.jobs.len() {
+        if e.model_step(i) {
+            let last = e.jobs.len() - 1
+            e.jobs.swap(i, last)
+            let _ = e.jobs.try_pop()
+        } else { i += 1 }
+        if host.Js.now() > until { break }
+    }
+    if e.r.sc.lod_waits.len() > 0 { e.r.sc.poll_lods(mut e.gpu, mut e.r.pool) }
+}
+/// true when the model of job `i` is there or has failed
+fn Engine.model_step(mut e: Engine, i: u64) -> bool needs { host.Js } {
+    let m = e.jobs[i].model
+    if e.jobs[i].h != 0 {
+        let s = host.Js.state(e.jobs[i].h)
+        if s == host.PENDING { return false }
+        if s == host.FAILED {
+            host.fail_log("model ${host.text(host.Js.error(e.jobs[i].h))}")
+            host.release(mut e.jobs[i].h)
+            e.models[m].state = host.FAILED
+            return true
+        }
+        let b = host.bytes(e.jobs[i].h)
+        e.jobs[i].h = 0
+        let d = try { model.parse_glb(b, e.models[m].url)? } catch { x => {
+            host.fail_log("model ${x.url}: ${x.why}")
+            e.models[m].state = host.FAILED
+            return true
+        } }
+        let mats = e.r.sc.materials(mut e.gpu, mut e.r.tc, d)
+        e.r.sc.upload(mut e.gpu, mut e.r.pool, m, mut d, mats, true)
+        e.models[m].data = move d
+        e.jobs[i].mats = move mats
+    }
+    if !e.r.sc.mats_ready(e.jobs[i].mats) { return false }
+    e.r.sc.gm[m].ready = true
+    e.models[m].state = host.READY
+    true
+}
+
+/// Starts loading (cached by URL) and answers the model's number at once; `e.models[id].state` tells when it is there.
+pub fn Engine.load_model(mut e: Engine, url: str) -> u32 needs { host.Js } {
+    for i in 0..e.models.len() {
+        if e.models[i].url == url { return i.to_u32() }
+    }
+    let id = e.new_model(url, host.PENDING)
+    e.jobs.push(ModelJob { model: id.to_u64(), h: host.Js.fetch(url) })
+    id
+}
+fn Engine.new_model(mut e: Engine, url: str, state: u32) -> u32 {
+    e.models.push(ModelSlot { url: url.clone(), state, data: model.Model {} })
+    while e.r.sc.gm.len() < e.models.len() { e.r.sc.gm.push(ModelGpu {}) }
+    (e.models.len() - 1).to_u32()
+}
+
+// ── level ──
+
+fn side_json(mut h: u32) -> std.json.Value needs { host.Js } {
+    if host.Js.state(h) != host.READY {
+        host.release(mut h)
+        return std.json.Value.from_u64(0)
+    }
+    let v = core.json_parse(host.bytes(h))
+    h = 0
+    v
+}
+/// a sidecar holds the bare list (or object): read it as the level file would be
+fn as_level(key: str, v: std.json.Value) -> core.Level { core.parse_level("{\"$key\":${v.encode()}}") }
+
+/// Level geometry, lightmaps, probes, decals, lights, emitters. Same calling rule.
+pub fn Engine.load_level(mut e: Engine, level: core.Level) -> Progress needs { host.Js } {
+    e.pump()
+    match e.r.load.step {
+        .Begin => {
+            e.r.load.side = [host.Js.fetch("/assets/level/lightmaps.json"), host.Js.fetch("/assets/level/reflections.json"), host.Js.fetch("/assets/level/probes.json")]
+            for s in level.statics { e.r.load.files.push(LevelFile { url: s.glb.clone(), h: host.Js.fetch(s.glb), items: [Placed { xf: core.m4_ident(), page: s.page, cast: true }] }) }
+            let at: Map<str, u64> = Map.new()
+            for i in level.instances {
+                let k: u64 = if at.lookup_str(i.glb) is .Some(x) { x } else {
+                    at.insert(i.glb.clone(), e.r.load.files.len())
+                    e.r.load.files.push(LevelFile { url: i.glb.clone(), h: host.Js.fetch(i.glb), items: [] })
+                    e.r.load.files.len() - 1
+                }
+                e.r.load.files[k].items.push(Placed { xf: core.m4_trs(i.pos, i.rot, i.scale), page: -1, cast: i.cast_shadow })
+            }
+            e.r.load.left = e.r.load.files.len()
+            for _ in 0..e.r.load.left { e.r.load.srcs.push(.None) }
+            e.r.load.step = LoadStep.Side
+        }
+        .Side => {
+            for h in e.r.load.side { if host.Js.state(h) == host.PENDING { return Progress.Working { done: 0.0 } } }
+            // bake sidecars win when they are more complete than level.json
+            let sl = as_level("lightmaps", side_json(mut e.r.load.side[0]))
+            let sr = as_level("reflections", side_json(mut e.r.load.side[1]))
+            let sp = as_level("probes", side_json(mut e.r.load.side[2]))
+            let maps = if sl.lightmaps.len() > level.lightmaps.len() { sl.lightmaps.clone() } else { level.lightmaps.clone() }
+            for m in maps {
+                let p = m.page.to_u64()
+                while e.r.load.lm_tex.len() < (p + 1) * 4 {
+                    e.r.load.lm_tex.push(NO_TEX)
+                    e.r.load.lm_scale.push(0.0)
+                }
+                if m.group > 3 { continue }
+                e.r.load.lm_scale[p * 4 + m.group.to_u64()] = m.scale
+                // light maps ignore the preset's cap, as in the TypeScript (1e9)
+                e.r.load.lm_tex[p * 4 + m.group.to_u64()] = e.load_full(m.url)
+            }
+            let pages = e.r.load.lm_tex.len() / 4
+            for i in 0..e.r.load.files.len() {
+                if e.r.load.files[i].items.len() == 1 && e.r.load.files[i].items[0].page >= pages.to_i32() { e.r.load.files[i].items[0].page = -1 }
+            }
+            if !level.probes.url.is_empty() {
+                let alt = sp.probes
+                if alt.dims[0] > 0 && alt.groups == 0 { alt.groups = level.probes.groups }
+                e.r.gi.load_probes(level.probes, alt)
+            }
+            e.r.gi.load_reflections(if sr.reflections.len() > level.reflections.len() { sr.reflections } else { level.reflections })
+            e.r.load.step = LoadStep.Files
+        }
+        .Files => {
+            let _ = e.r.gi.poll(mut e.gpu)
+            let _ = e.r.decals.poll(mut e.gpu)
+            let until = host.Js.now() + WORK_MS
+            for i in 0..e.r.load.files.len() {
+                if e.r.load.files[i].done { continue }
+                e.level_file(i)
+                if host.Js.now() > until { break }
+            }
+            if e.r.load.left == 0 {
+                e.glass_models()
+                e.r.load.step = LoadStep.World
+            }
+        }
+        .World => {
+            let _ = e.r.gi.poll(mut e.gpu)
+            let _ = e.r.decals.poll(mut e.gpu)
+            if e.r.load.build.run(mut e.r.world, mut e.r.sc, mut e.gpu, mut e.r.pool, WORK_MS) {
+                e.r.load.build = Build {}
+                e.r.load.step = LoadStep.Textures
+            }
+        }
+        .Textures => {
+            let g = e.r.gi.poll(mut e.gpu)
+            let d = e.r.decals.poll(mut e.gpu)
+            if g == host.PENDING || d == host.PENDING || !e.r.tc.idle() || e.r.sc.mats.waiting.len() > 0 { return Progress.Working { done: 0.98 } }
+            e.place_level(level)
+            e.r.load = Load { step: LoadStep.Done }
+            return Progress.Finished
+        }
+        .Done => return Progress.Finished
+    }
+    let n = e.r.load.files.len().to_f32()
+    let done = (n - e.r.load.left.to_f32()) / core.maxf(n, 1.0)
+    let tex = e.r.tc.done.to_f32() / core.maxf(e.r.tc.pending.to_f32(), 1.0)
+    Progress.Working { done: done * 0.6 + done * tex * 0.35 }
+}
+/// a texture at full size whatever the preset
+fn Engine.load_full(mut e: Engine, url: str) -> u32 needs { host.Js } {
+    let was = e.r.tc.max_size
+    e.r.tc.max_size = gfx.NO_CAP
+    let id = e.r.tc.load(url, gfx.NO_CAP, 1)
+    e.r.tc.max_size = was
+    id
+}
+/// level geometry goes to world.blood, not through load_model: CPU data and shared materials only
+fn Engine.level_file(mut e: Engine, i: u64) needs { host.Js } {
+    let s = host.Js.state(e.r.load.files[i].h)
+    if s == host.PENDING { return }
+    e.r.load.files[i].done = true
+    e.r.load.left -= 1
+    if s == host.FAILED {
+        host.fail_log("level asset ${host.text(host.Js.error(e.r.load.files[i].h))}")
+        host.release(mut e.r.load.files[i].h)
+        return
+    }
+    let b = host.bytes(e.r.load.files[i].h)
+    e.r.load.files[i].h = 0
+    let d = try { model.parse_glb(b, e.r.load.files[i].url)? } catch { x => {
+        host.fail_log("level asset ${x.url}: ${x.why}")
+        return
+    } }
+    let mats = e.r.sc.materials(mut e.gpu, mut e.r.tc, d)
+    e.r.load.srcs[i] = .Some(Source { data: move d, mats: move mats, items: std.mem.take(mut e.r.load.files[i].items) })
+}
+/// Glass is sorted and blended: it stays with the instanced models. Everything else goes to the world build.
+fn Engine.glass_models(mut e: Engine) needs { host.Js } {
+    let all = std.mem.take(mut e.r.load.srcs)
+    all.reverse()
+    while all.try_pop() is .Some(o) {
+        let .Some(s) = o else { continue }
+        let any = false
+        for me in s.data.meshes {
+            for p in me.primitives { if e.r.sc.mats_look(mat_of(s, p.material)).blend { any = true } }
+        }
+        if any {
+            let g = model.Model { url: s.data.url.clone(), nodes: s.data.nodes.clone(), order: s.data.order.clone(), rest_pose: s.data.rest_pose.clone(), min: s.data.min, max: s.data.max }
+            for me in s.data.meshes {
+                let ps: Vec<model.Primitive> = []
+                for p in me.primitives { if e.r.sc.mats_look(mat_of(s, p.material)).blend { ps.push(p.clone()) } }
+                g.meshes.push(model.Mesh { name: "", primitives: move ps })
+            }
+            let id = e.new_model("", host.READY)
+            e.r.sc.upload(mut e.gpu, mut e.r.pool, id.to_u64(), mut g, s.mats, false)
+            e.models[id.to_u64()].data = move g
+            let items: Vec<Placed> = []
+            for x in s.items { items.push(Placed { ..x }) }
+            e.r.load.glass.push(GlassJob { model: id, items: move items })
+        }
+        e.r.load.build.srcs.push(move s)
+    }
+}
+/// everything whose files are there: light map groups, glass, lamps, decals, water, fog, emitters
+fn Engine.place_level(mut e: Engine, level: core.Level) needs { host.Js } {
+    for p in 0..e.r.load.lm_tex.len() / 4 {
+        let u = e.gpu.buffer_f32("lmScale", [e.r.load.lm_scale[p * 4], e.r.load.lm_scale[p * 4 + 1], e.r.load.lm_scale[p * 4 + 2], e.r.load.lm_scale[p * 4 + 3]], host.B_UNIFORM)
+        let g = gfx.Group {}
+        for k in 0u64..4 {
+            let t = e.r.load.lm_tex[p * 4 + k]
+            g.res(k.to_u32(), if t == NO_TEX { e.r.tc.black_f.view } else { e.r.tc.tex(t).view })
+        }
+        g.buf(4, u)
+        e.r.lm.push(g.make("lightmap", e.r.pipes.lm))
+    }
+    let jobs = std.mem.take(mut e.r.load.glass)
+    for j in jobs {
+        e.r.sc.gm[j.model.to_u64()].ready = true
+        for x in j.items {
+            let id = e.add_instance(Instance { model: j.model, transform: x.xf, cast_shadow: x.cast, moved: false }).to_u64()
+            while e.r.sc.st.len() <= id { e.r.sc.st.push(InstS {}) }
+            e.r.sc.st[id].is_static = true
+            e.r.sc.st[id].page = x.page
+        }
+    }
+    for l in level.lights {
+        let id = e.add_light(l.light).to_u64()
+        e.lamps[id].name = l.name.clone()
+        e.lamps[id].realtime = l.realtime
+    }
+    e.r.decals.set_static(level.decals)
+    for w in level.water { e.add_water(w) }
+    if level.fog.density > 0.0 { e.fog = level.fog }
+    for m in level.emitters {
+        let _ = e.add_emitter(m.kind, m.pos, core.FxOpts { dir: m.dir, scale: m.scale })
+        if m.kind == core.EmitterKind.RainShaft {
+            e.rain_pos = m.pos
+            e.rain_radius = 4.5 * m.scale
+            e.rain_intensity = 1.0
+        }
+    }
+    e.sky = if level.sky[0] + level.sky[1] + level.sky[2] > 0.0 { core.v3(level.sky[0], level.sky[1], level.sky[2]) } else { core.v3(2.2, 2.5, 2.85) }
+    e.r.cut = true
+}
+fn Engine.add_water(mut e: Engine, w: core.Water) needs { host.Js } {
+    if e.r.water_n >= 16 { return }
+    host.Js.gpu_write_f32(e.r.water_b, e.r.water_n * 32, [w.min_x, w.min_z, w.max_x, w.max_z, w.y, 0.0, 0.0, 0.0])
+    e.r.water_n += 1
+}
+
+// ── warm-up ──
+
+/// Last step before the menu: waits for LODs and pipelines, then draws every loaded model and effect once behind the loading screen, so that
+/// the first zombie, shot or explosion of a run finds its shaders compiled and its textures resident. Same calling rule.
+pub fn Engine.prepare(mut e: Engine, phys: physics.World) -> Progress needs { host.Js } {
+    let now = host.Js.now()
+    if e.r.warm.since == 0.0 { e.r.warm.since = now }
+    let waited = now - e.r.warm.since
+    e.pump()
+    match e.r.warm.step {
+        .Pipes => {
+            let s = e.r.pipes.state()
+            let k = host.Js.state(e.r.sc.skin_pipe)
+            if s == host.FAILED || k == host.FAILED { return e.fail("pipelines: ${e.r.pipes.why()}") }
+            if s == host.PENDING || k == host.PENDING {
+                if waited > 60000.0 { return e.fail("pipelines: timeout") }
+                return Progress.Working { done: 0.0 }
+            }
+            e.r.up = true
+            e.r.warm.since = now
+            e.r.warm.step = WarmStep.Lods
+        }
+        .Lods => {
+            if (e.jobs.len() > 0 || e.r.sc.lod_waits.len() > 0) && waited < 40000.0 { return Progress.Working { done: 0.0 } }
+            e.r.pool.close()
+            for i in 0..e.r.sc.gm.len() { if e.r.sc.gm[i].ready && e.r.sc.gm[i].listed { e.r.warm.list.push(i.to_u32()) } }
+            e.r.warm.dyn_on = e.r.dyn.enabled
+            e.r.dyn.enabled = false
+            e.r.warm.step = WarmStep.Draw
+        }
+        .Draw => {
+            let q = e.camera.quat
+            let f = q.rot(core.v3(0.0, 0.0, -1.0))
+            let p = e.camera.pos.mad(f, 2.5)
+            let i = e.r.warm.at
+            for k in i..i + 6 {
+                if k < e.r.warm.list.len() { e.show_once(e.r.warm.list[k], p) }
+                if k < 20 { e.emit(ALL_FX[k], e.camera.pos.mad(f, 3.0), core.FxOpts {}) }
+            }
+            for _ in 0u32..2 { e.render(phys, 0.016666668, 0.016666668) }
+            let tmp = std.mem.take(mut e.r.warm.tmp)
+            for x in tmp { e.remove_instance(x) }
+            e.r.warm.done = host.Js.gpu_done()
+            e.r.warm.since = now
+            e.r.warm.step = WarmStep.Wait
+        }
+        .Wait => {
+            if host.Js.state(e.r.warm.done) == host.PENDING && waited < 4000.0 { return Progress.Working { done: e.warm_part() } }
+            host.release(mut e.r.warm.done)
+            e.r.warm.at += 6
+            e.r.warm.step = WarmStep.Draw
+            if e.r.warm.at < e.warm_len() { return Progress.Working { done: e.warm_part() } }
+            e.r.fx.clear()
+            e.clear_dynamic_decals()
+            e.r.dyn.enabled = e.r.warm.dyn_on
+            e.r.dyn.pause(60)
+            e.r.cut = true
+            e.r.warm = Warm { step: WarmStep.Done }
+            return Progress.Finished
+        }
+        .Done => return Progress.Finished
+    }
+    Progress.Working { done: e.warm_part() }
+}
+fn Engine.warm_len(e: Engine) -> u64 { if e.r.warm.list.len() > 20 { e.r.warm.list.len() } else { 20 } }
+fn Engine.warm_part(e: Engine) -> f32 { core.clamp01(e.r.warm.at.to_f32() / e.warm_len().to_f32()) }
+/// the model, 60 cm large, in front of the camera; rigid ones as part of the world and as something held
+fn Engine.show_once(mut e: Engine, m: u32, p: core.V3) {
+    let lo = e.models[m.to_u64()].data.min
+    let hi = e.models[m.to_u64()].data.max
+    let d = hi.sub(lo)
+    let s = 0.6 / core.maxf(0.1, core.maxf(d.x, core.maxf(d.y, d.z)))
+    let t = core.m4_trs(p.sub(lo.add(hi).mul(0.5 * s)), core.Q_IDENT, core.v3(s, s, s))
+    let kinds: u32 = if e.models[m.to_u64()].data.skins.is_empty() { 2 } else { 1 }
+    for k in 0..kinds {
+        let half: f32 = if e.r.warm.n & 1 == 1 { 0.02 } else { 0.0 }
+        e.r.warm.n += 1
+        let id = e.add_instance(Instance { model: m, transform: t, layer: if k == 1 { Layer.Viewmodel } else { Layer.World }, dissolve: half })
+        e.r.warm.tmp.push(id)
+    }
+}

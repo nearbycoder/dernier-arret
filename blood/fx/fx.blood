@@ -1,0 +1,163 @@
+/// Fog, particles, TAA, exposure, bloom and lens, in one value the engine owns. Port of src/engine/passes and src/engine/fx.
+///
+/// Frame order: `emit` any time → `update` → `take_decals`, `take_lights` → upload lights, encode the scene → `fog`, `particles`,
+/// `taa`, `exposure`, `bloom`, `lens`. Lights and decals that `update` makes show in the next frame, as in the TypeScript game.
+namespace fx
+
+pub struct Fx {
+    pub sim: Sim
+    fog_pass: Fog
+    parts: Particles = Particles {}
+    taa_pass: Taa = Taa {}
+    expo: Exposure = Exposure {}
+    bloom_pass: Bloom = Bloom {}
+    bloom_age: u32 = 9
+    lens_pass: Lens = Lens {}
+    atlas: Layers = Layers { label: "fxAtlas" }
+    dirt: Layers = Layers { label: "lensdirt" }
+    ctx: gfx.PassCtx = gfx.PassCtx {}
+    /// how many passes `start` has begun; 7 = all pipelines there
+    stage: u32 = 0
+    /// distortion of this frame
+    lambda: f32 = 0.0
+    /// view of the picture the later passes read
+    color: u32 = 0
+    /// why `start` or `set_hdr` answered FAILED
+    pub error: str = ""
+}
+pub fn Fx.new() -> Fx { Fx { sim: Sim.new(), fog_pass: Fog.new() } }
+
+fn Fx.pipelines(f: Fx) -> [u32; 18] {
+    let p = f.parts
+    [f.fog_pass.inject, f.fog_pass.integrate, f.fog_pass.composite, p.spawn, p.simulate, p.light, p.sort, p.draw_small, p.draw_sorted
+        f.taa_pass.prep, f.taa_pass.main, f.taa_pass.resolve, f.expo.build, f.expo.resolve, f.bloom_pass.first, f.bloom_pass.down, f.bloom_pass.up, f.lens_pass.pipe]
+}
+/// Pipelines and textures of every pass. Call every frame: host.PENDING, READY or FAILED. Then call `resize` once.
+pub fn Fx.start(mut f: Fx, mut g: gfx.Gpu, c: gfx.PassCtx) -> u32 needs { host.Js } {
+    f.ctx = c
+    // one shader a call: each costs a few milliseconds of text work
+    if f.stage < 6 {
+        match f.stage {
+            0 => {
+                f.sim.rng = core.Rng.new(host.Js.seed())
+                f.atlas = Layers.fetch("fxAtlas", LAYERS)
+                f.dirt = Layers.fetch("lensdirt", ["lensdirt"])
+                f.expo.start(mut g, c)
+            }
+            1 => f.fog_pass.start(mut g, c)
+            2 => f.parts.start(mut g, c)
+            3 => f.taa_pass.start(mut g, c)
+            4 => f.bloom_pass.start(mut g, c)
+            _ => f.lens_pass.start(mut g, c)
+        }
+        f.stage += 1
+        return host.PENDING
+    }
+    let a = f.atlas.poll(mut g)
+    let d = f.dirt.poll(mut g)
+    if a == host.FAILED || d == host.FAILED {
+        f.error = "effect textures"
+        return host.FAILED
+    }
+    if f.stage == 6 {
+        let hs = f.pipelines()
+        let p = gfx.all_ready(hs)
+        if p == host.FAILED {
+            for h in hs {
+                if host.Js.state(h) == host.FAILED { f.error = host.text(host.Js.error(h)) }
+            }
+            return p
+        }
+        if p == host.PENDING { return p }
+        f.stage = 7
+    }
+    if a == host.READY && d == host.READY { host.READY } else { host.PENDING }
+}
+/// render or output size, quality or targets changed
+pub fn Fx.resize(mut f: Fx, mut g: gfx.Gpu, c: gfx.PassCtx) needs { host.Js } {
+    f.ctx = c
+    f.color = 0
+    f.sim.density = if c.quality == core.Quality.Low { 0.5 } else { 1.0 }
+    f.fog_pass.resize(mut g, c)
+    f.parts.resize(mut g, c)
+    f.taa_pass.resize(mut g, c, f.expo.result)
+    drop_groups(mut f.expo.groups)
+    f.bloom_pass.resize(mut g, c)
+    f.lens_pass.resize()
+}
+/// one-shot effect; costs no GPU call
+pub fn Fx.emit(mut f: Fx, kind: core.Fx, pos: core.V3, o: core.FxOpts) { f.sim.emit(kind, pos, o) }
+/// lasting effect; answers its number
+pub fn Fx.add_emitter(mut f: Fx, kind: core.EmitterKind, pos: core.V3, o: core.FxOpts) -> u32 { f.sim.add_emitter(kind, pos, o) }
+/// `gain` 0 = pauses
+pub fn Fx.move_emitter(mut f: Fx, id: u32, pos: core.V3, dir: core.V3, gain: f32) {
+    let i = id.to_u64()
+    f.sim.ems[i].pos = pos
+    f.sim.ems[i].dir = dir
+    f.sim.ems[i].gain = gain
+}
+/// its number may be given to a later emitter
+pub fn Fx.remove_emitter(mut f: Fx, id: u32) { f.sim.ems[id.to_u64()].used = false }
+/// forgets every burst (a new run); emitters stay
+pub fn Fx.clear(mut f: Fx) { f.sim.clear() }
+/// CPU half of the frame: spawns particles, lets drops fall on `phys`. Before `encode`.
+pub fn Fx.update(mut f: Fx, phys: physics.World, camera: gfx.Camera, dt: f32) { f.sim.update(phys, camera.pos, dt) }
+/// drops that landed: the engine turns them into decals. size = (width, 0, 0): height and depth follow from the picture
+pub fn Fx.take_decals(mut f: Fx) -> Vec<core.Decal> { std.mem.take(mut f.sim.decals) }
+/// lights of flashes and explosions to show this frame
+pub fn Fx.take_lights(mut f: Fx) -> Vec<Flash> { std.mem.take(mut f.sim.flashes) }
+
+/// Call every frame while the canvas is in the other mode: PENDING, or READY once the lens can draw to that format
+/// (rgba16float when `on`); reconfigure the canvas in the same frame. FAILED: stay as you are.
+pub fn Fx.set_hdr(mut f: Fx, mut g: gfx.Gpu, on: bool) -> u32 needs { host.Js } {
+    if on == f.lens_pass.hdr {
+        host.release(mut f.lens_pass.next)
+        return host.READY
+    }
+    if f.lens_pass.next == 0 {
+        f.lens_pass.next = f.lens_pass.compile(g, f.ctx.scene_bgl, on)
+        return host.PENDING
+    }
+    let s = host.Js.state(f.lens_pass.next)
+    if s == host.PENDING { return s }
+    if s == host.FAILED {
+        f.error = host.text(host.Js.error(f.lens_pass.next))
+        host.release(mut f.lens_pass.next)
+        return s
+    }
+    host.release(mut f.lens_pass.pipe)
+    f.lens_pass.pipe = f.lens_pass.next
+    f.lens_pass.next = 0
+    f.lens_pass.hdr = on
+    host.READY
+}
+
+fn Fx.aspect(f: Fx) -> f32 { f.ctx.out_w.to_f32() / f.ctx.out_h.to_f32() }
+
+// the passes in frame order; each sets what later ones read in `fr`
+
+pub fn Fx.fog(mut f: Fx, mut g: gfx.Gpu, enc: u32, mut fr: gfx.Frame) needs { host.Js } { f.fog_pass.encode(f.sim, mut g, enc, mut fr) }
+pub fn Fx.particles(mut f: Fx, mut g: gfx.Gpu, enc: u32, mut fr: gfx.Frame) needs { host.Js } { f.parts.encode(mut f.sim, mut g, enc, mut fr, f.atlas.view, f.expo.result) }
+/// after it the picture is this pass' own output-size texture; `fr.color` stays as it is
+pub fn Fx.taa(mut f: Fx, mut g: gfx.Gpu, enc: u32, mut fr: gfx.Frame) needs { host.Js } {
+    f.lambda = lens_lambda(fr.camera.fov_y, f.aspect(), fr.post.fisheye)
+    f.taa_pass.encode(mut g, enc, fr, f.lambda, f.aspect(), f.parts.mask.view, f.expo.result)
+    f.color = f.taa_pass.out.view
+}
+pub fn Fx.exposure(mut f: Fx, mut g: gfx.Gpu, enc: u32, mut fr: gfx.Frame) needs { host.Js } {
+    f.expo.encode(mut g, enc, fr, f.color, f.ctx.out_w, f.ctx.out_h)
+    fr.exposure = f.expo.result
+}
+pub fn Fx.bloom(mut f: Fx, mut g: gfx.Gpu, enc: u32, mut fr: gfx.Frame) needs { host.Js } {
+    // on a fast display bloom serves two frames; fog, occlusion and reflections are made in the other ones
+    f.bloom_age = if fr.fast && !fr.camera_cut && f.bloom_age == 0 && fr.index & 1 == 1 { 1 } else { 0 }
+    if f.bloom_age == 0 { f.bloom_pass.encode(mut g, enc, f.color) }
+    fr.bloom = f.bloom_pass.views[0]
+}
+/// writes the canvas (view "@canvas")
+pub fn Fx.lens(mut f: Fx, mut g: gfx.Gpu, enc: u32, mut fr: gfx.Frame) needs { host.Js } { f.lens_pass.encode(mut g, enc, fr, f.color, f.bloom_pass.wide(), f.dirt.view, f.expo.result, f.lambda, f.aspect()) }
+/// where the lens moves a point of the picture (clip space x, y), for world_to_screen
+pub fn Fx.distort(f: Fx, x: f32, y: f32) -> (f32, f32) {
+    if f.ctx.out_h == 0 { return (x, y) }
+    distort_ndc(x, y, f.aspect(), f.lambda)
+}

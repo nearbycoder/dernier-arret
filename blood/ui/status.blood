@@ -1,0 +1,305 @@
+/// Bottom band and bodycam overlay: pouls ECG, ammunition, power-up stubs, prompt, OSD. Port of src/ui/hud/status.ts.
+namespace ui
+
+// ── pulse ──
+const ECG_W: f64 = 210.0
+const ECG_H: f64 = 46.0
+struct Vitals {
+    el: El = El {}
+    g: u32 = 0
+    num: El = El {}
+    bar: u32 = 0
+    x: f64 = 0.0
+    py: f64 = 23.0
+    ph: f64 = 0.0
+    hp: i32 = -1
+    ops: Vec<f64> = []
+}
+fn beat(p: f64) -> f64 { bell(p, 0.18, 0.03, 0.12) - bell(p, 0.27, 0.010, 0.16) + bell(p, 0.30, 0.012, 1.0) - bell(p, 0.335, 0.013, 0.3) + bell(p, 0.52, 0.045, 0.22) }
+fn bell(p: f64, c: f64, w: f64, a: f64) -> f64 {
+    let d = (p - c) / w
+    a * (0.0 - d * d).exp()
+}
+fn Vitals.init(mut v: Vitals, hud: u32) needs { host.Js } {
+    let e = build(hud, "<section class='vitals' aria-label='Health'><div class='v-l'><b>100</b><span>Pouls</span></div><canvas></canvas><div class='v-bar'><i></i></div></section>")
+    let c = host.Js.dom_query(e, "canvas")
+    v.g = host.Js.call(c, "getContext", "[\"2d\"]")
+    host.Js.set_num(c, "width", ECG_W * 2.0)
+    host.Js.set_num(c, "height", ECG_H * 2.0)
+    host.Js.drop(c)
+    host.Js.drop(host.Js.call(v.g, "scale", "[2,2]"))
+    host.Js.set_str(v.g, "fillStyle", "#000")
+    host.Js.set_num(v.g, "lineWidth", 2.0)
+    host.Js.set_str(v.g, "lineCap", "round")
+    v.num = at(e, "b")
+    v.bar = host.Js.dom_query(e, ".v-bar i")
+    v.el = el(e)
+}
+fn Vitals.hurt(v: Vitals, k: Kit) needs { host.Js } { k.anim(v.el.h, "[{\"transform\":\"none\"},{\"transform\":\"translate3d(-7px,3px,0)\",\"offset\":0.2},{\"transform\":\"translate3d(5px,-2px,0)\",\"offset\":0.5},{\"transform\":\"none\"}]", Opt { dur: 220.0 }) }
+fn Vitals.update(mut v: Vitals, p: core.Player, dt: f32) needs { host.Js } {
+    let f = clamp1(p.hp.to_f64() / (if p.max_hp > 0.0 { p.max_hp.to_f64() } else { 100.0 }))
+    let n = (f * 100.0).ceil().to_i32()
+    if n != v.hp {
+        v.hp = n
+        v.num.text("$n")
+        host.Js.dom_style(v.bar, "transform", "scaleX(${js(f)})")
+        let c = if f > 0.55 { "#e9e6da" } else { if f > 0.28 { "#f2b632" } else { "#ff5a3c" } }
+        host.Js.dom_style(v.el.h, "--h", c)
+        host.Js.set_str(v.g, "strokeStyle", c)
+        v.el.flag(0, "low", f <= 0.28)
+    }
+    let bpm = if f <= 0.0 { 0.0 } else { 64.0 + (1.0 - f) * 92.0 + (if p.sprinting { 18.0 } else { 0.0 }) }
+    let step = std.f64.min(dt.to_f64(), 0.05)
+    let adv = step * 78.0
+    let nx = v.x + adv
+    v.ops.clear()
+    v.ops.push(6.0)
+    v.ops.push(1.0)
+    v.rect(nx, 20.0)
+    if nx + 20.0 > ECG_W { v.rect(0.0, nx + 20.0 - ECG_W) }
+    v.ops.push(6.0)
+    v.ops.push(0.0)
+    v.ops.push(2.0)
+    v.point(3.0, v.x)
+    for i in 1u64..=3 {
+        let q = v.ph + step / 3.0 * bpm / 60.0
+        v.ph = q - q.floor()
+        v.py = ECG_H * 0.66 - (if bpm > 0.0 { beat(v.ph) } else { 0.0 }) * ECG_H * 0.56
+        v.point(4.0, v.x + adv * i.to_f64() / 3.0)
+    }
+    v.ops.push(5.0)
+    host.Js.canvas(v.g, v.ops)
+    v.x = if nx > ECG_W { nx - ECG_W } else { nx }
+}
+fn Vitals.rect(mut v: Vitals, x: f64, w: f64) {
+    v.ops.push(0.0)
+    v.ops.push(x)
+    v.ops.push(0.0)
+    v.ops.push(w)
+    v.ops.push(ECG_H)
+}
+fn Vitals.point(mut v: Vitals, op: f64, x: f64) {
+    v.ops.push(op)
+    v.ops.push(x)
+    v.ops.push(v.py)
+}
+
+// ── ammunition ──
+@derive(Copy, Eq)
+struct Load { current: core.Weapon = core.Weapon.Pistol, owned: [bool; 4] = [false; 4], mag: u32 = 0, size: u32 = 0, reserve: u32 = 0, grenades: u32 = 0, reloading: bool = false }
+struct Ammo {
+    el: El = El {}
+    name: El = El {}
+    slots: u32 = 0
+    mag: Vec<El> = []
+    res: El = El {}
+    gren: El = El {}
+    gren_n: El = El {}
+    ticks: u32 = 0
+    marks: Vec<El> = []
+    hint: El = El {}
+    hint_t: El = El {}
+    last: Load = Load {}
+    fresh: bool = true
+    slots_known: bool = false
+    /// as last drawn
+    size: u32 = 0
+    reloading: bool = false
+}
+fn Ammo.init(mut a: Ammo, hud: u32) needs { host.Js } {
+    let e = build(hud, "<section class='ammo' aria-label='Ammunition'><div class='a-top'><span class='a-name'></span><span class='a-slots'></span></div>\n    <div class='a-row'><span class='a-gren'><svg viewBox='0 0 20 26'><path d='M7 2h7v4H7zM14 3l4 3v6'/><path class='b' d='M4 12a6.5 6.5 0 0 1 13 0v5a6.5 6.5 0 0 1-13 0z'/></svg><b>0</b><kbd>G</kbd></span><span class='a-mag'><b>0</b><b>0</b></span><span class='a-res'>0</span></div><div class='a-ticks'></div></section>")
+    a.name = at(e, ".a-name")
+    a.slots = host.Js.dom_query(e, ".a-slots")
+    for i in 1u64..=2 {
+        let m = at(e, ".a-mag b:nth-child($i)")
+        m.text("0")
+        a.mag.push(move m)
+    }
+    a.res = at(e, ".a-res")
+    a.gren = at(e, ".a-gren")
+    a.gren_n = at(e, ".a-gren b")
+    a.ticks = host.Js.dom_query(e, ".a-ticks")
+    a.el = el(e)
+    let h = build(hud, "<div class='hint'><kbd>R</kbd><span>Recharger</span></div>")
+    a.hint_t = at(h, "span")
+    a.hint = el(h)
+}
+fn Ammo.dry(a: Ammo, k: Kit) needs { host.Js } { k.anim(a.el.h, "[{\"transform\":\"none\"},{\"transform\":\"translate3d(6px,0,0)\",\"offset\":0.3},{\"transform\":\"translate3d(-4px,0,0)\",\"offset\":0.6},{\"transform\":\"none\"}]", Opt { dur: 160.0 }) }
+fn Ammo.update(mut a: Ammo, k: Kit, w: sim.Arms) needs { host.Js } {
+    let l = Load { current: w.current, owned: w.owned, mag: w.mag, size: w.mag_size, reserve: w.reserve, grenades: w.grenades, reloading: a.reloading }
+    if !a.slots_known || l.owned != a.last.owned || l.current != a.last.current {
+        a.slots_known = true
+        host.Js.dom_clear(a.slots)
+        for i in 0u64..4 { if l.owned[i] { add(a.slots, "i", if i == l.current.index() { "on" } else { "" }, "${i + 1}") } }
+    }
+    if !a.fresh && l == a.last { return }
+    a.fresh = false
+    a.last = l
+    // `weapons` reports 999 while a power-up feeds every gun
+    let endless = l.reserve == 999
+    a.name.text(WEAPON_FR[l.current.index()])
+    a.res.text(if endless { "∞" } else { "${l.reserve}" })
+    a.gren_n.text("${l.grenades}")
+    a.gren.flag(0, "none", l.grenades == 0)
+    let shown = if l.mag > 99 { 99u32 } else { l.mag }
+    for i in 0u64..2 {
+        let d = "${if i == 0 { shown / 10 } else { shown % 10 }}"
+        if a.mag[i].t != d {
+            a.mag[i].text(d)
+            k.anim(a.mag[i].h, "[{\"transform\":\"rotateX(-70deg)\",\"opacity\":0.5},{\"transform\":\"none\",\"opacity\":1}]", Opt { dur: 90.0, easing: "ease-out" })
+        }
+    }
+    if l.size != a.size {
+        a.size = l.size
+        for m in a.marks { host.Js.drop(m.h) }
+        a.marks.clear()
+        host.Js.dom_clear(a.ticks)
+        for i in 0u32..(if l.size > 45 { 45u32 } else { l.size }) { a.marks.push(el(put(a.ticks, "i", "", ""))) }
+    }
+    let n = a.marks.len()
+    for i in 0..n { a.marks[n - 1 - i].flag(0, "x", i >= l.mag.to_u64()) }
+    let quarter = l.size / 4
+    let low = l.mag <= (if quarter < 1 { 1u32 } else { quarter })
+    a.el.flag(0, "low", low && !endless)
+    a.el.flag(1, "reloading", a.reloading)
+    a.hint.flag(0, "on", low && !a.reloading && !endless)
+    a.hint.flag(1, "crit", l.mag == 0)
+    a.hint.flag(2, "none", l.reserve == 0)
+    a.hint_t.text(if l.reserve > 0 { if l.mag > 0 { "Low — reload" } else { "Empty — reload" } } else { if l.mag > 0 { "Last rounds" } else { "No ammunition" } })
+}
+fn Ammo.reset(mut a: Ammo) {
+    a.fresh = true
+    a.reloading = false
+}
+
+// ── power-ups ──
+struct Active { kind: core.Powerup, el: El, bar: u32, s: El, t: f32, d: f32, timed: bool, secs: i32 = -1 }
+struct Stubs { el: u32 = 0, on: Vec<Active> = [] }
+fn Stubs.init(mut s: Stubs, hud: u32) needs { host.Js } { s.el = build(hud, "<section class='stubs' aria-label='Power-ups'></section>") }
+/// forgets stub `i` and answers its element
+fn Stubs.pull(mut s: Stubs, i: u64) -> u32 needs { host.Js } {
+    let h = s.on[i].el.h
+    host.Js.drop(s.on[i].bar)
+    host.Js.drop(s.on[i].s.h)
+    let _ = try { s.on.remove(i)? } catch { _ => return h }
+    h
+}
+fn Stubs.take(mut s: Stubs, mut k: Kit, kind: core.Powerup, dur: f32) needs { host.Js } {
+    for i in 0..s.on.len() {
+        if s.on[i].kind == kind {
+            host.Js.dom_remove(s.pull(i))
+            break
+        }
+    }
+    let p = power_index(kind)
+    let timed = dur > 0.5
+    let e = host.Js.dom_template("<div class='stub' style='--c:${POWER[p].bg};--f:${POWER[p].fg}'><b class='${if POWER[p].sym { "st-c sym" } else { "st-c" }}'>${POWER[p].code}</b><div class='st-n'><strong>${POWER[p].fr}</strong><small>${POWER[p].en}</small></div><span class='st-t'>${if timed { "" } else { "utilisé" }}</span><i class='st-bar'></i></div>")
+    host.Js.drop(host.Js.call(s.el, "prepend", "[\"@$e\"]"))
+    let d = if timed { dur } else { 2.6f32 }
+    s.on.push(Active { kind, el: el(e), bar: host.Js.dom_query(e, ".st-bar"), s: at(e, ".st-t"), t: d, d, timed })
+    k.anim(e, "[{\"transform\":\"translate3d(-115%,0,0)\"},{\"transform\":\"translate3d(-40%,0,0)\",\"offset\":0.4},{\"transform\":\"translate3d(-36%,0,0)\",\"offset\":0.55},{\"transform\":\"none\"}]", Opt { dur: 260.0 })
+    k.sfx("print", 1.0)
+}
+fn Stubs.tear(mut s: Stubs, mut k: Kit, i: u64) needs { host.Js } {
+    let h = s.pull(i)
+    host.Js.dom_class(h, "torn", true)
+    k.leave(h, "[{\"transform\":\"none\",\"opacity\":1},{\"transform\":\"translate3d(6px,-4px,0) rotate(3deg)\",\"opacity\":1,\"offset\":0.25},{\"transform\":\"translate3d(-30px,70px,0) rotate(-16deg)\",\"opacity\":0}]", Opt { dur: 480.0, easing: "cubic-bezier(.4,0,.8,.6)", fill: "forwards" })
+}
+fn Stubs.end(mut s: Stubs, mut k: Kit, kind: core.Powerup) needs { host.Js } {
+    for i in 0..s.on.len() {
+        if s.on[i].kind == kind {
+            s.tear(mut k, i)
+            return
+        }
+    }
+}
+fn Stubs.update(mut s: Stubs, mut k: Kit, sim: f32) needs { host.Js } {
+    let i: u64 = 0
+    while i < s.on.len() {
+        let t = s.on[i].t - sim
+        s.on[i].t = t
+        if t <= -0.4 || (!s.on[i].timed && t <= 0.0) {
+            s.tear(mut k, i)
+            continue
+        }
+        let u = core.maxf(0.0, t)
+        host.Js.dom_style(s.on[i].bar, "transform", "scaleX(${fixed((u / s.on[i].d).to_f64(), 3)})")
+        let n = u.ceil().to_i32()
+        if s.on[i].timed && n != s.on[i].secs {
+            s.on[i].secs = n
+            s.on[i].s.text("$n s")
+        }
+        s.on[i].el.flag(0, "end", s.on[i].timed && u < 5.0)
+        i += 1
+    }
+}
+fn Stubs.reset(mut s: Stubs) needs { host.Js } {
+    host.Js.dom_clear(s.el)
+    while s.on.len() > 0 { host.Js.drop(s.pull(s.on.len() - 1)) }
+}
+
+// ── prompt ──
+struct Prompt { el: El = El {}, key: El = El {}, text: El = El {}, sub: El = El {} }
+fn Prompt.init(mut p: Prompt, hud: u32) needs { host.Js } {
+    let e = build(hud, "<div class='prompt'><kbd>E</kbd><span><b></b><small></small></span></div>")
+    p.key = at(e, "kbd")
+    p.text = at(e, "b")
+    p.sub = at(e, "small")
+    p.el = el(e)
+}
+fn Prompt.set(mut p: Prompt, key: str, text: str, sub: str) needs { host.Js } {
+    p.el.flag(0, "on", true)
+    p.key.text(if key.is_empty() { "E" } else { key.clone() })
+    p.text.text(text)
+    p.sub.text(sub)
+}
+fn Prompt.hide(mut p: Prompt) needs { host.Js } { p.el.flag(0, "on", false) }
+
+// ── recording overlay ──
+struct Osd { el: El = El {}, tm: El = El {}, ln: El = El {}, rec: El = El {}, fps: El = El {}, last: i64 = -1, ft: f32 = 0.0 }
+/// text rides arcs so the overlay follows the barrel of the lens in that corner
+fn Osd.init(mut o: Osd, hud: u32) needs { host.Js } {
+    let e = build(hud, "<svg class='osd' viewBox='0 0 400 96' aria-hidden='true'><defs><path id='oa' d='M0 13Q230 11 392 25'/><path id='ob' d='M0 34Q230 32 392 46'/><path id='oc' d='M0 55Q230 53 392 67'/></defs>\n    <text><textPath href='#oa' startOffset='100%'><tspan class='rec'>● REC</tspan><tspan dx='9' class='tm'></tspan></textPath></text>\n    <text class='s'><textPath href='#ob' startOffset='100%'>ORPHÉE C2 · UNITÉ 0417</textPath></text>\n    <text class='s'><textPath href='#oc' startOffset='100%' class='osl'></textPath></text></svg>")
+    o.tm = at(e, ".tm")
+    o.ln = at(e, ".osl")
+    o.rec = at(e, ".rec")
+    o.el = el(e)
+    o.fps = el(build(hud, "<div class='fps'></div>"))
+}
+/// Recording cut: the camera marks the clip as ended.
+fn Osd.stop(mut o: Osd, on: bool) needs { host.Js } {
+    o.rec.text(if on { "■ STOP" } else { "● REC" })
+    host.Js.dom_attr(o.rec.h, "opacity", "1")
+    o.last = -1
+}
+fn jolt(mut k: Kit, g: f64) -> str {
+    let x = fixed((k.random() - 0.5) * 46.0 * g, 0)
+    let y = fixed((k.random() - 0.5) * 10.0 * g, 0)
+    "translate3d(${x}px,${y}px,0) skewX(${fixed((k.random() - 0.5) * 40.0 * g, 0)}deg)"
+}
+fn Osd.glitch(o: Osd, mut k: Kit, g: f64) needs { host.Js } {
+    if k.reduced { return }
+    let a = jolt(mut k, g)
+    let b = jolt(mut k, g)
+    let c = jolt(mut k, g)
+    k.anim(o.el.h, "[{\"transform\":\"$a\"},{\"transform\":\"$b\",\"opacity\":0.3},{\"transform\":\"$c\"},{\"transform\":\"none\",\"opacity\":1}]", Opt { dur: 150.0 + 160.0 * g, easing: "steps(4,end)" })
+}
+fn Osd.update(mut o: Osd, k: Kit, cx: sim.Ctx, dying: bool, dt: f32) needs { host.Js } {
+    o.el.flag(0, "off", !cx.settings.bodycam)
+    let s = (k.clock * 2.0).to_i64()
+    if s != o.last {
+        o.last = s
+        o.tm.text("${k.date()} ${k.full()}")
+        host.Js.dom_attr(o.rec.h, "opacity", if s % 2 == 1 && !dying { ".25" } else { "1" })
+        let used = (k.clock / 22.0).to_i64()
+        o.ln.text("CROIX-NOIRE · LIGNE 0 · BAT ${if used > 57 { 4i64 } else { 61 - used }} %")
+    }
+    o.fps.flag(0, "on", cx.settings.show_fps)
+    if !cx.settings.show_fps { return }
+    o.ft = o.ft - dt
+    if o.ft <= 0.0 {
+        o.ft = 0.5
+        let q = cx.engine.stats
+        o.fps.text("${round(q.fps.to_f64()).to_i64()} fps · cpu ${fixed(q.cpu_ms.to_f64(), 1)} · gpu ${fixed(q.gpu_ms.to_f64(), 1)} ms · ${q.render_w}×${q.render_h}")
+    }
+}

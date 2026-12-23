@@ -1,0 +1,198 @@
+/// Exports for parity/weapons/run.mjs: the weapon system without a browser. build.sh swaps `zombies` for the dummies of dummies.txt.
+namespace parity_weapons
+
+struct Bench { cx: sim.Ctx, w: weapons.Weapons, z: zombies.Zombies, log: Vec<f32>, bursts: u64, decals: u64 }
+
+@export("pw_new")
+pub fn pw_new(seed: u32, collision: [u8]) -> u64 {
+    let cx = sim.Ctx.new(core.Settings {}, seed)
+    cx.phys = physics.build(physics.soup_from_glb(collision, "/assets/level/collision.glb"))
+    cx.phase = core.Phase.Playing
+    std.hot.box_new<Bench>(Bench { cx, w: weapons.Weapons.new(), z: zombies.Zombies.new(), log: [], bursts: 0, decals: 0 })
+}
+@export("pw_model")
+pub fn pw_model(h: u64, b: [u8], url: [u8]) {
+    let .Some(x) = std.hot.try_box_take<Bench>(h) else { return }
+    let u = std.text.from_utf8_lossy(url)
+    let m = try { model.parse_glb(b, u)? } catch { _ => model.Model {} }
+    x.cx.engine.models.push(engine.ModelSlot { url: u, state: host.READY, data: m })
+    std.hot.box_put<Bench>(h, move x)
+}
+/// models 0..3 are casings and grenade, 4..7 the guns
+@export("pw_gun")
+pub fn pw_gun(h: u64, i: u32, json: [u8]) {
+    let .Some(x) = std.hot.try_box_take<Bench>(h) else { return }
+    x.w.add_gun(mut x.cx, 4 + i, json)
+    if i == 3 { x.w.finish(mut x.cx, [.Some(0), .Some(1), .Some(2), .Some(3)]) }
+    std.hot.box_put<Bench>(h, move x)
+}
+@export("pw_dummy")
+pub fn pw_dummy(h: u64, x: f32, y: f32, z: f32) {
+    let .Some(b) = std.hot.try_box_take<Bench>(h) else { return }
+    b.z.dummies.push(core.v3(x, y, z))
+    std.hot.box_put<Bench>(h, move b)
+}
+
+fn num(b: bool) -> f32 { if b { 1.0 } else { 0.0 } }
+fn row(mut log: Vec<f32>, v: [f32]) {
+    for i in 0u64..16 { log.push(if i < v.len() { v[i] } else { 0.0 }) }
+}
+fn stage(s: core.ReloadStage) -> f32 { match s { .Start => 0.0, .MagOut => 1.0, .MagIn => 2.0, .Bolt => 3.0, .ShellIn => 4.0, .Pump => 5.0, .End => 6.0 } }
+fn gun(w: core.Weapon) -> f32 { w.index().to_f32() }
+fn note(mut log: Vec<f32>, e: core.Event) {
+    match e {
+        .Shot { weapon, pos, dir, mag, reserve, ads } => row(mut log, [1.0, gun(weapon), pos.x, pos.y, pos.z, dir.x, dir.y, dir.z, mag.to_f32(), reserve.to_f32(), num(ads)])
+        .Dryfire { weapon } => row(mut log, [2.0, gun(weapon)])
+        .Reload { weapon, stage: s, pos } => row(mut log, [3.0, gun(weapon), stage(s), pos.x, pos.y, pos.z])
+        .WeaponSwitch { from, to } => row(mut log, [4.0, if from is .Some(f) { gun(f) } else { -1.0 }, gun(to)])
+        .WeaponGiven { weapon } => row(mut log, [5.0, gun(weapon)])
+        .Casing { pos, surface, weapon } => row(mut log, [6.0, surface.index().to_f32(), gun(weapon), pos.x, pos.y, pos.z])
+        .Impact { pos, normal, surface, weapon } => row(mut log, [7.0, surface.index().to_f32(), gun(weapon), pos.x, pos.y, pos.z, normal.x, normal.y, normal.z])
+        .Explosion { pos, radius } => row(mut log, [8.0, radius, pos.x, pos.y, pos.z])
+        .Melee { pos, hit } => row(mut log, [9.0, num(hit), pos.x, pos.y, pos.z])
+        _ => row(mut log, [99.0])
+    }
+}
+fn opt(v: Option<core.V3>) -> core.V3 { v ?? core.v3(9.0, 9.0, 9.0) }
+fn fx(k: core.Fx) -> f32 {
+    match k {
+        .Muzzle => 0.0, .MuzzleSmoke => 1.0, .Tracer => 2.0, .ImpactConcrete => 3.0, .ImpactTile => 4.0, .ImpactMetal => 5.0, .ImpactGlass => 6.0, .ImpactWood => 7.0
+        .ImpactWater => 8.0, .ImpactDirt => 9.0, .BloodSpray => 10.0, .Explosion => 11.0, .SparksBurst => 12.0, _ => 99.0
+    }
+}
+
+/// what: 0 step(foot, sprint), 1 land(speed), 2 explosion(x, y, z), 3 playerHit(damage, x, y, z), 4 give, 5 select, 6 reset, 7 all ammo, 8 ammo(k, n), 9 mods(damage, rate, infinite, reload), 10 phase(0 playing, 1 dying, 2 menu), 11 grenades
+@export("pw_do")
+pub fn pw_do(h: u64, what: u32, a: f32, b: f32, c: f32, d: f32) {
+    let .Some(x) = std.hot.try_box_take<Bench>(h) else { return }
+    let k = core.WEAPONS[if what == 4 || what == 5 || what == 8 { a.to_u64() } else { 0 }]
+    match what {
+        0 => x.w.on_event(mut x.cx, core.Event.Step { pos: core.ZERO, surface: core.Surface.Concrete, sprint: b > 0.0, foot: a.to_u32() })
+        1 => x.w.on_event(mut x.cx, core.Event.Land { speed: a, surface: core.Surface.Concrete })
+        2 => x.w.on_event(mut x.cx, core.Event.Explosion { pos: core.v3(a, b, c), radius: 6.0 })
+        3 => x.w.on_event(mut x.cx, core.Event.PlayerHit { damage: a, hp: 50.0, dir: core.v3(b, c, d), from: 1 })
+        4 => x.w.give(mut x.cx, k)
+        5 => x.w.select(mut x.cx, k)
+        6 => x.w.reset(mut x.cx)
+        7 => x.w.add_ammo_all(mut x.cx)
+        8 => x.w.add_ammo(mut x.cx, k, .Some(b.to_u32()))
+        9 => { x.w.mods = weapons.Mods { damage: a, fire_rate: b, infinite_ammo: c > 0.0, reload_speed: d } }
+        10 => { x.cx.phase = if a == 0.0 { core.Phase.Playing } else { if a == 1.0 { core.Phase.Dying } else { core.Phase.Menu } } }
+        _ => { x.w.grenades = a.to_u32() }
+    }
+    std.hot.box_put<Bench>(h, move x)
+}
+
+fn Bench.go(mut x: Bench, i: [f32], keep: bool) {
+    let dt = i[0]
+    x.cx.time.dt = dt
+    x.cx.time.t = x.cx.time.t + dt.to_f64()
+    x.cx.time.frame += 1
+    x.cx.player.pos = core.v3_from(i, 1)
+    x.cx.player.vel = core.v3_from(i, 4)
+    x.cx.player.eye = core.v3_from(i, 7)
+    x.cx.player.yaw = x.cx.player.yaw + i[10]
+    x.cx.player.pitch = core.clamp(x.cx.player.pitch + i[11], -1.4, 1.4)
+    x.cx.player.grounded = i[12] > 0.0
+    x.cx.player.sprinting = i[13] > 0.0
+    x.cx.player.crouching = i[14] > 0.0
+    x.cx.player.moving = i[15]
+    x.cx.player.mantle = i[16]
+    x.cx.player.flashlight = i[17] > 0.0
+    x.cx.player.alive = i[18] > 0.0
+    x.cx.input = core.Input { fire: i[19] > 0.0, fire_pressed: i[20] > 0.0, aim: i[21] > 0.0, reload: i[22] > 0.0, melee: i[23] > 0.0, grenade: i[24] > 0.0, weapon_slot: i[25].to_u32(), wheel: i[26] }
+    x.w.update(mut x.cx, mut x.z, dt)
+    for k in 0..x.cx.events.queue.len() {
+        if keep { note(mut x.log, x.cx.events.queue[k]) }
+        // the camera's own ears
+        if x.cx.events.queue[k] is .Explosion { pos, radius } { x.w.on_event(mut x.cx, core.Event.Explosion { pos, radius }) }
+    }
+    x.cx.events.queue.clear()
+    if keep {
+        for b in x.cx.engine.bursts {
+            let n = opt(b.opts.normal)
+            let d = opt(b.opts.dir)
+            let e = opt(b.opts.end)
+            row(mut x.log, [20.0, fx(b.kind), b.pos.x, b.pos.y, b.pos.z, b.opts.scale, d.x, d.y, d.z, n.x, n.y, n.z, e.x, e.y, e.z, b.opts.count ?? -1.0])
+        }
+        for q in x.cx.engine.new_decals {
+            let s: f32 = if q.kind == "scorch" { 9.0 } else { q.kind.len().to_f32() }
+            row(mut x.log, [21.0, s, q.pos.x, q.pos.y, q.pos.z, q.size.x, q.rot ?? -1.0, q.normal.x, q.normal.y, q.normal.z])
+        }
+        for r in x.z.log { x.log.push(r) }
+    }
+    x.z.log.clear()
+    x.cx.engine.bursts.clear()
+    x.cx.engine.new_decals.clear()
+}
+
+/// one frame; `out`: 16 transform, camera 8, player 5, arms 5, lamps 24, probe 6, visible, hand grenade 13; answers the log length
+@export("pw_frame")
+pub fn pw_frame(h: u64, i: [f32], mut out: [f32]) -> u32 {
+    let .Some(x) = std.hot.try_box_take<Bench>(h) else { return 0 }
+    x.log.clear()
+    x.go(i, true)
+    let v: Vec<f32> = []
+    let g = x.w.instance().to_u64()
+    for q in x.cx.engine.instances[g].transform { v.push(q) }
+    let c = x.cx.engine.camera
+    let cam: [f32; 8] = [c.pos.x, c.pos.y, c.pos.z, c.quat.x, c.quat.y, c.quat.z, c.quat.w, c.fov_y]
+    for q in cam { v.push(q) }
+    let p = x.cx.player
+    let pl: [f32; 5] = [p.yaw, p.pitch, p.recoil_yaw, p.recoil_pitch, p.ads]
+    for q in pl { v.push(q) }
+    let a = x.cx.arms
+    let ar: [f32; 5] = [a.current.index().to_f32(), a.mag.to_f32(), a.mag_size.to_f32(), a.reserve.to_f32(), a.grenades.to_f32()]
+    for q in ar { v.push(q) }
+    for l in x.cx.engine.lamps {
+        let la: [f32; 8] = [num(l.enabled), if l.enabled { l.gain } else { 0.0 }, l.desc.pos.x, l.desc.pos.y, l.desc.pos.z, l.desc.dir.x, l.desc.dir.y, l.desc.dir.z]
+        for q in la { v.push(q) }
+    }
+    for q in x.w.probe() { v.push(q) }
+    v.push(num(x.cx.engine.instances[g].visible))
+    // the grenade in the hand is the fifth instance: four guns come first
+    v.push(num(x.cx.engine.instances[4].visible))
+    for q in 0u64..12 { v.push(x.cx.engine.instances[4].transform[q + q / 3]) }
+    for q in 0..v.len() { if q < out.len() { out[q] = v[q] } }
+    let n = x.log.len()
+    std.hot.box_put<Bench>(h, move x)
+    n.to_u32()
+}
+@export("pw_log")
+pub fn pw_log(h: u64, mut out: [f32]) {
+    let .Some(x) = std.hot.try_box_take<Bench>(h) else { return }
+    for i in 0..x.log.len() { if i < out.len() { out[i] = x.log[i] } }
+    std.hot.box_put<Bench>(h, move x)
+}
+@export("pw_pose")
+pub fn pw_pose(h: u64, mut out: [f32]) -> u32 {
+    let .Some(x) = std.hot.try_box_take<Bench>(h) else { return 0 }
+    let g = x.w.instance().to_u64()
+    let n = x.cx.engine.instances[g].pose.len()
+    for i in 0..n { if i < out.len() { out[i] = x.cx.engine.instances[g].pose[i] } }
+    std.hot.box_put<Bench>(h, move x)
+    n.to_u32()
+}
+/// transforms of visible world objects (casings, magazines, grenades, dropped gun), 3 position numbers each
+@export("pw_loose")
+pub fn pw_loose(h: u64, mut out: [f32]) -> u32 {
+    let .Some(x) = std.hot.try_box_take<Bench>(h) else { return 0 }
+    let n: u64 = 0
+    for i in 5..x.cx.engine.instances.len() {
+        if !x.cx.engine.instances[i].used || !x.cx.engine.instances[i].visible { continue }
+        for q in 0u64..3 { if n + q < out.len() { out[n + q] = x.cx.engine.instances[i].transform[12 + q] } }
+        n += 3
+    }
+    std.hot.box_put<Bench>(h, move x)
+    n.to_u32()
+}
+/// `n` times the same frame, for the clock; answers allocations made
+@export("pw_spin")
+pub fn pw_spin(h: u64, i: [f32], n: u32) -> u32 {
+    let .Some(x) = std.hot.try_box_take<Bench>(h) else { return 0 }
+    let a = std.perf.heap_allocs()
+    for k in 0u32..n { x.go(i, false) }
+    let r = std.perf.heap_allocs() - a
+    std.hot.box_put<Bench>(h, move x)
+    r.to_u32()
+}

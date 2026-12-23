@@ -1,0 +1,163 @@
+/// A page with the engine and the level and nothing else: `__game.shot("fire")`, `steps(60)`, `stats()`. run.mjs compares it with the TypeScript build.
+namespace parity_engine
+
+struct Page {
+    e: engine.Engine
+    level: core.Level = core.Level {}
+    phys: physics.World
+    stage: u32 = 0
+    gpu: u32 = 0
+    info: std.json.Value = std.json.Value.from_u64(0)
+    file: u32 = 0
+    solid: u32 = 0
+    t0: f64 = 0.0
+    log: str = ""
+    models: Vec<u32> = []
+    insts: Vec<u32> = []
+    run: bool = false
+    last: f64 = 0.0
+}
+
+@export("app_new")
+pub fn app_new() -> u64 needs { host.Js } {
+    let q = if host.query("quality") is .Some(s) { core.Quality.parse(s) ?? core.Quality.High } else { core.Quality.High }
+    let p = Page { e: engine.Engine.new(q, 1.0), phys: physics.build(physics.blueprint_soup()), gpu: host.Js.gpu_init(), t0: host.Js.now() }
+    std.hot.box_new<Page>(move p)
+}
+fn Page.next(mut p: Page) needs { host.Js } {
+    let t = host.Js.now()
+    p.log.push("${p.stage}:${(t - p.t0).round().to_u64()} ")
+    p.t0 = t
+    p.stage += 1
+}
+fn Page.progress(mut p: Page, r: engine.Progress) needs { host.Js } {
+    match r {
+        .Working { .. } => {}
+        .Finished => p.next()
+        .Failed => {
+            host.fail_log("stage ${p.stage}: ${p.e.error}")
+            p.stage = 99
+        }
+    }
+}
+@export("app_frame")
+pub fn app_frame(h: u64, now: f64) needs { host.Js } {
+    let .Some(p) = std.hot.try_box_take<Page>(h) else { return }
+    defer { std.hot.box_put<Page>(h, move p) }
+    match p.stage {
+        0 => {
+            let s = host.Js.state(p.gpu)
+            if s == host.PENDING { return }
+            p.info = core.json_parse(host.text(p.gpu))
+            p.next()
+        }
+        1 => {
+            let r = p.e.start(p.info)
+            p.progress(r)
+            if p.stage == 2 { p.file = host.Js.fetch("/assets/level/level.json") }
+        }
+        2 => {
+            if host.Js.state(p.file) == host.PENDING { return }
+            p.level = core.parse_level(host.bytes(p.file))
+            p.solid = host.Js.fetch(p.level.collision)
+            p.next()
+        }
+        3 => {
+            let r = p.e.load_level(p.level)
+            p.progress(r)
+        }
+        4 => {
+            if host.Js.state(p.solid) == host.PENDING { return }
+            p.phys = physics.build(physics.soup_from_glb(host.bytes(p.solid), p.level.collision))
+            p.next()
+        }
+        5 => {
+            let r = p.e.prepare(p.phys)
+            p.progress(r)
+        }
+        6 => { if p.run { p.e.render(p.phys, 0.016666668, 0.016666668) } }
+        _ => {}
+    }
+}
+@export("app_event")
+pub fn app_event(h: u64, tag: u32, x: f32, y: f32, px: f32, py: f32, mods: u32) needs { host.Js } {}
+
+fn arg(v: std.json.Value, i: u64) -> str { if v.at_view(i) is .Some(x) { x.as_str() ?? "" } else { "" } }
+
+@export("app_command")
+pub fn app_command(h: u64, json: [u8]) -> u32 needs { host.Js } {
+    let .Some(p) = std.hot.try_box_take<Page>(h) else { return 0 }
+    defer { std.hot.box_put<Page>(h, move p) }
+    let v = core.json_parse(json)
+    let name = arg(v, 0)
+    let out = p.command(name, v)
+    if out.is_empty() { 0 } else { host.Js.blob_new(out) }
+}
+fn Page.command(mut p: Page, name: str, v: std.json.Value) -> str needs { host.Js } {
+    if name == "stage" { return "[${p.stage},\"${p.log}\"]" }
+    if name == "probe" { return "\"${p.e.load_report()}\"" }
+    if name == "cam" {
+        // x y z yaw pitch fov
+        p.e.camera.pos = core.v3(core.jat(v, 1, 0.0), core.jat(v, 2, 0.0), core.jat(v, 3, 0.0))
+        p.e.camera.quat = core.q_yaw_pitch(core.jat(v, 4, 0.0), core.jat(v, 5, 0.0), 0.0)
+        p.e.camera.fov_y = core.jat(v, 6, 1.2)
+        return ""
+    }
+    if name == "steps" {
+        let n = core.jat(v, 1, 1.0).to_u64()
+        let dt = core.jat(v, 2, 0.016666668)
+        let t = host.Js.now()
+        for _ in 0..n { p.e.render(p.phys, dt, 0.016666668) }
+        return "${(host.Js.now() - t) / n.to_f64()}"
+    }
+    if name == "run" { p.run = core.jat(v, 1, 1.0) > 0.0 }
+    if name == "still" {
+        // no flicker, no film grain: two builds can be compared pixel by pixel
+        for i in 0..p.e.lamps.len() { p.e.lamps[i].desc.flicker = core.Flicker.Steady }
+        p.e.post.grain = 0.0
+    }
+    if name == "pin" { p.e.pin_resolution(true, 1.0) }
+    if name == "cut" { p.e.cut() }
+    if name == "debug" { p.e.debug_view = core.jat(v, 1, 0.0).to_u32() }
+    if name == "scale" {
+        p.e.render_scale = core.jat(v, 1, 1.0)
+        p.e.resize()
+    }
+    if name == "hdr" { p.e.post.hdr_output = core.jat(v, 1, 1.0) > 0.0 }
+    if name == "quality" { p.e.set_quality(core.Quality.parse(arg(v, 1)) ?? core.Quality.High) }
+    if name == "skip" {
+        p.e.skip.clear()
+        for i in 1..v.len() { p.e.skip.push(arg(v, i)) }
+    }
+    if name == "light" {
+        // the torch: x y z dx dy dz
+        let d = core.Light { kind: core.LightType.Spot, pos: core.v3(core.jat(v, 1, 0.0), core.jat(v, 2, 0.0), core.jat(v, 3, 0.0)), dir: core.v3(core.jat(v, 4, 0.0), core.jat(v, 5, 0.0), core.jat(v, 6, 0.0)), color: core.v3(1.0, 0.96, 0.88), intensity: 900.0, range: 45.0, inner: 0.05, outer: 0.62, shadow: core.Shadow.Dynamic, volumetric: 1.0 }
+        return "${p.e.add_light(d)}"
+    }
+    if name == "emit" { p.e.emit(core.Fx.Explosion, core.v3(core.jat(v, 1, 0.0), core.jat(v, 2, 0.0), core.jat(v, 3, 0.0)), core.FxOpts {}) }
+    if name == "model" { return "${p.e.load_model(arg(v, 1))}" }
+    if name == "state" { return "${p.e.models[core.jat(v, 1, 0.0).to_u64()].state}" }
+    if name == "add" {
+        // model x y z yaw
+        return "${p.e.add_instance(engine.Instance { model: core.jat(v, 1, 0.0).to_u32(), transform: core.m4_trs(core.v3(core.jat(v, 2, 0.0), core.jat(v, 3, 0.0), core.jat(v, 4, 0.0)), core.q_yaw_pitch(core.jat(v, 5, 0.0), 0.0, 0.0), core.ONE) })}"
+    }
+    if name == "look" {
+        // instance: bloodiness dissolve viewmodel wound(x y z r)
+        let i = core.jat(v, 1, 0.0).to_u64()
+        p.e.instances[i].bloodiness = core.jat(v, 2, 0.0)
+        p.e.instances[i].dissolve = core.jat(v, 3, 0.0)
+        p.e.instances[i].layer = if core.jat(v, 4, 0.0) > 0.0 { engine.Layer.Viewmodel } else { engine.Layer.World }
+        if core.jat(v, 8, 0.0) > 0.0 { p.e.instances[i].wounds = [core.jat(v, 5, 0.0), core.jat(v, 6, 0.0), core.jat(v, 7, 0.0), core.jat(v, 8, 0.0)] }
+    }
+    if name == "remove" { p.e.remove_instance(core.jat(v, 1, 0.0).to_u32()) }
+    if name == "stats" {
+        let s = p.e.stats
+        let ps = ""
+        for k in p.e.gpu.timer.passes.keys_view() {
+            if !ps.is_empty() { ps.push(",") }
+            ps.push("\"$k\":${p.e.gpu.timer.passes.lookup(k) ?? 0.0}")
+        }
+        return "{\"cpu\":${s.cpu_ms},\"gpu\":${s.gpu_ms},\"draws\":${s.draws},\"tris\":${s.tris},\"shadowTris\":${s.shadow_tris},\"instances\":${s.instances},\"lights\":${s.lights},\"culled\":${s.culled},\"w\":${s.render_w},\"h\":${s.render_h},\"ow\":${s.out_w},\"oh\":${s.out_h},\"vram\":${s.vram_mb},\"passes\":{$ps}}"
+    }
+    ""
+}

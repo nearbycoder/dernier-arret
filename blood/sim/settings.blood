@@ -1,0 +1,29 @@
+/// Saved settings, under the same key and names as the TypeScript game, so players keep theirs.
+namespace sim
+
+pub fn load_settings() -> core.Settings needs { host.Js } {
+    let d = core.Settings {}
+    let v = core.json_parse((host.store_get("da.settings") ?? "{}").clone())
+    let q = host.query("q") ?? core.jstr(v, "quality", "high")
+    core.Settings {
+        quality: core.Quality.parse(q) ?? core.Quality.High
+        sensitivity: core.jnum(v, "sensitivity", d.sensitivity)
+        fov: core.jnum(v, "fov", d.fov)
+        master_volume: core.jnum(v, "masterVolume", d.master_volume)
+        music_volume: core.jnum(v, "musicVolume", d.music_volume)
+        sfx_volume: core.jnum(v, "sfxVolume", d.sfx_volume)
+        invert_y: core.jbool(v, "invertY", d.invert_y)
+        render_scale: core.jnum(v, "renderScale", d.render_scale)
+        bodycam: core.jbool(v, "bodycam", d.bodycam)
+        motion: core.jnum(v, "motion", d.motion)
+        gore: core.jbool(v, "gore", d.gore)
+        hdr: core.jbool(v, "hdr", d.hdr)
+        show_fps: core.jbool(v, "showFps", d.show_fps)
+    }
+}
+/// true when the player chose a preset before (or the address names one)
+pub fn has_settings() -> bool needs { host.Js } { host.query("q").is_some() || host.store_get("da.settings").is_some() }
+
+pub fn save_settings(s: core.Settings) needs { host.Js } {
+    host.Js.store_set("da.settings", "{\"quality\":\"${s.quality.name()}\",\"sensitivity\":${core.jf(s.sensitivity)},\"fov\":${core.jf(s.fov)},\"masterVolume\":${core.jf(s.master_volume)},\"musicVolume\":${core.jf(s.music_volume)},\"sfxVolume\":${core.jf(s.sfx_volume)},\"invertY\":${s.invert_y},\"renderScale\":${core.jf(s.render_scale)},\"bodycam\":${s.bodycam},\"motion\":${core.jf(s.motion)},\"gore\":${s.gore},\"hdr\":${s.hdr},\"showFps\":${s.show_fps}}")
+}

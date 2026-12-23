@@ -1,0 +1,588 @@
+/// Walking: routes, crowds, ledges, falling. Port of the traversal and per-frame parts of src/zombies/system.ts.
+namespace zombies
+
+// ───────────────────────── traversal ─────────────────────────
+
+/// climbs, drops, vaults over a barrier, squeezes through a bent grille or tumbles out of a window
+fn Zed.traverse(mut z: Zed, mut e: Env, kind: physics.LinkKind, from: core.V3, to: core.V3, via: physics.Via) {
+    z.slip = .None
+    z.via = physics.Via.Ledge
+    let dir_x = to.x - from.x
+    let dir_z = to.z - from.z
+    z.set(St.Link)
+    z.link = .Some(physics.Link { kind, from, to, via })
+    z.from = z.body.pos
+    z.to = to
+    let yaw = yaw_to(dir_x, dir_z)
+    z.t_at = yaw
+    if via != physics.Via.Ledge {
+        let d = core.hypot2(dir_x, dir_z)
+        z.via = via
+        let w: u32 = if via == physics.Via.Window && !z.crawl { e.a.window_out } else { NONE }
+        let v = core.clamp(z.cur_speed(e.speed_scale), 1.2, 4.0)
+        if w != NONE {
+            let r: f32 = if z.def.run { 1.8 } else { 1.35 }
+            z.body.action(w, r, 0.2, 0.3, false)
+            z.dur = e.a.clips.clip(w).dur / r - 0.1
+        } else {
+            z.dur = d / (if via == physics.Via.Vault { core.maxf(2.2, v) } else { v * 0.8 })
+            z.body.reach_w = 0.0
+        }
+        z.airborne = via == physics.Via.Vault
+        return
+    }
+    if z.age < 0.05 { z.from = from }
+    z.airborne = true
+    if kind == physics.LinkKind.Climb {
+        let c: u32 = if e.a.clips.climb.is_empty() { NONE } else { e.a.clips.climb[0] }
+        let rate: f32 = if z.def.run { 1.9 } else { if z.kind == core.ZombieKind.Crawler { 1.5 } else { 1.3 } }
+        if c == NONE {
+            z.dur = 1.7 / rate
+            z.body.reach_w = 1.0
+            return
+        }
+        z.dur = e.a.clips.clip(c).dur / rate
+        z.body.action(c, rate, 0.15, 0.25, false)
+        let n = e.a.clips.clip(c).root_motion.len()
+        if n > 10 {
+            let l = e.a.clips.clip(c).root_motion[n - 2] * z.body.scale
+            let x = to.x + yaw.sin() * l
+            let q = to.z + yaw.cos() * l
+            z.slip = .Some(core.v3(z.body.pos.x - x, 0.0, z.body.pos.z - q))
+            z.from.x = x
+            z.from.z = q
+            if z.age < 0.05 {
+                z.slip = .Some(core.ZERO)
+                z.body.pos = z.from
+                z.body.yaw = yaw
+            }
+        }
+    } else {
+        z.vy = if z.def.run { 1.6 } else { 0.4 }
+        z.dur = 0.25 + (2.0 * core.maxf(0.1, from.y - to.y) / 9.81).sqrt()
+    }
+}
+
+/// eased step from a to e
+@inline fn ease(t: f32, a: f32, b: f32) -> f32 {
+    let k = core.clamp01((t - a) / (b - a))
+    k * k * (3.0 - 2.0 * k)
+}
+
+fn Zed.do_link(mut z: Zed, mut e: Env, mut cx: sim.Ctx, dt: f32) {
+    let .Some(l) = z.link else {
+        z.set(St.Move)
+        return
+    }
+    let t = z.t / z.dur
+    z.body.yaw += zbody.wrap_pi(z.t_at - z.body.yaw) * core.minf(1.0, dt * 9.0)
+    z.sp = 0.0
+    if z.via != physics.Via.Ledge {
+        let k = core.minf(1.0, t)
+        let vault = z.via == physics.Via.Vault
+        if z.via == physics.Via.Window && z.body.act != NONE {
+            let c = e.a.clips.clip(z.body.act)
+            let a = zbody.root_at(c, z.body.a_phase)
+            let b = zbody.root_at(c, 1.0)
+            let f = core.clamp01(a.z / (if b.z != 0.0 { b.z } else { 1.0 }))
+            z.body.pos = z.from.lerp(z.to, f)
+        } else {
+            let sm = k * k * (3.0 - 2.0 * k)
+            let q = (k - 0.5) / 0.3
+            let h: f32 = if vault { 0.95 * core.maxf(0.0, 1.0 - q * q) } else { 0.0 }
+            z.body.pos = core.v3(core.lerp(z.from.x, z.to.x, k), core.lerp(z.from.y, z.to.y, sm) + h, core.lerp(z.from.z, z.to.z, k))
+            z.body.lean = (if vault { 0.75 } else { 0.85 }) * (k * core.PI).sin()
+            z.body.play(e.a.clips, z.loco, 0.28)
+            z.body.rate = 1.1
+        }
+        z.gy = z.body.pos.y
+        if t >= 1.0 {
+            z.body.lean = 0.0
+            z.via = physics.Via.Ledge
+            z.land(mut e, mut cx, 0.0)
+        }
+        return
+    }
+    if l.kind == physics.LinkKind.Climb {
+        let fy: f32 = 0.0
+        let fh: f32 = 0.0
+        let rows: u64 = if e.a.clips.climb.is_empty() { 0 } else { e.a.clips.clip(e.a.clips.climb[0]).root_motion.len() / 5 }
+        if rows > 2 {
+            let m = e.a.clips.clip(e.a.clips.climb[0]).root_motion.view_of()
+            let end = (rows - 1) * 5
+            let at = core.minf(1.0, t) * m[end]
+            let i: u64 = 0
+            while i < rows - 2 && m[(i + 1) * 5] < at { i += 1 }
+            let a = i * 5
+            let b = a + 5
+            let span = m[b] - m[a]
+            let f = core.minf(1.0, (at - m[a]) / (if span != 0.0 { span } else { 1.0 }))
+            fy = core.lerp(m[a + 2], m[b + 2], f) / (if m[end + 2] != 0.0 { m[end + 2] } else { 1.0 })
+            fh = core.lerp(m[a + 3], m[b + 3], f) / (if m[end + 3] != 0.0 { m[end + 3] } else { 1.0 })
+        } else {
+            fy = 0.32 * ease(t, 0.08, 0.32) + 0.68 * ease(t, 0.38, 0.82)
+            fh = 0.25 * ease(t, 0.0, 0.3) + 0.75 * ease(t, 0.6, 1.0)
+            z.body.lean = 1.1 * ease(t, 0.3, 0.6) * (1.0 - ease(t, 0.75, 1.0))
+            z.body.reach = core.v3(z.to.x + z.fx() * 0.4, z.to.y + 0.1, z.to.z + z.fz() * 0.4)
+            z.body.reach_w = 1.0 - ease(t, 0.7, 0.95)
+        }
+        z.body.pos = core.v3(core.lerp(z.from.x, z.to.x, fh), core.lerp(z.from.y, z.to.y, fy), core.lerp(z.from.z, z.to.z, fh))
+        if z.slip is .Some(o) {
+            let k = core.maxf(0.0, 1.0 - z.t / 0.4)
+            z.body.pos = z.body.pos.mad(o, k * k * (3.0 - 2.0 * k))
+        }
+        if t >= 1.0 { z.land(mut e, mut cx, 0.0) }
+    } else {
+        z.vy -= 9.81 * dt
+        let f = core.minf(1.0, z.t / core.maxf(0.3, z.dur))
+        z.body.pos = core.v3(core.lerp(z.from.x, z.to.x, f), z.body.pos.y + z.vy * dt, core.lerp(z.from.z, z.to.z, f))
+        z.body.lean = -0.15
+        if z.body.pos.y <= z.to.y && z.vy < 0.0 || z.t > 2.5 {
+            z.body.pos.y = z.to.y
+            let v = 0.0 - z.vy
+            z.land(mut e, mut cx, v)
+        }
+    }
+}
+
+fn Zed.land(mut z: Zed, mut e: Env, mut cx: sim.Ctx, speed: f32) {
+    z.body.pos = z.to
+    z.gy = z.to.y
+    z.link = .None
+    z.airborne = false
+    z.body.lean = 0.0
+    z.body.reach_w = 0.0
+    z.vy = 0.0
+    z.set(St.Move)
+    if speed <= 1.5 { return }
+    cx.push(core.Event.BodyFall { pos: z.body.pos, speed: speed * 0.5, surface: core.Surface.Concrete })
+    let fx = z.fx()
+    let fz = z.fz()
+    if z.kind != core.ZombieKind.Runner && speed > 3.0 && cx.rng.next() < 0.28 {
+        z.knock(mut e, mut cx, fx * 1.6, fz * 1.6, 0.3, 0.3)
+        return
+    }
+    z.body.off_v.y -= core.minf(3.0, speed * 0.75)
+    z.body.kick(zbody.C_SPINE, fz * 2.0, 0.0, 0.0 - fx * 2.0)
+    if e.a.drop_land != NONE && !z.crawl { z.body.action(e.a.drop_land, 1.25, 0.05, 0.25, false) }
+}
+
+// ───────────────────────── walking ─────────────────────────
+
+fn Zed.cur_speed(z: Zed, scale: f32) -> f32 {
+    z.speed * z.spd * scale * (if z.buff > 0.0 { 1.4 } else { 1.0 }) * (if z.crawl && z.kind != core.ZombieKind.Crawler { 0.55 } else { 1.0 }) * (1.0 - z.limp * 0.5)
+}
+/// turns towards the player
+fn Zed.face(mut z: Zed, cx: sim.Ctx, dt: f32, k: f32) {
+    let a = yaw_to(cx.player.pos.x - z.body.pos.x, cx.player.pos.z - z.body.pos.z)
+    let d = zbody.wrap_pi(a - z.body.yaw)
+    let w = core.clamp(d * 5.0, 0.0 - z.def.turn, z.def.turn) * k
+    z.wv += (w - z.wv) * core.minf(1.0, dt * 8.0)
+    z.body.yaw += z.wv * dt
+}
+
+/// where it wants to go; None when it has begun to climb or drop
+fn Zed.steer(mut z: Zed, mut e: Env, mut cx: sim.Ctx, dt: f32) -> Option<zbody.Xz> {
+    let p = z.body.pos
+    let dx = cx.player.pos.x - p.x
+    let dz = cx.player.pos.z - p.z
+    let d: f32 = if z.dist != 0.0 { z.dist } else { 0.01 }
+    z.nav_t -= dt
+    if z.nav_t <= 0.0 {
+        z.nav_t = 0.1 + cx.rng.next() * 0.06
+        if cx.nav.sample(p) is .Some(s) {
+            z.ndx = s.dir_x
+            z.ndz = s.dir_z
+            z.ndist = s.dist
+            z.link = s.link
+        } else {
+            z.ndx = dx / d
+            z.ndz = dz / d
+            z.ndist = d
+            z.link = .None
+        }
+    }
+    let wx = z.ndx
+    let wz = z.ndz
+    if z.los && (cx.player.pos.y - p.y).abs() < 0.6 && z.ndist < d * 1.2 + 0.8 && d < 6.0 {
+        wx = dx / d
+        wz = dz / d
+    }
+    if z.link is .Some(l) {
+        let lx = l.from.x - p.x
+        let lz = l.from.z - p.z
+        let ld = core.hypot2(lx, lz)
+        if ld < 0.38 {
+            if e.take_ledge(l) {
+                z.traverse(mut e, l.kind, l.from, l.to, l.via)
+                return .None
+            }
+            wx = 0.0
+            wz = 0.0
+        } else {
+            wx = lx / ld
+            wz = lz / ld
+        }
+    } else {
+        // flank / wander noise away from the player so a group spreads instead of forming a file
+        if z.ndist > 2.5 {
+            let a = (z.flank * 0.38 + zbody.noise1(e.time * 0.23, z.seed) * 0.42) * core.minf(1.0, (z.ndist - 2.5) / 4.0)
+            let c = a.cos()
+            let s = a.sin()
+            let ax = wx * c + wz * s
+            let az = wz * c - wx * s
+            if cx.nav.walkable(p.x + ax * 0.9, p.z + az * 0.9) {
+                wx = ax
+                wz = az
+            }
+        }
+    }
+    .Some(zbody.Xz { x: wx, z: wz })
+}
+
+/// true when nobody has used this ledge a moment ago; then it is taken
+fn Env.take_ledge(mut e: Env, l: physics.Link) -> bool {
+    let x = (l.from.x * 4.0).to_i32()
+    let z = (l.from.z * 4.0).to_i32()
+    let wait: f64 = if l.kind == physics.LinkKind.Climb { 1.15 } else { 0.45 }
+    for i in 0..e.busy.len() {
+        if e.busy[i].x == x && e.busy[i].z == z {
+            if e.time - e.busy[i].at <= wait { return false }
+            e.busy[i].at = e.time
+            return true
+        }
+    }
+    e.busy.push(Busy { x, z, at: e.time })
+    true
+}
+
+/// separation from the neighbours, and how much of its speed the queue ahead leaves it (`q`)
+@derive(Copy)
+struct Crowd { x: f32, z: f32, q: f32 }
+fn Zombies.crowd(s: Zombies, i: u64, wx: f32, wz: f32) -> Crowd {
+    let p = s.zs[i].body.pos
+    let ndist = s.zs[i].ndist
+    let sp = core.maxf(0.3, s.zs[i].sp)
+    let r = Crowd { x: 0.0, z: 0.0, q: 1.0 }
+    let gx = grid(p.x)
+    let gz = grid(p.z)
+    for a in 0i32..3 {
+        for b in 0i32..3 {
+            let o = s.e.head[cell(gx + a - 1, gz + b - 1)]
+            while o >= 0 {
+                let k = o.to_u64()
+                o = s.e.next[k]
+                if k == i { continue }
+                let n = s.zs[k]
+                if (n.body.pos.y - p.y).abs() > 1.2 { continue }
+                let ex = p.x - n.body.pos.x
+                let ez = p.z - n.body.pos.z
+                let e2 = ex * ex + ez * ez
+                if e2 > 1.44 || e2 < 0.000001 { continue }
+                let e = e2.sqrt()
+                let f = (1.2 - e) / 1.2
+                r.x += ex / e * f
+                r.z += ez / e * f
+                let ah = 0.0 - (ex * wx + ez * wz) / e
+                if ah > 0.55 && n.ndist < ndist && n.st != St.Down {
+                    r.q = core.minf(r.q, core.maxf(if n.sp > 0.3 { n.sp / sp } else { 0.0 }, (e - 0.62) / 0.5))
+                }
+            }
+        }
+    }
+    r
+}
+
+fn Zombies.do_move(mut s: Zombies, mut cx: sim.Ctx, i: u64, dt: f32, engaged: u32) {
+    let .Some(w) = s.zs[i].steer(mut s.e, mut cx, dt) else { return }
+    let c = s.crowd(i, w.x, w.z)
+    let charging = s.zs[i].charge > 0.0
+    if charging {
+        s.zs[i].charge -= dt
+        let p = s.zs[i].body.pos
+        for o in 0..s.zs.len() {
+            if o == i || s.zs[o].dead || s.zs[o].kind == core.ZombieKind.Brute || s.zs[o].st == St.Down { continue }
+            let q = s.zs[o].body.pos
+            if core.hypot2(q.x - p.x, q.z - p.z) < 0.85 { s.zs[o].knock(mut s.e, mut cx, (q.x - p.x) * 5.0, (q.z - p.z) * 5.0, 0.9, 0.3) }
+        }
+        if s.zs[i].charge <= 0.0 { s.zs[i].charge_cd = cx.rng.range(6.0, 11.0) }
+    }
+    s.zs[i].drive(mut s.e, mut cx, dt, engaged, w, c, charging)
+}
+
+fn Zed.drive(mut z: Zed, mut e: Env, mut cx: sim.Ctx, dt: f32, engaged: u32, w0: zbody.Xz, c: Crowd, charging: bool) {
+    let pl = cx.player
+    let dx = pl.pos.x - z.body.pos.x
+    let dz = pl.pos.z - z.body.pos.z
+    let d: f32 = if z.dist != 0.0 { z.dist } else { 0.01 }
+    let dy = (pl.pos.y - z.body.pos.y).abs()
+    let tx = w0.x + c.x * 0.9
+    let tz = w0.z + c.z * 0.9
+    let tl = core.hypot2(tx, tz)
+    if tl > 0.001 {
+        tx /= tl
+        tz /= tl
+    }
+    // hold ring: only a few can reach the player at once, the rest press in behind
+    let r0 = z.def.reach + 0.32
+    let stop: f32 = if engaged >= 4 { 1.9 } else { if z.crawl { 0.8 } else { 1.05 } }
+    let sp = z.cur_speed(e.speed_scale) * core.clamp01(c.q)
+    if d < 6.0 { sp *= 0.92 + 0.16 * zbody.noise1(e.time * 0.8, z.seed + 5) }
+    if d < stop + 0.5 && dy < 1.2 && z.link.is_none() { sp *= core.clamp01((d - stop) / 0.5) }
+    if z.def.run && z.ndist > 14.0 && !z.aggro { sp = core.minf(sp, 1.4) }
+    if tl < 0.001 { sp = 0.0 }
+    if charging {
+        sp = 4.6 * z.spd
+        let see = dy < 1.0 && z.los
+        tx = if see { dx / d } else { w0.x }
+        tz = if see { dz / d } else { w0.z }
+    }
+    let er: f32 = if tl > 0.001 { zbody.wrap_pi(yaw_to(tx, tz) - z.body.yaw) } else { 0.0 }
+    let near: f32 = if d < 2.0 { zbody.wrap_pi(yaw_to(dx, dz) - z.body.yaw) } else { er }
+    let mt = z.def.turn * (if z.charge > 0.0 { 0.5 } else { 1.0 })
+    let w = core.clamp((if d < 2.0 && z.link.is_none() { near } else { er }) * 4.2, 0.0 - mt, mt)
+    z.wv += (w - z.wv) * core.minf(1.0, dt * (if z.def.run { 9.0 } else { 5.5 }))
+    z.body.yaw += z.wv * dt
+    sp *= core.maxf(0.12, er.cos())
+    z.sp += core.clamp(sp - z.sp, 0.0 - z.def.acc * 2.2 * dt, z.def.acc * dt)
+    z.body.lean = core.clamp((sp - z.sp) * 0.12 + (if z.def.run { 0.06 } else { 0.0 }) + (if z.charge > 0.0 { 0.25 } else { 0.0 }), -0.1, 0.35)
+    z.body.roll = core.clamp(0.0 - z.wv * z.sp * 0.05, -0.22, 0.22)
+    z.vx = (z.fx() * 0.72 + tx * (1.0 - 0.72)) * z.sp
+    z.vz = (z.fz() * 0.72 + tz * (1.0 - 0.72)) * z.sp
+    z.slide(mut e, mut cx, dt)
+    z.gait(mut e, mut cx, dt)
+    if z.halted(mut e, mut cx, dt, d, c.q) { return }
+    let reach: f32 = if z.crawl || !z.los { 0.0 } else { core.clamp01((3.6 - d) / 1.8) * z.reach_k }
+    z.body.reach_w = reach
+    z.body.reach = core.v3(pl.eye.x, pl.eye.y - 0.12, pl.eye.z)
+    if !pl.alive || z.link.is_some() || dy > 1.3 { return }
+    let ea = zbody.wrap_pi(yaw_to(dx, dz) - z.body.yaw).abs()
+    if z.kind == core.ZombieKind.Screamer && z.scream_cd <= 0.0 && z.los && d < 15.0 && d > 2.0 {
+        z.scream_cd = cx.rng.range(11.0, 16.0)
+        z.hit_done = false
+        z.set(St.Scream)
+        z.dur = 2.0
+        if !e.a.clips.scream.is_empty() {
+            let k = e.a.clips.scream[0]
+            z.dur = e.a.clips.clip(k).dur
+            z.body.action(k, 1.0, 0.15, 0.3, false)
+        }
+        return
+    }
+    if z.kind == core.ZombieKind.Brute && z.charge <= 0.0 && z.charge_cd <= 0.0 && z.los && d > 3.5 && d < 11.0 && ea < 0.4 {
+        z.charge = 2.6
+        z.voice(mut e, mut cx, core.Voice.Scream, true)
+    }
+    let can_lunge = (z.def.run || z.kind == core.ZombieKind.Burning) && d > 1.9 && d < 3.3 && z.sp > 2.0 || z.kind == core.ZombieKind.Crawler && d > 1.1 && d < 2.3
+    if z.cd <= 0.0 && z.los && ea < 0.6 && (d < r0 || can_lunge && cx.rng.next() < dt * 5.0) && (engaged < 4 || d < 1.2) { z.start_attack(mut e, mut cx, d > r0) }
+}
+
+/// No progress for a while and nobody in front: wedged on a prop. Squeezes along the route to the next free spot.
+fn Zed.halted(mut z: Zed, mut e: Env, mut cx: sim.Ctx, dt: f32, d: f32, q: f32) -> bool {
+    let b = z.body.pos
+    if core.hypot2(b.x - z.halt_x, b.z - z.halt_z) > 0.45 {
+        z.halt_x = b.x
+        z.halt_z = b.z
+        z.halt_t = 0.0
+        if z.halt_n > 0.0 { z.halt_n = core.maxf(0.0, z.halt_n - 0.25) }
+        return false
+    }
+    if z.st != St.Move || d < 2.6 && z.los || q < 0.3 { return false }
+    z.halt_t += dt
+    if z.halt_t < 3.5 { return false }
+    z.halt_t = 1.5
+    z.halt_n += 1.0
+    let here = core.v3(b.x, z.gy, b.z)
+    let p = here
+    for i in 0u32..16 {
+        let .Some(s) = cx.nav.sample(p) else { break }
+        if s.link.is_some() && i > 0 { break }
+        p.x += s.dir_x * 0.25
+        p.z += s.dir_z * 0.25
+        if i.to_f32() < 2.0 + z.halt_n || !cx.nav.walkable(p.x, p.z) { continue }
+        let .Some(y) = cx.phys.ground_height(p.x, p.z, z.gy + 0.5) else { continue }
+        if (y - z.gy).abs() > 0.45 { continue }
+        let at = core.v3(p.x, y, p.z)
+        let c = cx.phys.move_capsule(at, 0.27, if z.crawl { 0.6 } else { 1.6 }, core.ZERO, 0.42).pos
+        if core.hypot2(c.x - p.x, c.z - p.z) > 0.06 { continue }
+        z.traverse(mut e, physics.LinkKind.Drop, here, at, physics.Via.Gate)
+        return true
+    }
+    if z.halt_n > 3.0 && z.dist > 6.0 {
+        if near_floor(cx, here) is .Some(f) {
+            z.traverse(mut e, physics.LinkKind.Drop, here, f, physics.Via.Gate)
+            return true
+        }
+    }
+    false
+}
+
+/// picks the loop and its rate for the speed it really has
+fn Zed.gait(mut z: Zed, mut e: Env, mut cx: sim.Ctx, dt: f32) {
+    let sp = core.hypot2(z.vx, z.vz)
+    let moving = sp > (if z.body.base == z.idle { 0.16 } else { 0.07 })
+    z.still_t = if moving { 0.0 } else { z.still_t + dt }
+    let c = z.crawl_c
+    if !z.crawl {
+        if z.still_t > 0.25 { c = z.idle } else {
+            if z.charge > 0.0 && !e.a.clips.run.is_empty() { c = e.a.clips.run[0] } else {
+                let f: f32 = if z.def.run && z.body.base == z.slow { 2.3 } else { 1.7 }
+                c = if z.def.run && sp < f { z.slow } else { z.loco }
+                let k = z.seed.to_u64()
+                if z.limp > 0.4 && !z.def.run && !e.a.clips.limp.is_empty() { c = e.a.clips.limp[k % e.a.clips.limp.len()] }
+                if z.buff > 0.0 && !z.def.run && sp > 2.0 && !e.a.clips.run.is_empty() { c = e.a.clips.run[k % e.a.clips.run.len()] }
+            }
+        }
+    }
+    z.body.play(e.a.clips, c, if c == z.idle || z.body.base == z.idle { 0.35 } else { 0.28 })
+    let fw = z.vx * z.fx() + z.vz * z.fz()
+    let cs = e.a.clips.clip(c).speed
+    z.body.rate = if cs > 0.05 && c != z.idle { core.clamp(fw / (cs * z.body.scale), -1.0, if z.crawl { 3.6 } else { 2.1 }) } else { 1.0 }
+    if z.crawl && sp < 0.05 { z.body.rate = 0.12 }
+    z.steps(mut e, mut cx)
+}
+
+/// footsteps, where the clip plants a foot
+fn Zed.steps(mut z: Zed, mut e: Env, mut cx: sim.Ctx) {
+    let c = z.body.base
+    if c == z.idle || c == NONE || core.hypot2(z.vx, z.vz) < 0.15 { return }
+    let s = e.a.clips.clip(c).stance_at(z.body.phase)
+    let up = s & (z.step_k ^ 3)
+    z.step_k = s
+    if up == 0 || z.dist > 16.0 { return }
+    let left = up & 1 == 1
+    let role = e.a.bodies[z.bd].rig.role
+    let v = z.body.node(if left { role.foot_l } else { role.foot_r })
+    let y = z.body.pos.y
+    let wet = e.in_water(cx, v.x, v.z, y)
+    cx.push(core.Event.ZombieStep { id: z.id, pos: core.v3(v.x, y, v.z), surface: if wet { core.Surface.Water } else { e.surf }, heavy: z.kind == core.ZombieKind.Brute })
+    if wet { cx.engine.emit(core.Fx.Splash, core.v3(v.x, e.wet_y, v.z), core.FxOpts { scale: if z.def.run { 0.6 } else { 0.3 } }) }
+    if z.limp > 0.3 && (up == 1) == (z.leg_hp[0] < z.leg_hp[1]) {
+        z.body.off_v.y -= 0.9 * z.limp
+        z.body.kick(zbody.C_SPINE, 0.0, 0.0, if left { z.limp } else { 0.0 - z.limp })
+    }
+}
+
+/// nearest standable point around a bad position
+fn near_floor(cx: sim.Ctx, p: core.V3) -> Option<core.V3> {
+    for i in 1u32..16 {
+        let r = i.to_f32() * 0.25
+        for k in 0u32..12 {
+            let a = k.to_f32() * 0.5236
+            let x = p.x + a.cos() * r
+            let z = p.z + a.sin() * r
+            if !cx.nav.walkable(x, z) { continue }
+            if cx.phys.ground_height(x, z, p.y + 1.0) is .Some(y) && (y - p.y).abs() < 1.3 { return .Some(core.v3(x, y, z)) }
+        }
+    }
+    .None
+}
+
+/// integrates the root with world collision and knock velocity
+fn Zed.slide(mut z: Zed, mut e: Env, mut cx: sim.Ctx, dt: f32) {
+    let f = (-5.5 * dt).exp()
+    let gp: f32 = if z.st == St.Move && z.body.base != NONE { e.a.clips.clip(z.body.base).pace_at(z.body.phase) } else { 1.0 }
+    let dx = (z.vx * gp + z.kx) * dt
+    let dz = (z.vz * gp + z.kz) * dt
+    let ol = core.hypot2(z.ox, z.oz)
+    let oc: f32 = if ol > 0.09 { 0.09 / ol } else { 1.0 }
+    dx += z.ox * oc
+    dz += z.oz * oc
+    z.ox = 0.0
+    z.oz = 0.0
+    if z.body.rdx != 0.0 || z.body.rdz != 0.0 {
+        if z.st != St.Move && z.st != St.Dead && !(z.lunge_v > 0.0) {
+            dx += z.body.rdx
+            dz += z.body.rdz
+        }
+        z.body.rdx = 0.0
+        z.body.rdz = 0.0
+    }
+    z.kx *= f
+    z.kz *= f
+    if z.st != St.Move && z.st != St.Attack {
+        z.vx *= f
+        z.vz *= f
+    }
+    if dx * dx + dz * dz < 1.0e-9 && z.still_t > 0.5 { return }
+    let r = cx.phys.move_capsule(core.v3(z.body.pos.x, z.gy, z.body.pos.z), 0.27, if z.crawl { 0.6 } else { 1.6 }, core.v3(dx, -3.2 * dt, dz), 0.42)
+    e.surf = r.surface
+    let p = r.pos
+    if r.grounded {
+        z.off_t = 0.0
+        if e.frame % 8 == z.seed.to_u64() % 8 && cx.nav.walkable(p.x, p.z) { z.good = .Some(p) }
+    } else {
+        z.off_t += dt
+        if z.off_t > 0.35 && cx.phys.ground_height(p.x, p.z, p.y + 0.3).is_none() {
+            // squeezed out of the world: back to the last safe spot
+            if z.good.is_none() { z.good = near_floor(cx, z.from0) }
+            if z.good is .Some(g) {
+                z.body.pos = g
+                z.gy = g.y
+                z.off_t = 0.0
+                return
+            }
+        }
+        if cx.phys.ground_height(p.x, p.z, z.gy + 0.3) is .Some(g) && z.gy - g > 0.7 {
+            let from = core.v3(z.body.pos.x, z.gy, z.body.pos.z)
+            let to = core.v3(p.x + z.fx() * 0.35, g, p.z + z.fz() * 0.35)
+            z.traverse(mut e, physics.LinkKind.Drop, from, to, physics.Via.Ledge)
+            return
+        }
+    }
+    z.body.pos.x = p.x
+    z.body.pos.z = p.z
+    z.gy = p.y
+    z.body.pos.y += (z.gy - z.body.pos.y) * core.minf(1.0, dt * 13.0)
+    if (z.body.pos.y - z.gy).abs() > 0.5 { z.body.pos.y = z.gy }
+}
+
+/// pushes overlapping bodies apart; the next slide() applies it through world collision
+fn Zombies.overlap(mut s: Zombies, cx: sim.Ctx) {
+    let pl = cx.player.pos
+    for i in 0..s.zs.len() {
+        if s.zs[i].dead || !s.zs[i].pushy() { continue }
+        let b = s.zs[i].body.pos
+        let brute = s.zs[i].kind == core.ZombieKind.Brute
+        let wa: f32 = if brute { 0.15 } else { 1.0 }
+        let px: f32 = 0.0
+        let pz: f32 = 0.0
+        let gx = grid(b.x)
+        let gz = grid(b.z)
+        for ka in 0i32..3 {
+            for la in 0i32..3 {
+                let o = s.e.head[cell(gx + ka - 1, gz + la - 1)]
+                while o >= 0 {
+                    let k = o.to_u64()
+                    o = s.e.next[k]
+                    if k <= i || !s.zs[k].pushy() { continue }
+                    let n = s.zs[k].body.pos
+                    if (n.y - b.y).abs() > 1.2 { continue }
+                    let dx = n.x - b.x
+                    let dz = n.z - b.z
+                    let nb = s.zs[k].kind == core.ZombieKind.Brute
+                    let lim: f32 = if brute || nb { 0.76 } else { 0.58 }
+                    let d2 = dx * dx + dz * dz
+                    if d2 >= lim * lim || d2 < 1.0e-8 { continue }
+                    let d = d2.sqrt()
+                    let wb: f32 = if nb { 0.15 } else { 1.0 }
+                    let m = (lim - d) * 0.55 / (wa + wb) * 1.4 / d
+                    px -= dx * m * wa
+                    pz -= dz * m * wa
+                    s.zs[k].ox += dx * m * wb
+                    s.zs[k].oz += dz * m * wb
+                }
+            }
+        }
+        let dx = b.x - pl.x
+        let dz = b.z - pl.z
+        let d = core.hypot2(dx, dz)
+        if d < 0.62 && d > 0.0001 && (b.y - pl.y).abs() < 1.4 {
+            px += dx / d * (0.62 - d) * 0.5
+            pz += dz / d * (0.62 - d) * 0.5
+        }
+        s.zs[i].ox += px
+        s.zs[i].oz += pz
+    }
+}
+@inline fn Zed.pushy(z: Zed) -> bool { z.st != St.Down && z.st != St.Fall && z.st != St.Link }

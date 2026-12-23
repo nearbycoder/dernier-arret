@@ -1,0 +1,280 @@
+/// Station soundscape: room beds, positioned emitters taken from the level (the nearest are live), sparse random events.
+/// Port of src/audio/ambience.ts. Every random draw happens in the order of the TypeScript.
+namespace audio
+
+struct BedDef { key: str, zones: [f64; 5], level: f64 }
+priv const BEDS: [BedDef; 5] = [
+    BedDef { key: "tone_hall", zones: [1.0, 0.4, 0.15, 0.25, 0.8], level: -39.0 }
+    BedDef { key: "tone_tunnel", zones: [0.25, 1.0, 0.1, 0.1, 0.3], level: -36.0 }
+    BedDef { key: "corridor_tone", zones: [0.1, 0.1, 1.0, 0.1, 0.0], level: -38.0 }
+    BedDef { key: "rain_open", zones: [0.22, 0.05, 0.02, 0.1, 1.0], level: -30.0 }
+    BedDef { key: "wind_shaft", zones: [0.1, 0.5, 0.12, 0.05, 0.6], level: -41.0 }
+]
+@derive(Copy, Eq)
+enum Hum { FireBig, FireSmall, Flies, FluoroA, FluoroB, RainDrip, TrainHum, WaterFlow }
+fn Hum.key(h: Hum) -> view str {
+    match h { .FireBig => "fire_big", .FireSmall => "fire_small", .Flies => "flies", .FluoroA => "fluoro_a", .FluoroB => "fluoro_b", .RainDrip => "rain_drip", .TrainHum => "train_hum", .WaterFlow => "water_flow" }
+}
+fn Hum.index(h: Hum) -> u64 {
+    match h { .FireBig => 0, .FireSmall => 1, .Flies => 2, .FluoroA => 3, .FluoroB => 4, .RainDrip => 5, .TrainHum => 6, .WaterFlow => 7 }
+}
+/// a sound that belongs to a place; `voice` is 0 while it is out of earshot
+@derive(Copy)
+struct Source { key: Hum, pos: core.V3, level: f64, ref_m: f64, range: f64, flick: bool = false, voice: u32 = 0 }
+@derive(Copy)
+struct Scored { score: f64, at: u64 }
+
+struct Ambience {
+    beds: [u32; 5] = [0; 5]
+    sources: Vec<Source> = []
+    drips: Vec<core.V3> = []
+    arcs: Vec<core.V3> = []
+    lamps: Vec<core.V3> = []
+    /// when each sparse event is due, by its number; None before the first look
+    next: [Option<f64>; 11] = [.None; 11]
+    tick: f64 = 0.0
+    flick_until: f64 = 0.0
+    scored: Vec<Scored> = []
+    near: Vec<u64> = []
+}
+fn Ambience.add(mut a: Ambience, key: Hum, pos: core.V3, level: f64, ref_m: f64, range: f64, flick: bool) { a.sources.push(Source { key, pos, level, ref_m, range, flick }) }
+/// remembers the place unless an earlier one is closer than `d`
+fn crowded(mut seen: Vec<core.V3>, p: core.V3, d: f64) -> bool {
+    for q in seen { if dist3(p, q) < d { return true } }
+    seen.push(p)
+    false
+}
+fn Ambience.new(l: core.Level, mut rng: core.Rng) -> Ambience {
+    let a = Ambience {}
+    let seen: Vec<core.V3> = []
+    for e in l.emitters {
+        match e.kind {
+            .Fire | .FireOil => { if !crowded(mut seen, e.pos, 2.5) { a.add(Hum.FireBig, e.pos, -25.0, 2.0, 40.0, false) } }
+            .FireSmall => { if !crowded(mut seen, e.pos, 1.5) { a.add(Hum.FireSmall, e.pos, -32.0, 1.0, 16.0, false) } }
+            .Drip => a.drips.push(e.pos)
+            .SparksBroken => a.arcs.push(e.pos)
+            .Flies => a.add(Hum.Flies, e.pos, -38.0, 0.7, 7.0, false)
+            _ => {}
+        }
+    }
+    for x in l.lights {
+        let q = x.light
+        let sick = q.flicker == core.Flicker.Fluoro || q.flicker == core.Flicker.Broken
+        let tube = q.kind == core.LightType.Rect && q.flicker != core.Flicker.Fire && q.flicker != core.Flicker.Pulse && q.color.z > q.color.x * 0.5
+        if tube || sick {
+            a.add(if sick { Hum.FluoroB } else { Hum.FluoroA }, q.pos, if sick { -36.0 } else { -39.0 }, 0.8, 10.0, sick)
+            if sick { a.lamps.push(q.pos) }
+        }
+    }
+    // blueprint fallbacks, so that the station is never mute
+    if !a.has(Hum.FireBig) { a.add(Hum.FireBig, core.v3(0.0, 0.2, 34.0), -25.0, 2.0, 40.0, false) }
+    if !a.has(Hum.FluoroA) && !a.has(Hum.FluoroB) {
+        let four: [core.V3; 4] = [core.v3(-5.4, 3.2, 10.0), core.v3(5.4, 3.2, 0.0), core.v3(-5.4, 3.2, -8.0), core.v3(5.4, 3.2, 22.0)]
+        for p in four {
+            a.add(Hum.FluoroB, p, -37.0, 0.8, 10.0, true)
+            a.lamps.push(p)
+        }
+    }
+    if !a.has(Hum.Flies) { a.add(Hum.Flies, core.v3(9.2, 0.8, 23.5), -38.0, 0.7, 7.0, false) }
+    if a.drips.is_empty() {
+        for i in 0u32..14 {
+            let x = rng.range(-6.5, 6.5)
+            a.drips.push(core.v3(x, 0.0, rng.range(-32.0, 32.0)))
+        }
+    }
+    if a.arcs.is_empty() {
+        a.arcs.push(core.v3(2.6, 1.9, 4.4))
+        a.arcs.push(core.v3(-2.8, 1.6, -9.5))
+        a.arcs.push(core.v3(3.2, 2.4, -14.0))
+    }
+    a.add(Hum.RainDrip, core.v3(0.3, 0.7, -28.0), -27.0, 3.0, 34.0, false)
+    a.add(Hum.RainDrip, core.v3(-2.0, -0.5, -24.0), -33.0, 2.0, 20.0, false)
+    a.add(Hum.TrainHum, core.v3(1.7, 0.3, 11.5), -35.0, 1.6, 16.0, false)
+    a.add(Hum.WaterFlow, core.v3(-1.6, -0.9, -14.0), -37.0, 1.5, 14.0, false)
+    a.add(Hum.WaterFlow, core.v3(1.8, -0.9, -21.0), -37.0, 1.5, 14.0, false)
+    a
+}
+fn Ambience.has(a: Ambience, key: Hum) -> bool {
+    for s in a.sources { if s.key == key { return true } }
+    false
+}
+
+priv const DRIP: u64 = 0
+priv const ARC: u64 = 1
+priv const STARTER: u64 = 2
+priv const GROAN: u64 = 3
+priv const TRAIN: u64 = 4
+priv const SCREAM: u64 = 5
+priv const DEBRIS: u64 = 6
+priv const GATE: u64 = 7
+priv const SETTLE: u64 = 8
+priv const FARSHOTS: u64 = 9
+priv const PA: u64 = 10
+priv const GROANS: [core.V3; 4] = [core.V3 { x: 0.0, y: 1.5, z: -5.0 }, core.V3 { x: 1.7, y: 2.0, z: 11.0 }, core.V3 { x: 0.0, y: 4.0, z: -28.0 }, core.V3 { x: 0.0, y: 3.0, z: 40.0 }]
+priv const FAR_GUNS: [str; 3] = ["far_pistol", "far_rifle", "far_smg"]
+
+fn Voices.rnd(mut v: Voices, a: f64, b: f64) -> f64 { a + (b - a) * v.r() }
+fn Voices.any(mut v: Voices, n: u64) -> u64 { (v.r() * n.to_f64()).to_u64() }
+/// one end of the tunnel or the other
+fn Voices.far(mut v: Voices) -> core.V3 {
+    let z: f32 = if v.r() < 0.5 { -58.0 } else { 58.0 }
+    core.v3(v.rnd(-2.0, 2.0).to_f32(), 1.0, z)
+}
+/// exponential waiting times
+fn Audio.due(mut a: Audio, now: f64, k: u64, mean: f64, first: f64) -> bool {
+    if a.amb.next[k] is .Some(n) {
+        if now < n { return false }
+        a.amb.next[k] = .Some(now - (1.0 - a.v.r() * 0.95).ln() * mean + mean * 0.2)
+        true
+    } else {
+        a.amb.next[k] = .Some(now + first * (0.5 + a.v.r()))
+        false
+    }
+}
+
+fn Audio.amb_update(mut a: Audio, phys: physics.World, alive: u64, phase: core.Phase) needs { host.Js } {
+    let now = host.Js.au_time()
+    if phase == core.Phase.Boot || now < a.amb.tick { return }
+    a.amb.tick = now + 0.12
+    let amb = a.g.amb
+    for k in 0u64..5 {
+        if a.v.at(a.amb.beds[k]) is .Some(i) {
+            let g: f64 = 0.0
+            for z in 0u64..5 { g = g + a.g.weights[z].to_f64() * BEDS[k].zones[z] }
+            if now - a.v.list[i].start > 1.6 { a.v.set_gain(a.amb.beds[k], g, 0.3) }
+        } else { a.amb.beds[k] = a.play(phys, BEDS[k].key, Opts { level: BEDS[k].level, looped: true, bus: amb, prio: 9.0, fade: 1.5, vary: 0.0, vary_db: 0.0 }) }
+    }
+    a.hums(phys, now)
+    // sparse events; the scary ones hold back while you are busy
+    let calm: f64 = if phase == core.Phase.Menu { 0.7 } else { if alive > 7 { 0.0 } else { if alive > 2 { 0.35 } else { 1.0 } } }
+    let e = a.v.eye
+    if a.due(now, DRIP, 0.55, 0.5) {
+        a.amb.near.clear()
+        for i in 0..a.amb.drips.len() { if a.amb.drips[i].dist_xz(e) < 16.0 { a.amb.near.push(i) } }
+        let p = if a.amb.near.is_empty() { a.amb.drips[a.v.any(a.amb.drips.len())] } else { a.amb.drips[a.amb.near[a.v.any(a.amb.near.len())]] }
+        p.y = core.minf(p.y, 0.1)
+        let level = a.v.rnd(-41.0, -34.0)
+        let _ = a.play(phys, "drip", Opts { pos: .Some(p), level, bus: amb, prio: 1.0, vary: 0.18, vary_db: 2.0, max: 5, send: .Some(1.6) })
+    }
+    if a.due(now, ARC, 9.0, 4.0) {
+        let p = a.amb.arcs[a.v.any(a.amb.arcs.len())]
+        let _ = a.play(phys, "arc", Opts { pos: .Some(p), level: -30.0, ref_m: 1.4, bus: amb, prio: 3.0, vary: 0.12, vary_db: 3.0, max: 2 })
+    }
+    if a.due(now, STARTER, 6.0, 3.0) && !a.amb.lamps.is_empty() {
+        let p = a.amb.lamps[a.v.any(a.amb.lamps.len())]
+        let _ = a.play(phys, "starter", Opts { pos: .Some(p), level: -38.0, bus: amb, prio: 1.0, vary: 0.1, vary_db: 3.0, max: 2 })
+    }
+    if a.due(now, GROAN, 26.0, 12.0) && a.v.r() < 0.35 + calm {
+        let p = GROANS[a.v.any(4)]
+        let level = a.v.rnd(-34.0, -28.0)
+        let _ = a.play(phys, "groan", Opts { pos: .Some(p), level, ref_m: 3.0, bus: amb, prio: 4.0, vary: 0.15, max: 1, send: .Some(1.3) })
+    }
+    if a.due(now, TRAIN, 75.0, 25.0) && calm > 0.3 {
+        let p = a.v.far()
+        let _ = a.play(phys, "train_far", Opts { pos: .Some(p), level: -27.0, ref_m: 14.0, bus: amb, prio: 5.0, vary: 0.08, max: 1, send: .Some(0.4), occlude: false })
+        let x = a.v.rnd(-6.0, 6.0).to_f32()
+        let q = core.v3(x, 0.0, e.z + a.v.rnd(-9.0, 9.0).to_f32())
+        let delay = a.v.rnd(6.0, 12.0)
+        let _ = a.play(phys, "debris", Opts { pos: .Some(q), level: -42.0, bus: amb, prio: 1.0, delay, max: 2, vary: 0.2 })
+    }
+    if a.due(now, SCREAM, 48.0, 20.0) && a.v.r() < calm {
+        let p = a.v.far()
+        let level = a.v.rnd(-37.0, -31.0)
+        let _ = a.play(phys, "scream_far", Opts { pos: .Some(p), level, ref_m: 14.0, bus: amb, prio: 4.0, vary: 0.06, max: 1, send: .Some(0.8), occlude: false })
+    }
+    if a.due(now, DEBRIS, 17.0, 8.0) {
+        let x = a.v.rnd(-3.0, 3.0).to_f32()
+        let p = core.v3(x, 0.3, a.v.rnd(-33.0, -22.0).to_f32())
+        let level = a.v.rnd(-39.0, -32.0)
+        let _ = a.play(phys, "debris", Opts { pos: .Some(p), level, ref_m: 1.5, bus: amb, prio: 2.0, vary: 0.2, vary_db: 2.0, max: 2 })
+    }
+    if a.due(now, GATE, 55.0, 30.0) && a.v.r() < calm + 0.2 {
+        let _ = a.play(phys, "gate", Opts { pos: .Some(core.v3(-19.0, 1.2, 0.0)), level: -29.0, ref_m: 2.0, bus: amb, prio: 4.0, vary: 0.08, max: 1, send: .Some(1.2) })
+    }
+    if a.due(now, SETTLE, 40.0, 18.0) {
+        let p = if a.v.r() < 0.6 { core.v3(0.1, 0.5, -4.2) } else { core.v3(1.7, 1.0, 11.5) }
+        let level = a.v.rnd(-36.0, -31.0)
+        let _ = a.play(phys, "car_settle", Opts { pos: .Some(p), level, ref_m: 2.0, bus: amb, prio: 3.0, vary: 0.1, max: 1 })
+    }
+    if a.due(now, FARSHOTS, 95.0, 50.0) && a.v.r() < calm {
+        let n = 2 + a.v.any(4)
+        let k = a.v.any(3)
+        let p = core.v3(a.v.rnd(-3.0, 3.0).to_f32(), 9.0, -28.0)
+        for i in 0..n {
+            let delay = i.to_f64() * a.v.rnd(0.22, 0.5)
+            let _ = a.play(phys, FAR_GUNS[k], Opts { pos: .Some(p), level: -37.0, ref_m: 10.0, bus: amb, prio: 3.0, delay, vary: 0.04, vary_db: 2.0, max: 5, occlude: false })
+        }
+    }
+    if phase == core.Phase.Playing && a.due(now, PA, 85.0, 60.0) && a.v.r() < calm { a.speakers(phys, "pa_idle", 0.0, 1.0) }
+}
+/// the nearest eleven places sound, at most three of a kind
+fn Audio.hums(mut a: Audio, phys: physics.World, now: f64) needs { host.Js } {
+    a.amb.scored.clear()
+    for i in 0..a.amb.sources.len() {
+        let s = a.amb.sources[i]
+        let live = a.v.at(s.voice).is_some()
+        if s.voice != 0 && !live { a.amb.sources[i].voice = 0 }
+        let d = dist3(s.pos, a.v.eye)
+        if d < s.range {
+            // insertion sort: short, and equal scores keep their order
+            let x = Scored { score: d / s.ref_m - (if live { 1.5 } else { 0.0 }), at: i }
+            let k = a.amb.scored.len()
+            a.amb.scored.push(x)
+            while k > 0 && a.amb.scored[k - 1].score > x.score {
+                a.amb.scored[k] = a.amb.scored[k - 1]
+                k -= 1
+            }
+            a.amb.scored[k] = x
+        } else {
+            if live {
+                a.v.stop(s.voice, 0.5)
+                a.amb.sources[i].voice = 0
+            }
+        }
+    }
+    let count: [u32; 8] = [0; 8]
+    for k in 0..a.amb.scored.len() {
+        let i = a.amb.scored[k].at
+        let s = a.amb.sources[i]
+        count[s.key.index()] += 1
+        let on = k < 11 && count[s.key.index()] <= 3
+        if on && s.voice == 0 {
+            let send: f64 = if s.key == Hum.RainDrip { 0.35 } else { 0.6 }
+            a.amb.sources[i].voice = a.play(phys, s.key.key(), Opts { pos: .Some(s.pos), level: s.level, ref_m: s.ref_m, looped: true, bus: a.g.amb, prio: 6.0, fade: 0.5, vary: 0.02, vary_db: 0.5, send: .Some(send) })
+        } else {
+            if !on && s.voice != 0 {
+                a.v.stop(s.voice, 0.5)
+                a.amb.sources[i].voice = 0
+            } else {
+                if s.voice != 0 && s.flick {
+                    let f: f64 = 1.0
+                    if now < a.amb.flick_until { f = if a.v.r() < 0.5 { 2.2 } else { 0.1 } } else { if a.v.r() < 0.06 { f = 0.15 } }
+                    if a.v.at(s.voice) is .Some(q) && now - a.v.list[q].start > 0.7 { a.v.set_gain(s.voice, f, 0.012) }
+                }
+            }
+        }
+    }
+}
+fn Audio.flicker(mut a: Audio, phys: physics.World, strength: f64, sec: f64) needs { host.Js } {
+    a.amb.flick_until = host.Js.au_time() + sec
+    let i: f64 = 0.0
+    while i < 2.0 + strength * 4.0 {
+        let p = if a.amb.lamps.is_empty() { core.v3(0.0, 3.0, a.v.eye.z) } else { a.amb.lamps[a.v.any(a.amb.lamps.len())] }
+        let key = if a.v.r() < 0.5 { "starter" } else { "arc" }
+        let delay = a.v.r() * sec
+        let _ = a.play(phys, key, Opts { pos: .Some(p), level: -30.0 + 6.0 * strength, ref_m: 1.6, bus: a.g.amb, prio: 4.0, delay, vary: 0.12, vary_db: 3.0, max: 5 })
+        i = i + 1.0
+    }
+    if strength > 0.5 {
+        let _ = a.play(phys, "groan", Opts { pos: .Some(core.v3(0.0, 4.0, a.v.eye.z - 8.0)), level: -27.0, ref_m: 4.0, bus: a.g.amb, prio: 5.0, rate: 0.8, max: 2 })
+    }
+}
+/// grit from the ceiling after a blast
+fn Audio.shake(mut a: Audio, phys: physics.World) needs { host.Js } {
+    for i in 0u32..2 {
+        let x = a.v.eye.x + a.v.rnd(-5.0, 5.0).to_f32()
+        let z = a.v.eye.z + a.v.rnd(-6.0, 6.0).to_f32()
+        let delay = a.v.rnd(0.6, 1.8)
+        let _ = a.play(phys, "debris", Opts { pos: .Some(core.v3(x, 0.0, z)), level: -35.0, bus: a.g.amb, prio: 2.0, delay, vary: 0.2, max: 4 })
+    }
+}

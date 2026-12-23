@@ -1,0 +1,5 @@
+Package {
+    name: "physics"
+    src: "."
+    deps: [Dep { name: "core" }, Dep { name: "model" }]
+}

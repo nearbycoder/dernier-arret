@@ -1,0 +1,399 @@
+/// The chest-mounted camera chasing the weapon's aim. Port of src/weapons/bodycam.ts.
+/// Aim = player yaw/pitch (instant) + recoil + hand sway; the lens lags behind it.
+namespace weapons
+
+/// shocks that arrive a moment later
+@derive(Copy)
+enum Shock {
+    /// heel strike travelling through the arms into the gun
+    Step { k: f32, s: f32 }
+    /// recoil reaching the chest
+    Recoil { kick: f32, vib: f32, back: f32, hip: f32 }
+    /// second half of a crouch
+    Crouch { k: f32 }
+}
+@derive(Copy)
+struct Later { t: f64, what: Shock }
+
+/// what the weapon state asks of the body this frame
+@derive(Copy)
+struct Aim {
+    held: bool = false
+    sprint: bool = false
+    reload: f32 = 0.0
+    gun_turn: core.Quat = core.Quat {}
+    sight: f32 = 0.07
+    wall: f32 = 9.0
+    lowered: bool = false
+}
+
+struct Bodycam {
+    aim_q: core.Quat = core.Quat {}
+    cam_q: core.Quat = core.Quat {}
+    cam_pos: core.V3 = core.V3 {}
+    root_pos: core.V3 = core.V3 {}
+    root_q: core.Quat = core.Quat {}
+    fov: f32 = FOV_Y
+    /// how the gun is turned toward the lens at the hip (removed again for ballistics and the weapon light)
+    present: core.Quat = core.Quat {}
+    cy: f32 = 0.0
+    cp: f32 = 0.0
+    vy: f32 = 0.0
+    vp: f32 = 0.0
+    py: f32 = 0.0
+    pp: f32 = 0.0
+    ready: bool = false
+    // camera body
+    c_y: Spring = Spring { w: 17.0, z: 0.5 }
+    c_x: Spring = Spring { w: 13.0, z: 0.6 }
+    c_z: Spring = Spring { w: 15.0, z: 0.6 }
+    c_pitch: Spring = Spring { w: 15.0, z: 0.45 }
+    c_roll: Spring = Spring { w: 11.0, z: 0.5 }
+    c_yaw: Spring = Spring { w: 14.0, z: 0.55 }
+    tilt: Spring = Spring { w: 7.0, z: 0.75 }
+    // gun
+    g_y: Spring = Spring { w: 19.0, z: 0.5 }
+    g_x: Spring = Spring { w: 15.0, z: 0.55 }
+    g_z: Spring = Spring { w: 17.0, z: 0.6 }
+    g_pitch: Spring = Spring { w: 17.0, z: 0.5 }
+    g_yaw: Spring = Spring { w: 15.0, z: 0.55 }
+    g_roll: Spring = Spring { w: 13.0, z: 0.55 }
+    eff: [Spring; 3] = [Spring { w: 9.0, z: 0.7 }, Spring { w: 9.0, z: 0.7 }, Spring { w: 9.0, z: 0.7 }]
+    s_sprint: Spring = Spring { w: 14.0, z: 1.0 }
+    s_retract: Spring = Spring { w: 20.0, z: 1.0 }
+    s_lower: Spring = Spring { w: 15.0, z: 1.0 }
+    eye_y: Spring = Spring { w: 14.0, z: 0.85 }
+    vib: f32 = 0.0
+    vib_t: f64 = 0.0
+    exert: f32 = 0.0
+    sprint_t: f32 = 0.0
+    ads: f32 = 0.0
+    was_crouched: bool = false
+    dist: f32 = 0.0
+    foot: u32 = 0
+    step_seen: f64 = -9.0
+    last_vel: core.V3 = core.V3 {}
+    phase: f64 = 0.0
+    queue: Vec<Later> = []
+}
+
+@inline fn sym(x: f32, m: f32) -> f32 { core.clamp(x, 0.0 - m, m) }
+@inline fn wrap_near(a: f32) -> f32 { a - core.TAU * (a / core.TAU + 0.5).floor() }
+/// yaw, pitch, roll in degrees, in that order
+fn q_deg(pitch: f32, yaw: f32, roll: f32) -> core.Quat { core.q_yaw_pitch(yaw * core.DEG, pitch * core.DEG, roll * core.DEG) }
+
+fn Bodycam.reset(mut b: Bodycam) {
+    b.ready = false
+    b.exert = 0.0
+    b.vib = 0.0
+    b.sprint_t = 0.0
+    b.ads = 0.0
+    b.was_crouched = false
+    b.queue.clear()
+    b.c_y.set(0.0)
+    b.c_x.set(0.0)
+    b.c_z.set(0.0)
+    b.c_pitch.set(0.0)
+    b.c_roll.set(0.0)
+    b.c_yaw.set(0.0)
+    b.tilt.set(0.0)
+    b.g_y.set(0.0)
+    b.g_x.set(0.0)
+    b.g_z.set(0.0)
+    b.g_pitch.set(0.0)
+    b.g_yaw.set(0.0)
+    b.g_roll.set(0.0)
+    b.s_sprint.set(0.0)
+    b.s_retract.set(0.0)
+    b.s_lower.set(0.0)
+    for i in 0u64..3 { b.eff[i].set(0.0) }
+}
+fn Bodycam.vibrate(mut b: Bodycam, a: f32) { b.vib = core.minf(3.0, b.vib + a) }
+fn Bodycam.shake(mut b: Bodycam, mut rng: core.Rng, k: f32, v: f32) {
+    b.c_pitch.hit(-2.5 * k)
+    b.c_roll.hit((rng.next() - 0.5) * 6.0 * k)
+    b.c_y.hit(0.03 * k)
+    b.vibrate(v)
+}
+fn Bodycam.boom(mut b: Bodycam, mut rng: core.Rng, pos: core.V3) {
+    let d = pos.dist(b.cam_pos)
+    b.shake(mut rng, 1.6 * core.clamp01(1.0 - d / 22.0), 2.6 * core.clamp01(1.0 - d / 18.0))
+}
+fn Bodycam.hurt(mut b: Bodycam, dir: core.V3, damage: f32) {
+    let d = core.q_axis(core.UP, 0.0 - b.cy).rot(dir)
+    let k = core.clamp(damage / 22.0, 0.5, 1.6)
+    b.c_roll.hit(d.x * -6.0 * k)
+    b.c_pitch.hit(d.z * -4.0 * k - 1.5)
+    b.c_yaw.hit(d.x * -4.0 * k)
+    b.g_yaw.hit(d.x * 7.0 * k)
+    b.g_pitch.hit(-3.0 * k)
+    b.vibrate(1.1 * k)
+}
+/// Heel strike: chest drops, lens nods and rolls toward the planted foot; a delayed smaller shock goes through the arms into the gun.
+fn Bodycam.step(mut b: Bodycam, p: core.Player, foot: u32, sprint: bool) {
+    let pace: f32 = if sprint { STEP_SPRINT } else { 0.75 + 0.25 * p.moving }
+    let k = pace * (if p.crouching { 0.6f32 } else { 1.0f32 })
+    let s: f32 = if foot != 0 { 1.0 } else { -1.0 }
+    b.dist = 0.0
+    b.foot = foot
+    b.c_y.push(0.0 - STEP_Y * k)
+    b.c_x.push(s * STEP_SIDE * k)
+    b.c_pitch.push(0.0 - STEP_PITCH * k)
+    b.c_roll.push(0.0 - s * STEP_ROLL * k)
+    b.c_yaw.push(s * STEP_ROLL * 0.45 * k)
+    if sprint { b.vibrate(0.22) }
+    b.queue.push(Later { t: 0.035, what: Shock.Step { k, s } })
+}
+fn Bodycam.land(mut b: Bodycam, mut rng: core.Rng, speed: f32) {
+    let k = core.clamp(speed, 0.0, 9.0) * LAND / 3.0
+    b.c_y.push(0.0 - 1.1 * k)
+    b.c_pitch.push(0.0 - 60.0 * k)
+    b.g_y.push(0.0 - 1.3 * k)
+    b.g_pitch.push(0.0 - 85.0 * k)
+    b.c_roll.push((rng.next() - 0.5) * 40.0 * k)
+    b.vibrate(0.5 * k)
+}
+fn Bodycam.recoil(mut b: Bodycam, d: Def, hip: f32) { b.queue.push(Later { t: 0.016, what: Shock.Recoil { kick: d.cam_kick, vib: d.cam_vib, back: d.cam_back, hip } }) }
+fn Bodycam.shock(mut b: Bodycam, mut rng: core.Rng, w: Shock) {
+    match w {
+        .Step { k, s } => {
+            let g = STEP_GUN * k * (1.0 - b.ads * 0.6)
+            b.g_y.push(0.0 - STEP_Y * 0.62 * g)
+            b.g_x.push(s * STEP_SIDE * 0.9 * g)
+            b.g_pitch.push(26.0 * g)
+            b.g_yaw.push(s * 17.0 * g)
+            b.g_roll.push(s * 24.0 * g)
+        }
+        .Recoil { kick, vib, back, hip } => {
+            b.c_pitch.hit(kick * hip)
+            b.c_yaw.hit((rng.next() - 0.5) * kick * 0.9)
+            b.c_roll.hit((rng.next() - 0.5) * kick * 1.6)
+            b.c_z.hit(back)
+            b.vibrate(vib)
+        }
+        .Crouch { k } => {
+            b.g_y.hit(-0.007 * k)
+            b.c_y.hit(-0.006 * k)
+            b.vibrate(0.12)
+        }
+    }
+}
+/// the camera feels the hands working: magazine seated, bolt racked
+fn Bodycam.effort(mut b: Bodycam, cue: Cue, weight: f32) {
+    let k = 0.6 + 0.5 * weight
+    match cue {
+        .MagIn => {
+            b.c_y.hit(0.005 * k)
+            b.c_pitch.hit(0.85 * k)
+            b.g_y.hit(0.007 * k)
+            b.g_pitch.hit(1.5 * k)
+            b.vibrate(0.12)
+        }
+        .MagOut => {
+            b.c_pitch.hit(-0.35 * k)
+            b.g_y.hit(-0.004 * k)
+            b.g_roll.hit(1.2 * k)
+        }
+        .Bolt | .Pump => {
+            b.c_yaw.hit(0.6 * k)
+            b.c_pitch.hit(-0.5 * k)
+            b.c_z.hit(0.003 * k)
+            b.g_z.hit(0.006 * k)
+            b.vibrate(0.16 * k)
+        }
+        .PumpFwd => {
+            b.c_pitch.hit(0.5 * k)
+            b.g_z.hit(-0.008 * k)
+            b.vibrate(0.12)
+        }
+        .CheckOpen => {
+            b.c_pitch.hit(-0.3 * k)
+            b.c_roll.hit(0.4 * k)
+            b.g_z.hit(0.003 * k)
+        }
+        .CheckClose => {
+            b.c_pitch.hit(0.3 * k)
+            b.g_pitch.hit(0.6 * k)
+            b.vibrate(0.1 * k)
+        }
+        .ShellIn => {
+            b.c_pitch.hit(0.35)
+            b.g_pitch.hit(0.7)
+            b.g_y.hit(0.003)
+        }
+        .MagDrop => {}
+    }
+}
+
+@inline fn dead_zone(e: f32, dead: f32) -> f32 { core.lerp(LOOK_DEAD_GAIN, 1.0, core.smooth(0.0, dead, e.abs())) }
+
+fn Bodycam.update(mut b: Bodycam, mut cx: sim.Ctx, dt: f32, d: Def, o: Aim) {
+    let p = cx.player
+    let t = cx.time.t
+    let mk = cx.settings.motion
+    let wt = d.weight
+    if dt > 0.0 {
+        let i = b.queue.len()
+        while i > 0 {
+            i = i - 1
+            b.queue[i].t = b.queue[i].t - dt.to_f64()
+            if b.queue[i].t <= 0.0 {
+                let w = b.queue[i].what
+                // close the gap by hand: the queue stays in order and keeps its memory
+                for q in i + 1..b.queue.len() { b.queue[q - 1] = b.queue[q] }
+                b.queue.truncate(b.queue.len() - 1)
+                b.shock(mut cx.rng, w)
+            }
+        }
+    }
+    // ── state blends
+    let want = o.held && !o.sprint && o.reload < 0.5 && !o.lowered
+    b.ads = core.clamp01(b.ads + (if want { 1.0f32 } else { -1.25f32 }) * dt / d.ads_time)
+    let a = core.smooth(0.0, 1.0, b.ads)
+    let blend: f64 = if o.sprint { SPRINT_BLEND * 1.7 } else { 25.0 }
+    b.sprint_t = core.clamp01(b.s_sprint.step_as(dt, if o.sprint { 1.0 } else { 0.0 }, blend / wt.to_f64().sqrt(), 1.0))
+    let sp = b.sprint_t
+    b.exert = core.clamp01(b.exert + (if p.sprinting { 0.16f32 } else { -0.07f32 }) * dt)
+    cx.player.ads = a
+    // ── aim (gun) direction: player input is instant
+    let calm = core.lerp(1.0, SWAY_ADS, a) * mk * (1.0 + b.exert * 1.2) * (if p.crouching { 0.65f32 } else { 1.0f32 })
+    let bh = t * BREATH_HZ * 6.283185307179586 * (1.0 + b.exert.to_f64() * 0.7)
+    let br = (bh.sin() + 0.25 * (bh * 2.0 + 0.6).sin()).to_f32()
+    let br_a = (1.0 + b.exert * BREATH_EXERT) * mk
+    let sy = fbm(t * SWAY_HZ, 3) * SWAY_DEG * calm
+    let sway_p = (fbm(t * SWAY_HZ * 0.9, 9) * SWAY_DEG + br * 0.09 * (1.0 + b.exert)) * calm
+    let ay = p.yaw + sy * core.DEG
+    let ap = core.clamp(p.pitch + sway_p * core.DEG, -1.5, 1.5)
+    if !b.ready {
+        b.ready = true
+        b.cy = ay
+        b.py = ay
+        b.cp = ap
+        b.pp = ap
+        b.vy = 0.0
+        b.vp = 0.0
+        b.eye_y.set(p.eye.y)
+        b.last_vel = p.vel
+    }
+    // ── lens chases the aim: soft dead zone, lag, slight overshoot, hard leash
+    if dt > 0.0 {
+        let w = core.lerp(LOOK_W, LOOK_ADS_W, a)
+        let dead = core.lerp(LOOK_DEAD, LOOK_ADS_DEAD, a) * core.DEG
+        let my = core.lerp(LOOK_MAX_YAW, LOOK_ADS_MAX, a) * core.DEG
+        let mp = core.lerp(LOOK_MAX_PITCH, LOOK_ADS_MAX, a) * core.DEG
+        let vay = wrap_near(ay - b.py) / dt
+        let vap = (ap - b.pp) / dt
+        b.py = ay
+        b.pp = ap
+        let n = core.maxf(1.0, (dt / 0.006).ceil())
+        let h = dt / n
+        let ty = b.cy + wrap_near(ay - vay * dt - b.cy)
+        let tp = ap - vap * dt
+        for i in 0u32..n.to_u32() {
+            ty = ty + vay * h
+            tp = tp + vap * h
+            let ey = ty - b.cy
+            let ep = tp - b.cp
+            b.vy = b.vy + (w * w * dead_zone(ey, dead) * ey - 2.0 * LOOK_Z * w * b.vy + 0.55 * w * vay) * h
+            b.vp = b.vp + (w * w * dead_zone(ep, dead) * ep - 2.0 * LOOK_Z * w * b.vp + 0.55 * w * vap) * h
+            b.cy = b.cy + b.vy * h
+            b.cp = b.cp + b.vp * h
+            if (ty - b.cy).abs() > my {
+                b.cy = ty - my * core.signf(ty - b.cy)
+                b.vy = core.lerp(b.vy, vay, 0.5)
+            }
+            if (tp - b.cp).abs() > mp {
+                b.cp = tp - mp * core.signf(tp - b.cp)
+                b.vp = core.lerp(b.vp, vap, 0.5)
+            }
+        }
+    }
+    // ── footfalls if gameplay does not send them; body inertia
+    let speed = core.hypot2(p.vel.x, p.vel.z)
+    if p.grounded && speed > 0.4 {
+        let stride: f32 = if p.sprinting { SPRINT_STRIDE } else { STRIDE }
+        b.dist = b.dist + speed * dt
+        if t - b.step_seen > 1.2 && b.dist > stride { b.step(p, if b.foot != 0 { 0 } else { 1 }, p.sprinting) }
+        b.phase = b.phase + (speed * dt / stride).to_f64() * 3.141592653589793
+    }
+    let acc: core.V3 = if dt > 0.0 { p.vel.sub(b.last_vel).mul(1.0 / dt) } else { core.ZERO }
+    b.last_vel = p.vel
+    let iy = core.q_axis(core.UP, 0.0 - b.cy)
+    let la = iy.rot(acc)
+    let lv = iy.rot(p.vel)
+    let al = ACCEL_LAG * (0.6 + 0.5 * wt)
+    let _ = b.c_x.step(dt, sym(la.x * -0.0016, 0.03))
+    let _ = b.c_y.step(dt, 0.0)
+    let _ = b.c_z.step(dt, sym(la.z * -0.0016, 0.03))
+    let _ = b.c_pitch.step(dt, sym(la.z * 0.05, 1.6))
+    let _ = b.c_yaw.step(dt, 0.0)
+    let _ = b.c_roll.step(dt, 0.0)
+    let _ = b.tilt.step(dt, lv.x * (0.0 - STRAFE_TILT) / 4.5 - sym(b.vy, 6.0) * 0.35)
+    let _ = b.g_x.step(dt, sym(0.0 - la.x * al * 0.12, 0.03) - sym(b.vy, 8.0) * 0.0035 * wt)
+    let _ = b.g_y.step(dt, sym(p.vel.y * -0.006, 0.05))
+    let _ = b.g_z.step(dt, sym(0.0 - la.z * al * 0.1, 0.03))
+    let _ = b.g_pitch.step(dt, sym(b.vp, 6.0) * -0.5)
+    let _ = b.g_yaw.step(dt, 0.0)
+    let _ = b.g_roll.step(dt, 0.0 - sym(b.vy, 9.0) * TURN_ROLL * 57.0 * 0.55 - lv.x * 0.5)
+    // knees bend: the gun hangs back for a moment, dips past, the shoulders rock
+    if p.crouching != b.was_crouched {
+        let k: f32 = if p.crouching { 1.0 } else { -0.75 }
+        b.was_crouched = p.crouching
+        b.g_y.hit(0.013 * k)
+        b.g_pitch.hit(1.6 * k)
+        b.g_roll.hit(-2.2 * k)
+        b.c_pitch.hit(-0.9 * k)
+        b.c_roll.hit(0.8 * k)
+        b.queue.push(Later { t: 0.2, what: Shock.Crouch { k } })
+    }
+    b.vib = b.vib * (-15.0 * dt).exp()
+    b.vib_t = b.vib_t + dt.to_f64()
+    let vb = b.vib * mk
+    let vt = b.vib_t * 31.0
+    // ── reload effort: the chest follows a little of what the hands do
+    let gq = o.gun_turn
+    let sn = core.v3(gq.x, gq.y, gq.z).length()
+    let ang = 2.0 * sn.atan2(gq.w.abs()) * (if gq.w < 0.0 { -1.0f32 } else { 1.0f32 })
+    let deg = ang * 57.3 / core.maxf(0.001, sn)
+    let rl = RELOAD_CAM * mk
+    let e0 = b.eff[0].step(dt, sym(gq.x * deg, 40.0) * rl * 0.55)
+    let e1 = b.eff[1].step(dt, sym(gq.y * deg, 40.0) * rl * 0.4)
+    let e2 = b.eff[2].step(dt, sym(gq.z * deg, 60.0) * rl * 0.5)
+    // ── camera pose
+    let ph_s = b.phase.sin().to_f32()
+    let ph_c = b.phase.cos().to_f32()
+    let roll = (b.c_roll.at() + b.tilt.at() + e2 + fbm(t * 0.23, 21) * 0.5) * mk + fbm(vt, 31) * vb * 0.5
+    let pit = (b.c_pitch.at() - br * BREATH_PITCH * br_a * 0.5 + fbm(t * 0.31, 22) * 0.35) * mk + e0 + fbm(vt, 32) * vb * 0.45
+    let yw = (b.c_yaw.at() + fbm(t * 0.27, 23) * 0.35) * mk + e1 + fbm(vt, 33) * vb * 0.35 + ph_s * sp * 1.1 * mk
+    b.cam_q = core.q_yaw_pitch(b.cy + yw * core.DEG, core.clamp(b.cp + pit * core.DEG, -1.52, 1.52), roll * core.DEG)
+    let yq = core.q_axis(core.UP, b.cy)
+    let ey = b.eye_y.step(dt, p.eye.y)
+    let base = core.v3(p.eye.x, ey, p.eye.z).add(yq.rot(core.v3(CAM_OFFSET.x, CAM_OFFSET.y * (if p.crouching { 0.6f32 } else { 1.0f32 }), CAM_OFFSET.z)))
+    let bob = core.v3(b.c_x.at() * mk, (b.c_y.at() + br * BREATH_Y * br_a * 0.5) * mk, b.c_z.at() * mk)
+    b.cam_pos = base.add(yq.rot(bob))
+    b.fov = FOV_Y * cx.settings.fov * core.lerp(1.0, d.ads_fov, a) * (1.0 + 0.035 * sp)
+    // ── gun pose
+    b.aim_q = core.q_yaw_pitch(ay, ap, 0.0)
+    let r = core.smooth(0.0, 1.0, b.s_retract.step(dt, core.clamp01(1.0 - o.wall / d.retract_len))) * (1.0 - sp * 0.6)
+    let lw = b.s_lower.step(dt, if o.lowered { 1.0 } else { 0.0 })
+    let ad = core.v3(d.ads.x, 0.0 - (o.sight + d.ads_drop), d.ads.z)
+    let off = d.hip.lerp(ad, a)
+    off.y = off.y - (a * core.PI).sin() * 0.012
+    let g = core.lerp(1.0, 0.45, a) * mk
+    let stroll = core.clamp01(speed / 3.0) * (1.0 - a * 0.8) * mk
+    let bob_x = ph_s * (0.006 + 0.02 * sp) * stroll
+    let bob_y = 0.0 - ph_c.abs() * (0.004 + 0.018 * sp) * stroll
+    off = off.add(core.v3(b.g_x.at() * g + bob_x, b.g_y.at() * g + bob_y - br * 0.0022 * br_a * (1.0 - a * 0.6), b.g_z.at()))
+    off = off.add(d.sprint_pos.mul(sp))
+    off = off.add(core.v3(-0.015 * r, -0.035 * r, 0.16 * r + 0.02 * r * wt))
+    off = off.add(core.v3(0.0, -0.32 * lw, 0.08 * lw))
+    let rx = b.g_pitch.at() * g + d.sprint_rot.x * sp + 34.0 * r - 38.0 * lw
+    let ry = b.g_yaw.at() * g + d.sprint_rot.y * sp + ph_s * 4.0 * sp * mk + 10.0 * r
+    let rz = b.g_roll.at() * g + d.sprint_rot.z * sp + ph_c * 3.0 * sp * mk + 6.0 * r - (1.0 - a) + fbm(t * 0.4, 50) * 0.6 * calm
+    let pr = (1.0 - a) * (1.0 - sp) * (1.0 - r)
+    b.present = q_deg(d.hip_rot.x * pr, d.hip_rot.y * pr, d.hip_rot.z * pr)
+    b.root_q = b.aim_q.mul(q_deg(rx, ry, rz)).mul(b.present)
+    // Hung from the chest between lens and aim directions, so the gun visibly leads the picture; the hands filter most of the camera shake.
+    let hang = b.cam_q.slerp(b.aim_q, core.lerp(0.75, 0.55, a))
+    b.root_pos = base.add(yq.rot(bob.mul(0.72))).add(hang.rot(off))
+}

@@ -1,0 +1,44 @@
+/// Reading loosely shaped JSON: a missing or mistyped member gives the fallback.
+namespace core
+
+pub fn json_parse(b: [u8]) -> std.json.Value {
+    try { std.json.Value.parse_bytes(b)? } catch { _ => std.json.Value.from_u64(0) }
+}
+pub fn jnum(v: std.json.Value, key: str, or: f32) -> f32 {
+    if v.get_view(key) is .Some(x) { (x.as_f64() ?? or.to_f64()).to_f32() } else { or }
+}
+pub fn jint(v: std.json.Value, key: str, or: i64) -> i64 {
+    if v.get_view(key) is .Some(x) { (x.as_f64() ?? or.to_f64()).to_i64() } else { or }
+}
+pub fn jbool(v: std.json.Value, key: str, or: bool) -> bool {
+    if v.get_view(key) is .Some(x) { x.as_bool() ?? or } else { or }
+}
+pub fn jstr(v: std.json.Value, key: str, or: str) -> str {
+    if v.get_view(key) is .Some(x) { x.as_str() ?? or.clone() } else { or.clone() }
+}
+pub fn jv3(v: std.json.Value, key: str, or: V3) -> V3 {
+    if v.get_view(key) is .Some(x) { jv3_of(x, or) } else { or }
+}
+pub fn jv3_of(x: std.json.Value, or: V3) -> V3 {
+    if x.len() < 3 { return or }
+    v3(jat(x, 0, or.x), jat(x, 1, or.y), jat(x, 2, or.z))
+}
+/// element `i` of an array as a number
+pub fn jat(x: std.json.Value, i: u64, or: f32) -> f32 {
+    if x.is_array() && x.at_view(i) is .Some(n) { (n.as_f64() ?? or.to_f64()).to_f32() } else { or }
+}
+pub fn jnums(v: std.json.Value, key: str) -> Vec<f32> {
+    let out: Vec<f32> = []
+    if v.get_view(key) is .Some(x) {
+        for i in 0u64..x.len() { out.push(jat(x, i, 0.0)) }
+    }
+    out
+}
+/// number of elements of the array `key`, 0 when absent
+pub fn jlen(v: std.json.Value, key: str) -> u64 {
+    if v.get_view(key) is .Some(x) { if x.is_array() { x.len() } else { 0 } } else { 0 }
+}
+/// text as a JSON string literal, quotes included
+pub fn jquote(s: str) -> str { std.json.encode<str>(s) }
+/// a number JSON accepts (no NaN, no infinity)
+pub fn jf(x: f32) -> str { if x.is_finite() { "$x" } else { "0" } }

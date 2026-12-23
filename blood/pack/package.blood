@@ -1,0 +1,6 @@
+/// Puts a playable folder together: WebAssembly, bridge, shaders, styles and assets.
+Package {
+    name: "pack"
+    src: "."
+    entry: "pack.main"
+}

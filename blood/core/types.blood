@@ -1,0 +1,194 @@
+/// Data every module shares. Plain values only: behaviour lives with the module that owns it.
+namespace core
+
+@derive(Copy, Eq, Show)
+pub enum Surface { Concrete, Tile, Metal, Glass, Wood, Water, Dirt, Flesh, Cloth, Plastic }
+pub const SURFACE_NAMES: [str; 10] = ["concrete", "tile", "metal", "glass", "wood", "water", "dirt", "flesh", "cloth", "plastic"]
+pub fn Surface.from_index(i: u64) -> Surface {
+    match i {
+        1 => Surface.Tile, 2 => Surface.Metal, 3 => Surface.Glass, 4 => Surface.Wood, 5 => Surface.Water
+        6 => Surface.Dirt, 7 => Surface.Flesh, 8 => Surface.Cloth, 9 => Surface.Plastic, _ => Surface.Concrete
+    }
+}
+pub fn Surface.index(s: Surface) -> u64 {
+    match s {
+        .Concrete => 0, .Tile => 1, .Metal => 2, .Glass => 3, .Wood => 4, .Water => 5, .Dirt => 6, .Flesh => 7, .Cloth => 8, .Plastic => 9
+    }
+}
+pub fn Surface.name(s: Surface) -> str { SURFACE_NAMES[s.index()].clone() }
+
+@derive(Copy, Eq, Show)
+pub enum HitZone { Head, Neck, Torso, Gut, ArmL, ArmR, LegL, LegR }
+
+@derive(Copy, Eq, Show)
+pub enum Weapon { Pistol, Shotgun, Smg, Rifle }
+pub const WEAPONS: [Weapon; 4] = [Weapon.Pistol, Weapon.Shotgun, Weapon.Smg, Weapon.Rifle]
+pub fn Weapon.index(w: Weapon) -> u64 { match w { .Pistol => 0, .Shotgun => 1, .Smg => 2, .Rifle => 3 } }
+pub fn Weapon.name(w: Weapon) -> str { match w { .Pistol => "pistol", .Shotgun => "shotgun", .Smg => "smg", .Rifle => "rifle" } }
+pub fn Weapon.parse(s: str) -> Option<Weapon> {
+    if s == "pistol" { return .Some(Weapon.Pistol) }
+    if s == "shotgun" { return .Some(Weapon.Shotgun) }
+    if s == "smg" { return .Some(Weapon.Smg) }
+    if s == "rifle" { return .Some(Weapon.Rifle) }
+    .None
+}
+
+/// What dealt the damage.
+@derive(Copy, Eq, Show)
+pub enum Source { Gun(Weapon), Grenade, Fire, Melee, Env }
+
+@derive(Copy, Eq, Show)
+pub enum ZombieKind { Walker, Runner, Brute, Crawler, Screamer, Burning }
+pub const ZOMBIE_KINDS: [ZombieKind; 6] = [ZombieKind.Walker, ZombieKind.Runner, ZombieKind.Brute, ZombieKind.Crawler, ZombieKind.Screamer, ZombieKind.Burning]
+pub fn ZombieKind.name(k: ZombieKind) -> str { match k { .Walker => "walker", .Runner => "runner", .Brute => "brute", .Crawler => "crawler", .Screamer => "screamer", .Burning => "burning" } }
+pub fn ZombieKind.parse(s: str) -> Option<ZombieKind> {
+    for k in ZOMBIE_KINDS {
+        if k.name() == s { return .Some(k) }
+    }
+    .None
+}
+
+@derive(Copy, Eq, Show)
+pub enum Voice { Idle, Aggro, Attack, Hurt, Death, Scream }
+
+@derive(Copy, Eq, Show)
+pub enum Powerup { Instakill, Double, Maxammo, Nuke, Medkit, Rapid }
+pub const POWERUPS: [Powerup; 6] = [Powerup.Instakill, Powerup.Double, Powerup.Maxammo, Powerup.Nuke, Powerup.Medkit, Powerup.Rapid]
+pub fn Powerup.name(p: Powerup) -> str { match p { .Instakill => "instakill", .Double => "double", .Maxammo => "maxammo", .Nuke => "nuke", .Medkit => "medkit", .Rapid => "rapid" } }
+
+@derive(Copy, Eq, Show)
+pub enum Phase { Boot, Menu, Playing, Paused, Dying, Results }
+pub fn Phase.name(p: Phase) -> str { match p { .Boot => "boot", .Menu => "menu", .Playing => "playing", .Paused => "paused", .Dying => "dying", .Results => "results" } }
+
+@derive(Copy, Eq, Show)
+pub enum Quality { Low, Medium, High, Ultra }
+pub fn Quality.name(q: Quality) -> str { match q { .Low => "low", .Medium => "medium", .High => "high", .Ultra => "ultra" } }
+pub fn Quality.parse(s: str) -> Option<Quality> {
+    if s == "low" { return .Some(Quality.Low) }
+    if s == "medium" { return .Some(Quality.Medium) }
+    if s == "high" { return .Some(Quality.High) }
+    if s == "ultra" { return .Some(Quality.Ultra) }
+    .None
+}
+
+/// Saved under localStorage `da.settings` with the TypeScript game's key names (settings.blood).
+@derive(Copy, Eq)
+pub struct Settings {
+    pub quality: Quality = Quality.High
+    pub sensitivity: f32 = 1.0
+    pub fov: f32 = 1.0
+    pub master_volume: f32 = 0.9
+    pub music_volume: f32 = 0.55
+    pub sfx_volume: f32 = 1.0
+    pub invert_y: bool = false
+    pub render_scale: f32 = 1.0
+    pub bodycam: bool = true
+    /// head-bob and shake, 0..1
+    pub motion: f32 = 1.0
+    pub gore: bool = true
+    pub hdr: bool = false
+    pub show_fps: bool = false
+}
+
+@derive(Copy)
+pub struct Time {
+    /// simulated seconds since boot
+    pub t: f64 = 0.0
+    /// simulated step (slow motion and pause included)
+    pub dt: f32 = 0.0
+    /// wall-clock step
+    pub real_dt: f32 = 0.0
+    pub scale: f32 = 1.0
+    pub frame: u64 = 0
+}
+
+@derive(Copy)
+pub struct Input {
+    pub move_x: f32 = 0.0
+    pub move_y: f32 = 0.0
+    /// mouse px since the last frame
+    pub look_x: f32 = 0.0
+    pub look_y: f32 = 0.0
+    pub fire: bool = false
+    pub fire_pressed: bool = false
+    pub aim: bool = false
+    pub reload: bool = false
+    pub melee: bool = false
+    pub grenade: bool = false
+    pub interact: bool = false
+    pub flashlight: bool = false
+    pub sprint: bool = false
+    pub crouch: bool = false
+    pub jump: bool = false
+    /// 0 none, 1..4
+    pub weapon_slot: u32 = 0
+    pub wheel: f32 = 0.0
+    pub pause: bool = false
+    pub locked: bool = false
+}
+
+@derive(Copy)
+pub struct Player {
+    /// feet
+    pub pos: V3 = V3 { x: -5.4, y: 0.0, z: 6.0 }
+    pub vel: V3 = V3 {}
+    pub yaw: f32 = 0.0
+    pub pitch: f32 = 0.0
+    pub eye: V3 = V3 { x: -5.4, y: 1.62, z: 6.0 }
+    pub hp: f32 = 100.0
+    pub max_hp: f32 = 100.0
+    pub grounded: bool = true
+    pub sprinting: bool = false
+    pub crouching: bool = false
+    /// 0..1 fraction of full speed
+    pub moving: f32 = 0.0
+    pub ads: f32 = 0.0
+    pub alive: bool = true
+    pub surface: Surface = Surface.Concrete
+    pub recoil_pitch: f32 = 0.0
+    pub recoil_yaw: f32 = 0.0
+    pub flashlight: bool = true
+    /// 0 = not mantling, else 0..1 progress of a ledge climb
+    pub mantle: f32 = 0.0
+}
+
+@derive(Copy, Eq, Show)
+pub struct RunStats {
+    pub score: u32 = 0
+    pub wave: u32 = 0
+    pub kills: u32 = 0
+    pub headshots: u32 = 0
+    pub shots: u32 = 0
+    pub hits: u32 = 0
+    pub best_combo: f32 = 0.0
+    pub best_multikill: u32 = 0
+    pub time_sec: f32 = 0.0
+}
+
+@derive(Copy)
+pub struct RayHit {
+    pub pos: V3
+    pub normal: V3
+    pub dist: f32
+    pub surface: Surface
+}
+
+@derive(Copy)
+pub struct ZombieHit {
+    pub zombie: u32
+    pub zone: HitZone
+    pub pos: V3
+    pub normal: V3
+    pub dist: f32
+    pub node: u32
+}
+
+@derive(Copy)
+pub struct Damage {
+    pub hit: ZombieHit
+    pub damage: f32
+    pub dir: V3
+    pub impulse: f32
+    pub weapon: Source
+    pub distance: f32
+}

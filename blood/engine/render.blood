@@ -1,0 +1,924 @@
+/// One frame: order of passes, frame uniform, shadow maps. Port of render() and encodeShadows() in src/engine/index.ts.
+namespace engine
+
+const FRAME_F: u64 = 192
+const ZN: f32 = 0.3
+const ZF: f32 = 90.0
+
+/// everything of the renderer that other packages have no business with
+struct Renderer {
+    boot: Boot = Boot {}
+    load: Load = Load {}
+    warm: Warm = Warm {}
+    /// `start` has finished
+    started: bool = false
+    /// the pipelines are there: `render` may draw
+    up: bool = false
+    lin_s: u32 = 0
+    rep_s: u32 = 0
+    point_s: u32 = 0
+    cmp_s: u32 = 0
+    noise: gfx.Tex = gfx.Tex {}
+    blue: gfx.Tex = gfx.Tex {}
+    tc: gfx.TextureCache = gfx.TextureCache {}
+    gi: gfx.Gi = gfx.Gi {}
+    occ: gfx.Occlusion = gfx.Occlusion {}
+    decals: gfx.Decals = gfx.Decals {}
+    lights: gfx.Lights = gfx.Lights {}
+    pool: gfx.LodPool = gfx.LodPool {}
+    dyn: gfx.DynRes = gfx.DynRes {}
+    fx: fx.Fx
+    sc: Scene = Scene {}
+    world: World = World {}
+    pipes: Pipes = Pipes {}
+    rt: Rt = Rt {}
+    sh: Shadows = Shadows {}
+    preset: core.Quality = core.Quality.High
+    // buffers
+    frame_b: u32 = 0
+    light_b: u32 = 0
+    cluster_b: u32 = 0
+    view_b: u32 = 0
+    vpl_b: u32 = 0
+    shadow_u: u32 = 0
+    hero_inv: u32 = 0
+    water_b: u32 = 0
+    shadow_bg: u32 = 0
+    scene_bg: u32 = 0
+    scene_ver: i64 = -1
+    water_n: u32 = 0
+    /// light map group of each page, 0 = no such page
+    lm: Vec<u32> = []
+    // clocks and history
+    index: u32 = 0
+    time: f64 = 0.0
+    real_time: f64 = 0.0
+    last_t: f64 = 0.0
+    last_cpu: f64 = 0.0
+    /// when this frame's work began, see Engine.frame_began
+    began: f64 = 0.0
+    cut: bool = true
+    prev_vp: [f32; 16] = [0.0; 16]
+    prev_pos: core.V3 = core.V3 {}
+    jit: [f32; 2] = [0.0, 0.0]
+    lod: gfx.LodView = gfx.LodView {}
+    hdr: bool = false
+    /// the half-size passes (occlusion, reflections) keep last frame's result this frame; which of their result pairs is the newest
+    keep_half: bool = false
+    half_new: u64 = 0
+    half_w: u32 = 0
+    /// measuring only: factors on the detail of 0 what the camera sees, 1 the torch's shadow, 2 lamp shadows
+    tune: [f32; 4] = [1.0; 4]
+    env_sky: core.V3 = core.V3 {}
+    // engine lists → gfx, fx
+    flash_ids: Vec<u32> = []
+    em_ids: Vec<i32> = []
+    free_inst: Vec<u32> = []
+    // scratch
+    fr: Vec<f32> = []
+    su: Vec<f32> = []
+    main: Lists = Lists {}
+    cast: Lists = Lists {}
+    w_main: WList = WList {}
+    w_cast: WList = WList {}
+    skins: Vec<SkinDraw> = []
+    far: Vec<f32> = []
+}
+
+fn halton(i0: u32, b: u32) -> f32 {
+    let i = i0
+    let f: f64 = 1.0
+    let r: f64 = 0.0
+    while i > 0 {
+        f = f / b.to_f64()
+        r = r + f * (i % b).to_f64()
+        i = i / b
+    }
+    r.to_f32()
+}
+@inline fn groups(n: u32) -> u32 { (n + 7) / 8 }
+/// workgroups over mip `m` of `n` pixels
+@inline fn mip_groups(n: u32, m: u32) -> u32 { groups((n + (1u32 << m) - 1) >> m) }
+@inline fn ubits(x: u32) -> f32 { std.f32.from_bits(x) }
+fn put3(mut f: Vec<f32>, at: u64, v: core.V3, w: f32) {
+    f[at] = v.x
+    f[at + 1] = v.y
+    f[at + 2] = v.z
+    f[at + 3] = w
+}
+
+fn Engine.skips(e: Engine, name: str) -> bool {
+    for s in e.skip { if s == name { return true } }
+    false
+}
+
+// ── size ──
+
+fn round64(x: f64) -> f64 { (x + 0.5).floor() }
+fn snap(v: f64) -> u32 {
+    let k = round64(v / gfx.GRID.to_f64()) * gfx.GRID.to_f64()
+    if k < 32.0 { 32 } else { k.to_u32() }
+}
+fn Engine.pass_ctx(e: Engine) -> gfx.PassCtx {
+    gfx.PassCtx { quality: e.quality, hdr_output: e.r.hdr, width: e.r.rt.aw, height: e.r.rt.ah, out_w: e.r.rt.out_w, out_h: e.r.rt.out_h, scene_bgl: e.r.pipes.scene, s_linear: e.r.lin_s, s_repeat: e.r.rep_s, s_point: e.r.point_s, noise3d: e.r.noise, blue_noise: e.r.blue, res: e.r.rt.t }
+}
+fn Engine.set_size(mut e: Engine) needs { host.Js } {
+    let q = preset(e.quality)
+    let c: [f32; 3] = [0.0; 3]
+    host.Js.canvas_size(mut c)
+    let cw = if c[0] >= 1.0 { c[0].to_f64() } else { 1280.0 }
+    let ch = if c[1] >= 1.0 { c[1].to_f64() } else { 800.0 }
+    e.r.rt.css_w = cw.to_f32()
+    e.r.rt.css_h = ch.to_f32()
+    let dpr: f64 = if c[2] > 0.0 { c[2].to_f64() } else { 1.0 }
+    let k = (q.px / (cw * ch)).sqrt()
+    if dpr < k { k = dpr }
+    let ow = (round64(cw * k / 2.0) * 2.0).to_u32()
+    let oh = (round64(ch * k / 2.0) * 2.0).to_u32()
+    if ow < 64 { ow = 64 }
+    if oh < 64 { oh = 64 }
+    let s = q.scale * e.render_scale.to_f64()
+    if s > 1.0 { s = 1.0 }
+    let w = snap(ow.to_f64() * s)
+    let h = snap(oh.to_f64() * s)
+    // at 120 the image is built from twice as many frames a second: each may be a little smaller
+    let min = if e.r.dyn.fast { q.min * 0.75 } else { if e.r.dyn.strained && e.r.dyn.deep { q.min * 0.87 } else { q.min } }
+    e.r.dyn.floor = if min / s < 1.0 { min / s } else { 1.0 }
+    e.r.rt.w = minu(w, snap(ow.to_f64() * s * e.r.dyn.f))
+    e.r.rt.h = minu(h, snap(oh.to_f64() * s * e.r.dyn.f))
+    e.stats.render_w = e.r.rt.w
+    e.stats.render_h = e.r.rt.h
+    if ow == e.r.rt.out_w && oh == e.r.rt.out_h && w == e.r.rt.aw && h == e.r.rt.ah { return }
+    e.r.rt.out_w = ow
+    e.r.rt.out_h = oh
+    e.r.rt.aw = w
+    e.r.rt.ah = h
+    e.r.rt.pw = e.r.rt.w
+    e.r.rt.ph = e.r.rt.h
+    e.stats.out_w = ow
+    e.stats.out_h = oh
+    e.r.dyn.pause(30)
+    host.Js.canvas_resize(ow, oh)
+    e.r.rt.make(mut e.gpu)
+    let ctx = e.pass_ctx()
+    e.r.fx.resize(mut e.gpu, ctx)
+    e.r.cut = true
+}
+fn Engine.configure(mut e: Engine, on: bool) needs { host.Js } {
+    e.r.hdr = on
+    let f = if on { "rgba16float" } else { e.gpu.swap_format }
+    host.Js.gpu_configure("{\"format\":\"$f\",\"usage\":${host.T_RENDER | host.T_COPY_SRC},\"alphaMode\":\"opaque\",\"colorSpace\":\"${if on { "display-p3" } else { "srgb" }}\",\"toneMapping\":{\"mode\":\"${if on { "extended" } else { "standard" }}\"}}")
+}
+fn Engine.build_scene(mut e: Engine) needs { host.Js } {
+    host.release(mut e.r.scene_bg)
+    e.r.scene_ver = e.r.gi.version.to_i64()
+    let k = gfx.Group {}
+    k.buf(0, e.r.frame_b)
+    k.buf(1, e.r.light_b)
+    k.buf(2, e.r.cluster_b)
+    k.buf(3, e.r.view_b)
+    k.res(4, e.r.sh.maps.view)
+    k.res(5, e.r.sh.hero.view)
+    k.res(6, e.r.cmp_s)
+    k.res(7, e.r.lin_s)
+    k.res(8, e.r.rep_s)
+    k.res(9, e.r.point_s)
+    k.res(10, e.r.noise.view)
+    k.res(11, e.r.blue.view)
+    for i in 0u64..3 { k.res(12 + i.to_u32(), e.r.gi.probe[i].view) }
+    k.res(15, e.r.gi.cube.view)
+    k.buf(16, e.r.gi.refl_buf)
+    k.res(17, e.r.gi.lut.view)
+    k.buf(18, e.r.vpl_b)
+    e.r.scene_bg = k.make("scene", e.r.pipes.scene)
+    e.r.rt.forget_groups()
+}
+
+// ── the engine's lists → lights, effects, decals ──
+
+fn Engine.sync(mut e: Engine) needs { host.Js } {
+    for i in 0..e.lamps.len() {
+        if !e.lamps[i].used {
+            if e.lamps[i].gid >= 0 {
+                e.r.lights.drop(e.lamps[i].gid.to_u32())
+                e.lamps[i].gid = -1
+            }
+            continue
+        }
+        if e.lamps[i].gid < 0 {
+            let id = e.r.lights.add(e.lamps[i].desc)
+            e.lamps[i].gid = id.to_i32()
+            e.r.lights.all[id.to_u64()].named = !e.lamps[i].name.is_empty()
+        }
+        let g = e.lamps[i].gid.to_u64()
+        e.r.lights.all[g].desc = e.lamps[i].desc
+        e.r.lights.all[g].enabled = e.lamps[i].enabled
+        e.r.lights.all[g].gain = e.lamps[i].gain
+        e.r.lights.all[g].realtime = e.lamps[i].realtime
+    }
+    for b in e.bursts { e.r.fx.emit(b.kind, b.pos, b.opts) }
+    e.bursts.clear()
+    while e.r.em_ids.len() < e.emitters.len() { e.r.em_ids.push(-1) }
+    for i in 0..e.emitters.len() {
+        if !e.emitters[i].used {
+            if e.r.em_ids[i] >= 0 {
+                e.r.fx.remove_emitter(e.r.em_ids[i].to_u32())
+                e.r.em_ids[i] = -1
+            }
+            continue
+        }
+        if e.r.em_ids[i] < 0 { e.r.em_ids[i] = e.r.fx.add_emitter(e.emitters[i].kind, e.emitters[i].pos, e.emitters[i].opts).to_i32() }
+        e.r.fx.move_emitter(e.r.em_ids[i].to_u32(), e.emitters[i].pos, e.emitters[i].dir, e.emitters[i].gain)
+    }
+    for d in e.new_decals { e.r.decals.spawn(d, e.r.time) }
+    e.new_decals.clear()
+}
+/// effects step on the CPU; their flash lights replace last frame's
+fn Engine.step_fx(mut e: Engine, phys: physics.World, dt: f32) needs { host.Js } {
+    e.r.fx.update(phys, e.camera, dt)
+    for d in e.r.fx.take_decals() { e.r.decals.spawn(d, e.r.time) }
+    for id in e.r.flash_ids { e.r.lights.drop(id) }
+    e.r.flash_ids.clear()
+    for f in e.r.fx.take_lights() {
+        let id = e.r.lights.add_fx(gfx.FxLight { desc: f.light, radius: f.radius, soft: true, muzzle: f.muzzle })
+        e.r.lights.all[id.to_u64()].gain = f.gain
+        e.r.flash_ids.push(id)
+    }
+}
+
+// ── drawing lists ──
+
+const KIND_GB: u32 = 1
+const KIND_SHADOW: u32 = 2
+const KIND_GLASS: u32 = 3
+@derive(Copy)
+struct Bound { pipe: u32 = 0, mat: u32 = 0xffffffff, page: i32 = -2 }
+
+fn pipe_for(p: Pipes, kind: u32, m: Mat, skinned: bool, mask: bool, page: i32) -> u32 {
+    if kind == KIND_GLASS { return p.p_glass }
+    if kind == KIND_SHADOW { return p.sh[(if skinned { 2u64 } else { 0u64 }) + (if m.mask { 1u64 } else { 0u64 })] }
+    p.gb[(if skinned { 8u64 } else { 0u64 }) + (if mask { 4u64 } else { 0u64 }) + (if page >= 0 { 2u64 } else { 0u64 }) + (if m.two_sided { 1u64 } else { 0u64 })]
+}
+fn bind(p: u32, mut b: Bound, pipe: u32, m: Mat, page: i32, lm: [u32]) needs { host.Js } {
+    if pipe != b.pipe {
+        host.Js.pass_pipeline(p, pipe)
+        b.pipe = pipe
+    }
+    if m.id != b.mat {
+        host.Js.pass_group(p, 2, m.bg)
+        b.mat = m.id
+    }
+    if page >= 0 && page != b.page && lm.len() > 0 {
+        host.Js.pass_group(p, 3, lm[page.to_u64()])
+        b.page = page
+    }
+}
+/// `lm` empty = no light maps in this pass
+fn draw_list(p: u32, mut sc: Scene, list: [Draw], pipes: Pipes, kind: u32, lm: [u32]) needs { host.Js } {
+    let b = Bound {}
+    let bound = NONE
+    for d in list {
+        let i = d.b.to_u64()
+        let page = sc.batches[i].page
+        let m = sc.mats_look(sc.batches[i].mat)
+        bind(p, mut b, pipe_for(pipes, kind, m, sc.batches[i].skinned, sc.batches[i].mask, page), m, page, lm)
+        sc.draw(p, mut bound, d)
+    }
+}
+/// draws lists made by world.blood; the caller has bound the world buffers. kind 0 = pipeline and material are set
+fn draw_world(p: u32, mut sc: Scene, looks: [Look], list: [WDraw], pipes: Pipes, kind: u32, lm: [u32]) needs { host.Js } {
+    let b = Bound {}
+    let tris: f64 = 0.0
+    for d in list {
+        if kind != 0 {
+            let l = looks[d.look.to_u64()]
+            let m = sc.mats_look(l.mat)
+            bind(p, mut b, pipe_for(pipes, kind, m, false, l.mask, l.page), m, l.page, lm)
+        }
+        host.Js.pass_draw_indexed(p, d.cnt, d.n, d.first, 0, d.vis)
+        tris = tris + (d.cnt / 3 * d.n).to_f64()
+    }
+    sc.draws += list.len().to_u32()
+    sc.tris = sc.tris + tris
+}
+
+// ── shadow maps ──
+
+/// one shadow view: `statics` draws w_cast, then the skinned casters in `skins` (`hair` = theirs come with an alpha test), then `cast`
+fn Engine.shadow_pass(mut e: Engine, enc: u32, desc: u32, slot: u32, statics: bool, hair: bool) needs { host.Js } {
+    let p = host.Js.begin_render(enc, desc, e.gpu.timer.query_set, e.gpu.timer.pass("shadow"))
+    host.Js.pass_group_dyn(p, 0, e.r.shadow_bg, [slot * 256])
+    host.Js.pass_group(p, 1, e.r.sc.draw_group(e.r.tc.detail.view))
+    let t0 = e.r.sc.tris
+    if statics && e.r.w_cast.out.len() + e.r.w_cast.masked.len() > 0 {
+        host.Js.pass_pipeline(p, e.r.pipes.sh[0])
+        host.Js.pass_group(p, 2, e.r.sc.mats_look(e.r.world.looks[0].mat).bg)
+        e.r.world.bind(p, true)
+        draw_world(p, mut e.r.sc, e.r.world.looks, e.r.w_cast.out, e.r.pipes, 0, [])
+        if e.r.w_cast.masked.len() > 0 {
+            e.r.world.bind(p, false)
+            draw_world(p, mut e.r.sc, e.r.world.looks, e.r.w_cast.masked, e.r.pipes, KIND_SHADOW, [])
+        }
+    }
+    if e.r.skins.len() > 0 {
+        host.Js.pass_pipeline(p, e.r.pipes.sh[2])
+        let first = e.r.skins[0].inst.to_u64()
+        let nd = e.r.sc.nodes[e.r.sc.st[first].nodes[0].to_u64()]
+        let fm = e.instances[first].model.to_u64()
+        host.Js.pass_group(p, 2, e.r.sc.mats_look(e.r.sc.gm[fm].prims[nd.prim.to_u64()].mat).bg)
+        for s in e.r.skins {
+            let n = if hair { s.d.body } else { s.d.all }
+            if n == 0 { continue }
+            let i = s.inst.to_u64()
+            let m = e.instances[i].model.to_u64()
+            host.Js.pass_vertex(p, 0, e.r.sc.skinned.buf, e.r.sc.st[i].skin_range.to_u32() * 40)
+            host.Js.pass_vertex(p, 1, e.r.sc.gm[m].attr, 0)
+            host.Js.pass_index(p, e.r.sc.gm[m].idx, true, 0)
+            host.Js.pass_draw_indexed(p, n, 1, s.d.first, 0, s.vis)
+            e.r.sc.draws += 1
+            e.r.sc.tris = e.r.sc.tris + (n / 3).to_f64()
+        }
+    }
+    draw_list(p, mut e.r.sc, e.r.cast.main, e.r.pipes, KIND_SHADOW, [])
+    e.stats.shadow_tris += (e.r.sc.tris - t0).to_u32()
+    host.Js.pass_end(p)
+}
+/// fills `cast` with instanced casters of one view
+fn Engine.gather(mut e: Engine, pl: [f32; 20], r: f32, lv: gfx.LodView, still: bool, moving: bool, eye: bool) {
+    e.r.sc.collect(e.instances, mut e.r.occ, pl, lv, Want { still, moving, skinned: false, shadow: true, eye, range: r }, mut e.r.cast)
+}
+fn Engine.gather_skins(mut e: Engine, pl: [f32; 20], c: core.V3, r: f32, lv: gfx.LodView, eye: bool) { e.r.sc.collect_skinned(e.instances, mut e.r.occ, pl, c, r, lv, eye, mut e.r.cast.main, mut e.r.skins) }
+fn Engine.gather_world(mut e: Engine, pl: [f32; 20], r: f32, lv: gfx.LodView, eye: bool) { e.r.world.collect_shadow(mut e.r.sc, pl, lv, r, mut e.r.occ, eye, mut e.r.w_cast) }
+/// LOD by shadow texel
+fn texel_view(pos: core.V3, vp: [f32; 16], size: u32) -> gfx.LodView {
+    gfx.LodView { c: pos, k: core.v3(vp[0], vp[4], vp[8]).length() * size.to_f32() * 0.5, min_px: 1.2, dyn_tol: 2.5 }
+}
+/// gives back the layer that face `f` of lamp `l` borrowed
+fn Engine.unlend(mut e: Engine, n: u64) {
+    let o = e.r.sh.own[n]
+    if o.light < 0 { return }
+    if o.light.to_u64() < e.r.lights.all.len() && e.r.lights.all[o.light.to_u64()].dyn[o.face] == (LAYERS + n.to_u32()).to_i32() { e.r.lights.all[o.light.to_u64()].dyn[o.face] = -1 }
+    e.r.sh.own[n] = Owner {}
+    e.r.sh.free.push(LAYERS + n.to_u32())
+}
+
+fn Engine.shadows(mut e: Engine, enc: u32) needs { host.Js } {
+    let nv = e.r.lights.n_views.to_u64()
+    for i in 0..nv {
+        for k in 0u64..16 { e.r.su[i * 64 + k] = e.r.lights.views[i * gfx.VF + k] }
+    }
+    if nv > 0 { host.Js.gpu_write_f32(e.r.shadow_u, 0, e.r.su[0..nv * 64]) }
+    if e.r.lights.hero >= 0 && !e.skips("shadow") {
+        let h = e.r.lights.hero.to_u64()
+        let v0 = e.r.lights.all[h].view0
+        if v0 >= 0 && e.keep_hero(h, v0.to_u64()) {
+            e.r.sh.hero_age += 1
+        } else if v0 >= 0 {
+            for k in 0u64..16 { e.r.sh.hero_vp[k] = e.r.lights.views[v0.to_u64() * gfx.VF + k] }
+            e.r.sh.hero_of = h.to_i32()
+            e.r.sh.hero_pos = e.r.lights.all[h].desc.pos
+            e.r.sh.hero_dir = e.r.lights.all[h].dir_n
+            e.r.sh.hero_age = 0
+            // The torch sits next to the eye: it shares the camera's LODs, so nothing shadows itself. What the eye cannot see, it hardly lights
+            let lv = gfx.LodView { min_px: 3.5, dyn_tol: 2.5, k: e.r.lod.k * e.r.tune[1], ..e.r.lod }
+            let pl = gfx.frustum(core.m4_get(e.r.lights.all[h].vps, 0))
+            let c = e.r.lights.all[h].desc.pos
+            let r = e.r.lights.all[h].desc.range
+            e.clear_casters()
+            e.gather_world(pl, r, lv, true)
+            e.gather(pl, r, gfx.LodView { c, ..lv }, true, true, true)
+            e.gather_skins(pl, c, r, lv, true)
+            e.shadow_pass(enc, e.r.sh.d_hero, v0.to_u32(), true, true)
+        }
+    }
+    let sv = e.r.sc.static_version.to_i64()
+    if e.r.sh.seen != sv {
+        e.r.sh.seen = sv
+        e.r.sh.all = 3
+    }
+    if e.r.lights.moved {
+        e.r.lights.moved = false
+        if e.r.sh.all < 1 { e.r.sh.all = 1 }
+    }
+    let budget: u32 = if e.r.sh.all > 0 { 64 } else { 6 }
+    e.r.sh.all -= 1
+    for n in 0..DYN.to_u64() {
+        let o = e.r.sh.own[n]
+        if o.light < 0 { continue }
+        let l = o.light.to_u64()
+        if !e.r.lights.all[l].used || e.r.lights.all[l].layer < 0 || e.r.lights.all[l].view0 < 0 || e.r.lights.all[l].dyn[o.face] != (LAYERS + n.to_u32()).to_i32() || !e.r.lights.active.contains(o.light.to_u32()) { e.unlend(n) }
+    }
+    let size = e.r.sh.maps.w
+    for ai in 0..e.r.lights.active.len() {
+        let l = e.r.lights.active[ai].to_u64()
+        if l.to_i32() == e.r.lights.hero || e.r.lights.all[l].layer < 0 || e.r.lights.all[l].view0 < 0 { continue }
+        let pos = e.r.lights.all[l].desc.pos
+        let range = e.r.lights.all[l].desc.range
+        let layer = e.r.lights.all[l].layer.to_u32()
+        let view0 = e.r.lights.all[l].view0.to_u32()
+        let faces = e.r.lights.all[l].layers
+        if e.r.lights.all[l].desc.shadow == core.Shadow.Dynamic {
+            for f in 0..faces {
+                let vp = core.m4_get(e.r.lights.all[l].vps, f.to_u64() * 16)
+                let lv = texel_view(pos, vp, size)
+                let pl = gfx.frustum(vp)
+                e.clear_casters()
+                e.gather_world(pl, range, lv, false)
+                e.gather(pl, range, lv, true, true, false)
+                e.gather_skins(pl, pos, range, lv, false)
+                e.shadow_pass(enc, e.r.sh.d_clear[(layer + f).to_u64()], view0 + f, true, false)
+            }
+            continue
+        }
+        let fresh = false
+        if e.r.lights.all[l].static_ver != sv && budget >= faces {
+            budget -= faces
+            e.r.lights.all[l].static_ver = sv
+            fresh = true
+            for f in 0..faces {
+                let vp = core.m4_get(e.r.lights.all[l].vps, f.to_u64() * 16)
+                let lv = texel_view(pos, vp, size)
+                let pl = gfx.frustum(vp)
+                e.clear_casters()
+                e.gather_world(pl, range, lv, false)
+                e.gather(pl, range, lv, true, false, false)
+                e.shadow_pass(enc, e.r.sh.d_clear[(layer + f).to_u64()], view0 + f, true, false)
+            }
+        }
+        // moving casters under fixed lamps: 30 times a second is plenty, 15 for lamps more than 14 m away; halves the cost of a crowd
+        let slow: u32 = if pos.dist(e.camera.pos) > 14.0 { 3 } else { 1 }
+        if e.r.dyn.fast { slow = slow * 2 + 1 }
+        for f in 0..faces {
+            if !fresh && e.r.index > 8 && (e.r.index + layer + f) & slow != 0 { continue }
+            let vp = core.m4_get(e.r.lights.all[l].vps, f.to_u64() * 16)
+            let lv = texel_view(pos, vp, size)
+            let pl = gfx.frustum(vp)
+            e.clear_casters()
+            e.gather(pl, range, lv, false, true, false)
+            e.gather_skins(pl, pos, range, lv, false)
+            let d = e.r.lights.all[l].dyn[f.to_u64()]
+            if e.r.cast.main.len() + e.r.skins.len() == 0 {
+                if d >= 0 { e.unlend((d.to_u32() - LAYERS).to_u64()) }
+                continue
+            }
+            if d < 0 {
+                // lamps come brightest first: the faintest go without
+                let .Some(n) = e.r.sh.free.try_pop() else { continue }
+                d = n.to_i32()
+                e.r.lights.all[l].dyn[f.to_u64()] = d
+                e.r.sh.own[(n - LAYERS).to_u64()] = Owner { light: l.to_i32(), face: f.to_u64() }
+            }
+            host.Js.enc_copy_texture(enc, e.r.sh.lend(layer + f, d.to_u32()))
+            e.shadow_pass(enc, e.r.sh.d_load[d.to_u64()], view0 + f, false, false)
+        }
+    }
+    for n in 0..DYN.to_u64() {
+        let o = e.r.sh.own[n]
+        if o.light < 0 { continue }
+        let l = o.light.to_u64()
+        if e.r.lights.all[l].layer >= 0 && e.r.lights.all[l].view0 >= 0 { e.r.lights.set_view_layer(e.r.lights.all[l].view0.to_u64() + o.face, (LAYERS + n.to_u32()).to_i32()) }
+    }
+}
+/// When saving work the torch's shadow map serves two frames (fog is made in the other ones), unless the torch turned or moved visibly. Its matrix stays the one it was drawn
+/// with, so shadows lie where they belong; only what walks through the beam is 8 ms behind.
+fn Engine.keep_hero(mut e: Engine, h: u64, v0: u64) -> bool {
+    if !e.r.dyn.lean() || e.r.cut || e.r.sh.hero_of != h.to_i32() || e.r.sh.hero_age > 0 || e.r.index & 1 == 0 { return false }
+    if e.r.lights.all[h].desc.pos.dist(e.r.sh.hero_pos) > 0.05 || e.r.lights.all[h].dir_n.dot(e.r.sh.hero_dir) < 0.9998 { return false }
+    for k in 0u64..16 { e.r.lights.views[v0 * gfx.VF + k] = e.r.sh.hero_vp[k] }
+    true
+}
+fn Engine.clear_casters(mut e: Engine) {
+    e.r.cast.clear()
+    e.r.w_cast.out.clear()
+    e.r.w_cast.masked.clear()
+    e.r.skins.clear()
+}
+
+// ── passes ──
+
+fn Engine.compute(mut e: Engine, enc: u32, name: str, group0: u32) -> u32 needs { host.Js } {
+    let p = host.Js.begin_compute(enc, name, e.gpu.timer.query_set, e.gpu.timer.pass(name))
+    host.Js.pass_group(p, 0, group0)
+    p
+}
+fn Engine.run(e: Engine, p: u32, pipe: u64, bg: u64, x: u32, y: u32) needs { host.Js } {
+    host.Js.pass_pipeline(p, e.r.pipes.c[pipe])
+    host.Js.pass_group(p, 1, e.r.rt.bg[bg])
+    host.Js.pass_dispatch(p, x, y, 1)
+}
+/// makes the groups this frame's half of the pairs needs, once per target size
+fn Engine.frame_groups(mut e: Engine, li: u64, o: u64) needs { host.Js } {
+    let t = e.r.rt.t.t
+    let lz = e.r.rt.lin[li].view
+    let k = li * 2 + o
+    let h: [u32; 7] = [0; 7]
+    for i in 0u64..7 { h[i] = e.r.rt.half[i].view }
+    if e.r.rt.bg[BG_CLUSTER] == 0 {
+        let g = gfx.Group {}
+        g.buf(0, e.r.cluster_b)
+        g.buf(1, e.r.light_b)
+        g.buf(2, e.r.frame_b)
+        e.r.rt.bg[BG_CLUSTER] = g.make("cluster", e.r.pipes.cluster)
+    }
+    if e.r.rt.bg[BG_LINZ + li * 5] == 0 {
+        for m in 0u64..5 {
+            let g = gfx.Group {}
+            g.res(0, t[gfx.R_DEPTH].view)
+            g.res(1, if m == 0 { e.r.rt.lin_mip[(1 - li) * 5 + 4] } else { e.r.rt.lin_mip[li * 5 + m - 1] })
+            g.res(2, e.r.rt.lin_mip[li * 5 + m])
+            e.r.rt.bg[BG_LINZ + li * 5 + m] = g.make("linz", e.r.pipes.linz)
+        }
+        let b = gfx.Group {}
+        b.buf(0, e.r.vpl_b)
+        b.buf(1, e.r.light_b)
+        b.buf(2, e.r.view_b)
+        b.buf(3, e.r.frame_b)
+        b.res(4, e.r.sh.hero.view)
+        b.res(5, t[gfx.R_ALBEDO].view)
+        b.res(6, t[gfx.R_NORMAL].view)
+        b.res(7, e.r.rt.lin_mip[li * 5])
+        b.buf(8, e.r.hero_inv)
+        b.res(9, e.r.point_s)
+        e.r.rt.bg[BG_BOUNCE + li] = b.make("bounce", e.r.pipes.bounce)
+        let w = gfx.Group {}
+        w.buf(0, e.r.water_b)
+        w.res(1, t[gfx.R_HDR2].view)
+        w.res(2, e.r.rt.lin_mip[li * 5])
+        e.r.rt.bg[BG_WATER + li] = w.make("water", e.r.pipes.water)
+    }
+    if e.r.rt.bg[BG_AO + k] == 0 {
+        let a = ao_group(lz, t, h[3], h[2 - o], h[0])
+        e.r.rt.bg[BG_AO + k] = a.make("ao", e.r.pipes.ao)
+        let f = ao_group(lz, t, h[0], h[2 - o], h[1 + o])
+        e.r.rt.bg[BG_AOF + k] = f.make("aof", e.r.pipes.ao)
+        let s = ssr_group(lz, t, h[0], h[6 - o], h[0], h[3], h[4])
+        e.r.rt.bg[BG_SSR + k] = s.make("ssr", e.r.pipes.ssr)
+        let q = ssr_group(lz, t, h[3], h[6 - o], h[4], h[5 + o], e.r.rt.scratch.view)
+        e.r.rt.bg[BG_SSRF + k] = q.make("ssrf", e.r.pipes.ssr)
+        let g = gfx.Group {}
+        g.res(0, t[gfx.R_DEPTH].view)
+        g.res(1, t[gfx.R_ALBEDO].view)
+        g.res(2, t[gfx.R_NORMAL].view)
+        g.res(3, t[gfx.R_ORM].view)
+        g.res(4, t[gfx.R_GI].view)
+        g.res(5, h[1 + o])
+        g.res(6, h[5 + o])
+        g.res(7, e.r.rt.lin_mip[li * 5])
+        g.res(8, t[gfx.R_HDR].view)
+        g.res(9, t[gfx.R_VELOCITY].view)
+        e.r.rt.bg[BG_LIGHT + k] = g.make("light", e.r.pipes.light)
+    }
+    if e.r.rt.bg[BG_MIP] == 0 {
+        for m in 0..e.r.rt.n_prev {
+            let g = gfx.Group {}
+            g.res(3, if m == 0 { t[gfx.R_HDR].view } else { e.r.rt.prev_mip[m - 1] })
+            g.res(4, e.r.rt.prev_mip[m])
+            e.r.rt.bg[BG_MIP + m] = g.make("mip", e.r.pipes.mip)
+        }
+    }
+    if e.r.rt.bg[BG_DECAL] == 0 || e.r.rt.decal_ver != e.r.decals.tex_version {
+        host.release(mut e.r.rt.bg[BG_DECAL])
+        e.r.rt.decal_ver = e.r.decals.tex_version
+        if e.r.decals.buf != 0 {
+            let g = gfx.Group {}
+            g.buf(0, e.r.decals.buf)
+            g.buf(1, e.r.decals.order)
+            g.res(2, t[gfx.R_DEPTH].view)
+            g.res(3, t[gfx.R_HDR2].view)
+            for i in 0u64..3 { g.res(4 + i.to_u32(), e.r.decals.tex[i].view) }
+            e.r.rt.bg[BG_DECAL] = g.make("decal", e.r.pipes.decal)
+        }
+    }
+}
+fn ao_group(lz: u32, t: [gfx.Tex; 11], a: u32, b: u32, to: u32) -> gfx.Group {
+    let g = gfx.Group {}
+    g.res(0, lz)
+    g.res(1, t[gfx.R_NORMAL].view)
+    g.res(2, t[gfx.R_VELOCITY].view)
+    g.res(3, a)
+    g.res(4, b)
+    g.res(5, to)
+    g
+}
+fn ssr_group(lz: u32, t: [gfx.Tex; 11], a: u32, hist: u32, aux: u32, to: u32, to_aux: u32) -> gfx.Group {
+    let g = gfx.Group {}
+    g.res(0, lz)
+    g.res(1, t[gfx.R_NORMAL].view)
+    g.res(2, t[gfx.R_ORM].view)
+    g.res(3, t[gfx.R_VELOCITY].view)
+    g.res(4, t[gfx.R_PREV_LIT].view)
+    g.res(5, a)
+    g.res(6, hist)
+    g.res(7, aux)
+    g.res(8, to)
+    g.res(9, to_aux)
+    g
+}
+
+/// matrices, jitter and the 192 numbers every shader reads
+fn Engine.write_frame(mut e: Engine, dt: f32, real_dt: f32, world: [f32; 16], proj: [f32; 16], vp_j: [f32; 16], proj_nj: [f32; 16], prev_jit: [f32; 2], jx: f32, jy: f32) needs { host.Js } {
+    let w = e.r.rt.w.to_f32()
+    let h = e.r.rt.h.to_f32()
+    let ow = e.r.rt.out_w.to_f32()
+    let oh = e.r.rt.out_h.to_f32()
+    core.m4_put(e.camera.view, mut e.r.fr, 0)
+    core.m4_put(world, mut e.r.fr, 16)
+    core.m4_put(proj, mut e.r.fr, 32)
+    core.m4_put(vp_j, mut e.r.fr, 48)
+    core.m4_put(core.m4_invert(vp_j, 0), mut e.r.fr, 64)
+    core.m4_put(e.camera.view_proj, mut e.r.fr, 80)
+    core.m4_put(e.r.prev_vp, mut e.r.fr, 96)
+    let has_hero = e.r.lights.hero >= 0 && e.r.lights.all[e.r.lights.hero.to_u64()].view0 >= 0
+    let hero: i32 = if has_hero { e.r.lights.hero_index } else { -1 }
+    let zs = 24.0 / (ZF / ZN).log2()
+    let sky: core.V3 = if e.sky.x + e.sky.y + e.sky.z > 0.0 { e.sky } else { e.r.env_sky }
+    let c = e.camera.pos
+    let q = e.r.prev_pos
+    let g = e.r.lights.group_gain
+    let d = e.r.gi.dims
+    let o = e.r.gi.origin
+    let s = e.r.gi.inv_spacing
+    let v: [f32; 80] = [
+        c.x, c.y, c.z, e.camera.near, q.x, q.y, q.z, e.r.time.to_f32()
+        w, h, 1.0 / w, 1.0 / h, ow, oh, 1.0 / ow, 1.0 / oh
+        e.r.jit[0], e.r.jit[1], prev_jit[0], prev_jit[1], 1.0 / proj_nj[0], 1.0 / proj_nj[5], jx, jy
+        dt, real_dt, e.r.real_time.to_f32(), ubits(e.r.index), g[0], g[1], g[2], g[3]
+        ubits(e.r.lights.count), ubits(hero.cast_unsigned()), ubits(e.r.gi.refl_count), ubits(if has_hero { 16 } else { 0 }), o.x, o.y, o.z, e.gi_scale
+        s.x, s.y, s.z, 0.0, d[0].to_f32(), d[1].to_f32(), d[2].to_f32(), e.wetness
+        e.fog.color.x, e.fog.color.y, e.fog.color.z, e.fog.density, e.fog.height_falloff, e.fog.base_y, ubits(quality_id(e.quality)), ubits(e.debug_view)
+        zs, 0.0 - ZN.log2() * zs, ZN, ZF, e.rain_pos.x, e.rain_pos.y, e.rain_pos.z, e.rain_intensity
+        e.rain_radius, e.bounce_gain, (w / ow).log2() + e.mip_bias, if e.r.dyn.lean() { 1.0 } else { 0.0 }, sky.x, sky.y, sky.z, 1.0
+        w / e.r.rt.aw.to_f32(), h / e.r.rt.ah.to_f32(), e.r.rt.pw.to_f32() / e.r.rt.aw.to_f32(), e.r.rt.ph.to_f32() / e.r.rt.ah.to_f32(), e.r.rt.pw.to_f32(), e.r.rt.ph.to_f32(), if e.r.keep_half { 1.0 } else { 0.0 }, 0.0
+    ]
+    for i in 0u64..80 { e.r.fr[112 + i] = v[i] }
+    host.Js.gpu_write_f32(e.r.frame_b, 0, e.r.fr)
+}
+/// emissive materials follow their lamp or their light map group
+fn Engine.write_glows(mut e: Engine) needs { host.Js } {
+    for i in 0..e.r.sc.mats.glows.len() {
+        let l = e.r.sc.mats.glows[i].lamp
+        if l == -1 && !e.r.sc.mats.glows[i].light.is_empty() {
+            l = if e.light_by_name(e.r.sc.mats.glows[i].light) is .Some(x) { x.to_i32() } else { -1 }
+            // not there while the level is loading: ask again next frame
+            e.r.sc.mats.glows[i].lamp = l
+        }
+        let k: f32 = 0.0
+        if l >= 0 {
+            let g = e.lamps[l.to_u64()].gid
+            if g >= 0 && e.lamps[l.to_u64()].enabled { k = e.r.lights.all[g.to_u64()].cur }
+        } else { k = e.r.lights.group_gain[if e.r.sc.mats.glows[i].group < 4 { e.r.sc.mats.glows[i].group } else { 0 }] }
+        if (k - e.r.sc.mats.glows[i].last).abs() > 0.004 {
+            e.r.sc.mats.glows[i].last = k
+            let c = e.r.sc.mats.glows[i].base.mul(k)
+            host.Js.gpu_write_f32(e.r.sc.mats.glows[i].buf, 16, [c.x, c.y, c.z])
+        }
+    }
+}
+
+fn Engine.gbuffer(mut e: Engine, enc: u32) needs { host.Js } {
+    let w = e.r.rt.w
+    let h = e.r.rt.h
+    let p = host.Js.begin_render(enc, e.r.rt.d_gbuffer, e.gpu.timer.query_set, e.gpu.timer.pass("gbuffer"))
+    host.Js.pass_viewport(p, 0.0, 0.0, w.to_f32(), h.to_f32())
+    host.Js.pass_group(p, 0, e.r.scene_bg)
+    host.Js.pass_group(p, 1, e.r.sc.draw_group(e.r.tc.detail.view))
+    if !e.skips("main") {
+        if e.r.w_main.out.len() > 0 {
+            e.r.world.bind(p, false)
+            draw_world(p, mut e.r.sc, e.r.world.looks, e.r.w_main.out, e.r.pipes, KIND_GB, e.r.lm)
+        }
+        draw_list(p, mut e.r.sc, e.r.main.main, e.r.pipes, KIND_GB, e.r.lm)
+        if e.r.w_main.masked.len() > 0 {
+            e.r.world.bind(p, false)
+            draw_world(p, mut e.r.sc, e.r.world.looks, e.r.w_main.masked, e.r.pipes, KIND_GB, e.r.lm)
+        }
+    }
+    if e.r.main.vm.len() > 0 {
+        // the gun never sinks into a wall: it has the nearest tenth of the depth range
+        let _ = host.Js.call(p, "setViewport", "[0,0,$w,$h,0.9,1]")
+        draw_list(p, mut e.r.sc, e.r.main.vm, e.r.pipes, KIND_GB, [])
+    }
+    host.Js.pass_end(p)
+}
+fn Engine.water_and_glass(mut e: Engine, enc: u32, li: u64) needs { host.Js } {
+    host.Js.enc_copy_texture(enc, e.r.rt.copy_hdr)
+    let p = host.Js.begin_render(enc, e.r.rt.d_water, e.gpu.timer.query_set, e.gpu.timer.pass("water"))
+    host.Js.pass_viewport(p, 0.0, 0.0, e.r.rt.w.to_f32(), e.r.rt.h.to_f32())
+    host.Js.pass_group(p, 0, e.r.scene_bg)
+    if e.r.water_n > 0 {
+        host.Js.pass_pipeline(p, e.r.pipes.p_water)
+        host.Js.pass_group(p, 1, e.r.rt.bg[BG_WATER + li])
+        host.Js.pass_draw(p, 6, e.r.water_n, 0, 0)
+    }
+    if e.r.main.glass.len() > 0 {
+        host.Js.pass_group(p, 1, e.r.sc.draw_group(e.r.tc.detail.view))
+        // far to near, by the first item of each batch
+        let c = e.camera.pos
+        e.r.main.glass.retain { d => !e.r.sc.batches[d.b.to_u64()].skinned }
+        e.r.far.clear()
+        for i in 0..e.r.main.glass.len() {
+            let n = e.r.sc.nodes[e.r.sc.batches[e.r.main.glass[i].b.to_u64()].items[0].to_u64()]
+            e.r.far.push(n.min.add(n.max).mul(0.5).dist(c))
+            let k = i
+            while k > 0 && e.r.far[k - 1] < e.r.far[k] {
+                e.r.far.swap(k, k - 1)
+                e.r.main.glass.swap(k, k - 1)
+                k -= 1
+            }
+        }
+        draw_list(p, mut e.r.sc, e.r.main.glass, e.r.pipes, KIND_GLASS, [])
+    }
+    host.Js.pass_end(p)
+}
+
+/// call when the frame's work starts, before the simulation
+pub fn Engine.frame_began(mut e: Engine) needs { host.Js } { e.r.began = host.Js.now() }
+/// dt = scaled time, real_dt = wall time. `phys` lets blood drops land on real geometry.
+pub fn Engine.render(mut e: Engine, phys: physics.World, dt: f32, real_dt: f32) needs { host.Js } {
+    if !e.r.up { return }
+    let t0 = host.Js.now()
+    e.pump()
+    if e.post.hdr_output != e.r.hdr {
+        // the lens pipeline compiles asynchronously: the old format stays until it is ready
+        let on = e.post.hdr_output
+        let s = e.r.fx.set_hdr(mut e.gpu, on)
+        if s == host.READY { e.configure(on) }
+        if s == host.FAILED {
+            host.fail_log("hdr: ${e.r.fx.error}")
+            e.post.hdr_output = e.r.hdr
+        }
+    }
+    e.r.index += 1
+    e.sync()
+    e.r.time = e.r.time + dt.to_f64()
+    e.r.real_time = e.r.real_time + real_dt.to_f64()
+    let wall = t0 - e.r.last_t
+    e.r.last_t = t0
+    if dt > 0.0 { e.r.dyn.update(if e.gpu.timer.set != 0 { e.gpu.timer.last_total.to_f64() } else { -1.0 }, e.gpu.timer.seq, wall, e.r.last_cpu, real_dt.to_f64() * 1000.0) }
+    e.stats.fps = e.stats.fps * 0.95 + (1000.0 / (if wall > 0.1 { wall } else { 0.1 })).to_f32() * 0.05
+    e.set_size()
+
+    // camera
+    let w = e.r.rt.w
+    let h = e.r.rt.h
+    let ow = e.r.rt.out_w.to_f32()
+    let oh = e.r.rt.out_h.to_f32()
+    if e.camera.pos.dist(e.r.prev_pos) > 3.0 { e.r.cut = true }
+    let prev_jit = e.r.jit
+    let spread = ow * 1.35 / w.to_f32()
+    let phases = (8.0 * spread * spread).ceil().to_u32()
+    let ph = e.r.index % maxu(16, phases) + 1
+    e.r.jit = [halton(ph, 2) - 0.5, halton(ph, 3) - 0.5]
+    let jx = 2.0 * e.r.jit[0] / w.to_f32()
+    let jy = -2.0 * e.r.jit[1] / h.to_f32()
+    let world = core.m4_trs(e.camera.pos, e.camera.quat, core.ONE)
+    e.camera.view = core.m4_invert(world, 0)
+    let nj = core.m4_persp_rz(e.camera.fov_y, ow / oh, e.camera.near)
+    let vp = core.m4_mul(nj, 0, e.camera.view, 0)
+    let proj = nj
+    proj[8] = proj[8] - jx
+    proj[9] = proj[9] - jy
+    let vpj = core.m4_mul(proj, 0, e.camera.view, 0)
+    e.camera.proj = nj
+    e.camera.view_proj = vp
+    if e.r.cut {
+        e.r.prev_vp = vp
+        e.r.prev_pos = e.camera.pos
+    }
+    e.step_fx(phys, dt)
+    e.r.lights.update(e.camera.pos, e.r.time)
+    let ln = if e.r.lights.count > 0 { e.r.lights.count.to_u64() } else { 1 }
+    host.Js.gpu_write_f32(e.r.light_b, 0, e.r.lights.data[0..ln * gfx.LF])
+    // saving work: fog, occlusion and reflections in odd frames, the torch's shadow map and bloom in even ones
+    e.r.keep_half = e.r.dyn.lean() && !e.r.cut && e.r.index & 1 == 0 && !e.r.keep_half && e.r.half_w == w
+    if !e.r.keep_half {
+        e.r.half_new = 1 - e.r.half_new
+        e.r.half_w = w
+    }
+    e.write_frame(dt, real_dt, world, proj, vpj, nj, prev_jit, jx, jy)
+    e.write_glows()
+    if e.r.scene_ver != e.r.gi.version.to_i64() { e.build_scene() }
+    e.r.lod = gfx.LodView { c: e.camera.pos, k: h.to_f32() * 0.5 * nj[5] * e.r.tune[0], min_px: 0.8, dyn_tol: 1.4 }
+    e.r.sc.draws = 0
+    e.r.sc.tris = 0.0
+    e.stats.shadow_tris = 0
+    let pl = gfx.frustum(vp)
+    e.r.sc.update(mut e.gpu, mut e.instances, e.models, e.camera.pos, pl)
+    if e.r.cut { e.r.occ.reset() }
+    e.r.occ.begin(e.camera.pos, e.r.lod.k)
+    e.gpu.timer.begin()
+    let enc = host.Js.enc_new()
+    e.r.gi.update(enc, e.r.lights.group_gain)
+    e.r.sc.encode_skin(mut e.gpu, enc, e.instances, e.models)
+    if e.r.lights.n_views > 0 {
+        e.shadows(enc)
+        host.Js.gpu_write_f32(e.r.view_b, 0, e.r.lights.views[0..e.r.lights.n_views.to_u64() * gfx.VF])
+    }
+    e.r.rt.li = 1 - e.r.rt.li
+    let li = e.r.rt.li
+    let odd = e.r.half_new
+    e.r.rt.t.t[gfx.R_LINZ] = e.r.rt.lin[li]
+    e.r.rt.t.t[gfx.R_PREV_DEPTH] = e.r.rt.lin[1 - li]
+    e.r.rt.copies()
+    e.frame_groups(li, odd)
+    let c = e.compute(enc, "cluster", e.r.pipes.empty_bg)
+    host.Js.pass_pipeline(c, e.r.pipes.c[P_CLUSTER])
+    host.Js.pass_group(c, 1, e.r.rt.bg[BG_CLUSTER])
+    host.Js.pass_dispatch(c, 4, 3, 6)
+    host.Js.pass_end(c)
+
+    // surfaces
+    e.r.main.clear()
+    e.r.sc.collect(e.instances, mut e.r.occ, pl, e.r.lod, Want {}, mut e.r.main)
+    e.r.world.collect(mut e.r.sc, pl, e.r.lod, mut e.r.occ, mut e.r.w_main)
+    e.gbuffer(enc)
+    e.r.occ.encode(mut e.gpu, enc, e.r.rt.t.t[gfx.R_DEPTH], w, h, e.camera.near, vp, e.camera.pos)
+    e.stats.culled = e.r.occ.culled
+    if !e.skips("decals") && e.r.rt.bg[BG_DECAL] != 0 && e.r.decals.cull(vp, e.r.time) > 0 {
+        host.Js.enc_copy_texture(enc, e.r.rt.copy_normal)
+        let p = host.Js.begin_render(enc, e.r.rt.d_decal, e.gpu.timer.query_set, e.gpu.timer.pass("decals"))
+        host.Js.pass_viewport(p, 0.0, 0.0, w.to_f32(), h.to_f32())
+        host.Js.pass_pipeline(p, e.r.pipes.p_decal)
+        host.Js.pass_group(p, 0, e.r.scene_bg)
+        host.Js.pass_group(p, 1, e.r.rt.bg[BG_DECAL])
+        host.Js.pass_draw(p, 36, e.r.decals.count, 0, 0)
+        host.Js.pass_end(p)
+    }
+
+    // light
+    let z = e.compute(enc, "linz", e.r.scene_bg)
+    for m in 0u32..5 { e.run(z, if m == 0 { P_LIN0 } else { P_LIND }, BG_LINZ + li * 5 + m.to_u64(), mip_groups(w, m), mip_groups(h, m)) }
+    host.Js.pass_end(z)
+    let hero = e.r.lights.hero
+    if hero >= 0 && e.r.lights.all[hero.to_u64()].view0 >= 0 {
+        let x = hero.to_u64()
+        let r = e.r.lights.all[x].right
+        let f = e.r.lights.all[x].dir_n
+        let u = r.cross(f)
+        let q = e.r.lights.all[x].desc.pos
+        host.Js.gpu_write_f32(e.r.hero_inv, 0, [r.x, r.y, r.z, 0.0, u.x, u.y, u.z, 0.0, 0.0 - f.x, 0.0 - f.y, 0.0 - f.z, 0.0, q.x, q.y, q.z, 1.0])
+        let p = e.compute(enc, "bounce", e.r.pipes.empty_bg)
+        e.run(p, P_BOUNCE, BG_BOUNCE + li, 1, 1)
+        host.Js.pass_end(p)
+    }
+    let hw = groups((w + 1) / 2)
+    let hh = groups((h + 1) / 2)
+    let k = li * 2 + odd
+    if !e.skips("ao") && !e.r.keep_half {
+        let p = e.compute(enc, "ao", e.r.scene_bg)
+        e.run(p, P_AO, BG_AO + k, hw, hh)
+        e.run(p, P_AOF, BG_AOF + k, hw, hh)
+        host.Js.pass_end(p)
+    }
+    if !e.skips("ssr") && !e.r.keep_half {
+        let p = e.compute(enc, "ssr", e.r.scene_bg)
+        e.run(p, P_SSR, BG_SSR + k, hw, hh)
+        e.run(p, P_SSRF, BG_SSRF + k, hw, hh)
+        host.Js.pass_end(p)
+    }
+    if !e.skips("light") {
+        let p = e.compute(enc, "light", e.r.scene_bg)
+        e.run(p, P_LIGHT, BG_LIGHT + k, groups(w), groups(h))
+        host.Js.pass_end(p)
+    }
+    if (e.r.water_n > 0 || e.r.main.glass.len() > 0) && !e.skips("water") { e.water_and_glass(enc, li) }
+    // blurred copies of the lit picture, for the reflections of the next frame. When saving work the next frame has none unless this one kept its own
+    if e.debug_view == 0 && (e.r.keep_half || !e.r.dyn.lean()) {
+        let p = e.compute(enc, "mips", e.r.scene_bg)
+        for m in 0..e.r.rt.n_prev { e.run(p, P_MIP, BG_MIP + m, mip_groups(w, m.to_u32() + 1), mip_groups(h, m.to_u32() + 1)) }
+        host.Js.pass_end(p)
+    }
+
+    // screen passes
+    let fr = gfx.Frame { index: e.r.index, dt, real_dt, time: e.r.time, real_time: e.r.real_time, scene: e.r.scene_bg, res: e.r.rt.t, camera: e.camera, post: e.post, w, h, color: gfx.R_HDR, fast: e.r.dyn.lean(), fast_display: e.r.dyn.fast, jitter_x: e.r.jit[0], jitter_y: e.r.jit[1], camera_cut: e.r.cut }
+    let all = e.debug_view == 0
+    if all && !e.skips("fog") { e.r.fx.fog(mut e.gpu, enc, mut fr) }
+    if all && !e.skips("particles") { e.r.fx.particles(mut e.gpu, enc, mut fr) }
+    e.r.fx.taa(mut e.gpu, enc, mut fr)
+    e.r.fx.exposure(mut e.gpu, enc, mut fr)
+    if all && !e.skips("bloom") { e.r.fx.bloom(mut e.gpu, enc, mut fr) }
+    e.r.fx.lens(mut e.gpu, enc, mut fr)
+    e.r.sc.flush()
+    e.gpu.timer.resolve(enc)
+    host.Js.enc_submit(enc)
+    e.gpu.timer.collect()
+    e.r.occ.submitted()
+
+    e.r.prev_vp = vp
+    e.r.rt.pw = w
+    e.r.rt.ph = h
+    e.r.prev_pos = e.camera.pos
+    e.r.cut = false
+    let t1 = host.Js.now()
+    e.stats.gpu_ms = e.gpu.timer.total
+    e.stats.cpu_ms = e.stats.cpu_ms * 0.95 + (t1 - t0).to_f32() * 0.05
+    // since the display frame began: game logic included
+    // main thread ms of the whole frame. Not since the browser's frame time: that lags whenever frames are missed, whoever is to blame
+    e.r.last_cpu = t1 - (if e.r.began > 0.0 { e.r.began } else { t0 })
+    e.r.began = 0.0
+    e.stats.draws = e.r.sc.draws
+    e.stats.tris = e.r.sc.tris.to_u32()
+    e.stats.instances = e.r.sc.count
+    e.stats.lights = e.r.lights.count
+    e.stats.vram_mb = ((e.gpu.vram_tex + e.gpu.vram_buf) / 1000000.0).to_f32()
+}

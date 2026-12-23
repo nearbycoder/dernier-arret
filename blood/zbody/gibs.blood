@@ -1,0 +1,123 @@
+/// Flying lumps of flesh. Port of src/zombies/gibs.ts: the caller owns the instances and carries out `GibFx`.
+namespace zbody
+
+pub const NO_INST: u32 = 4294967295
+
+/// what the simulation knows of a gore model: its scale and largest extent (`max(model.max - model.min)`)
+@derive(Copy)
+pub struct GibPart { pub scale: f32, pub extent: f32 }
+@derive(Copy)
+pub struct Gib {
+    /// engine instance; NO_INST until the caller has made one for `part` (cast_shadow, bloodiness 1)
+    pub inst: u32 = NO_INST
+    pub part: u32 = 0
+    pub p: core.V3 = core.V3 {}
+    pub v: core.V3 = core.V3 {}
+    pub q: core.Quat = core.Quat {}
+    pub w: core.V3 = core.V3 {}
+    pub r: f32 = 0.0
+    pub s: f32 = 1.0
+    pub t: f32 = 0.0
+    pub hits: u32 = 0
+    pub rest: bool = false
+    /// moved in the last update
+    pub moved: bool = false
+    tr: f32 = 0.0
+}
+/// in the order the TypeScript game did them
+@derive(Copy)
+pub enum GibFx {
+    /// remove this instance
+    Gone(u32)
+    /// decal: blood_splat for the first hit, blood_drip after
+    Splat { first: bool, pos: core.V3, normal: core.V3, size: f32, rot: f32 }
+    /// BodyFall event, speed 0.6
+    Fall { pos: core.V3, surface: core.Surface }
+    /// blood_mist, scale 0.25, count 1, straight down
+    Mist { pos: core.V3 }
+}
+pub struct Gibs { pub list: Vec<Gib> = [], pub parts: Vec<GibPart> = [] }
+pub fn Gibs.new(move parts: Vec<GibPart>) -> Gibs { Gibs { parts: move parts } }
+/// afterwards give every gib without an instance one. TypeScript defaults: spread 0.8, size 1.
+pub fn Gibs.burst(mut g: Gibs, mut rng: core.Rng, p: core.V3, dir: core.V3, n: u32, speed: f32, spread: f32, size: f32, mut out: Vec<GibFx>) {
+    if g.parts.is_empty() { return }
+    for k in 0..n {
+        let i = rng.below(g.parts.len())
+        let s = g.parts[i].scale * size * (0.75 + rng.next() * 0.5)
+        let sp = speed * (0.45 + rng.next() * 0.8)
+        let ext = g.parts[i].extent * s
+        let b = Gib { part: i.to_u32(), s, r: core.maxf(0.012, core.minf(0.06, ext * 0.28)) }
+        b.p = core.v3(p.x + (rng.next() - 0.5) * 0.08, p.y + (rng.next() - 0.5) * 0.08, p.z + (rng.next() - 0.5) * 0.08)
+        b.v = core.v3(dir.x * sp + (rng.next() - 0.5) * 2.0 * spread * speed, dir.y * sp + (rng.next() * 1.1 - 0.1) * spread * speed, dir.z * sp + (rng.next() - 0.5) * 2.0 * spread * speed)
+        b.q = core.quat(rng.next() - 0.5, rng.next() - 0.5, rng.next() - 0.5, rng.next()).norm()
+        b.w = core.v3((rng.next() - 0.5) * 26.0, (rng.next() - 0.5) * 26.0, (rng.next() - 0.5) * 26.0)
+        g.list.push(b)
+    }
+    while g.list.len() > 48 { g.drop_at(0, mut out) }
+}
+fn Gibs.drop_at(mut g: Gibs, i: u64, mut out: Vec<GibFx>) {
+    if g.list[i].inst != NO_INST { out.push(GibFx.Gone(g.list[i].inst)) }
+    let _ = g.list.try_remove(i)
+}
+/// `out` is appended to
+pub fn Gibs.update(mut g: Gibs, phys: physics.World, mut rng: core.Rng, dt: f32, mut out: Vec<GibFx>) {
+    g.update_in(mut rng, dt, mut out) { p, rad => phys.collide_sphere(p, rad) }
+}
+/// the same in any world: `collide` pushes a sphere out, None when it is free
+pub fn Gibs.update_in(mut g: Gibs, mut rng: core.Rng, dt: f32, mut out: Vec<GibFx>, collide: |core.V3, f32| -> Option<physics.Contact>) {
+    let k = g.list.len()
+    while k > 0 {
+        k = k - 1
+        let b = g.list[k]
+        b.t = b.t + dt
+        b.moved = false
+        if b.t > 24.0 {
+            g.drop_at(k, mut out)
+            continue
+        }
+        if b.rest {
+            g.list[k] = b
+            continue
+        }
+        b.v.y = b.v.y - 9.81 * dt
+        b.p = b.p.mad(b.v, dt)
+        if collide(b.p, b.r) is .Some(h) {
+            b.p = h.pos
+            let n = h.normal
+            let vn = b.v.dot(n)
+            if vn < 0.0 {
+                let e: f32 = if vn < -1.5 { 0.22 } else { 0.0 }
+                b.v = b.v.mad(n, 0.0 - vn).mul(if n.y > 0.5 { 0.62 } else { 0.8 }).mad(n, 0.0 - vn * e)
+                b.w = b.w.mul(0.6)
+                if vn < -1.4 && b.hits < 3 {
+                    b.hits = b.hits + 1
+                    let pos = b.p.mad(n, 0.0 - b.r)
+                    let size = 0.1 + rng.next() * 0.22
+                    out.push(GibFx.Splat { first: b.hits == 1, pos, normal: n, size, rot: rng.next() * 6.28 })
+                    if b.hits == 1 { out.push(GibFx.Fall { pos, surface: h.surface }) }
+                }
+            }
+            if b.v.len2() < 0.02 && n.y > 0.5 { b.rest = true }
+        } else {
+            if b.t < 0.8 {
+                b.tr = b.tr - dt
+                if b.tr <= 0.0 {
+                    b.tr = 0.05
+                    out.push(GibFx.Mist { pos: b.p })
+                }
+            }
+        }
+        if b.p.y < -20.0 { b.t = 99.0 }
+        b.q = q_exp(b.w.x * dt, b.w.y * dt, b.w.z * dt).mul(b.q).norm()
+        b.moved = true
+        g.list[k] = b
+    }
+}
+pub fn Gib.transform(g: Gib) -> [f32; 16] { core.m4_trs(g.p, g.q, core.v3(g.s, g.s, g.s)) }
+/// forgets them all; `out` gets their instances
+pub fn Gibs.clear(mut g: Gibs, mut out: Vec<GibFx>) {
+    for b in g.list {
+        if b.inst != NO_INST { out.push(GibFx.Gone(b.inst)) }
+    }
+    g.list.clear()
+}

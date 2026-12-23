@@ -1,0 +1,159 @@
+/// Headless stand-in for the horde, the same as in src/game/__tests__/stubs.ts. build.sh puts it in the place of blood/zombies.
+namespace zombies
+
+struct Def { hp: f64, sp0: f64, sp1: f64, dmg: f64, reach: f64, cd0: f64, cd1: f64 }
+const DEF: [Def; 6] = [
+    Def { hp: 100.0, sp0: 0.72, sp1: 1.12, dmg: 14.0, reach: 1.3, cd0: 0.5, cd1: 1.3 }
+    Def { hp: 72.0, sp0: 3.4, sp1: 4.5, dmg: 11.0, reach: 1.35, cd0: 0.35, cd1: 0.8 }
+    Def { hp: 620.0, sp0: 0.95, sp1: 1.1, dmg: 34.0, reach: 1.65, cd0: 0.9, cd1: 1.6 }
+    Def { hp: 62.0, sp0: 1.1, sp1: 1.5, dmg: 9.0, reach: 1.05, cd0: 0.5, cd1: 1.1 }
+    Def { hp: 115.0, sp0: 0.9, sp1: 1.2, dmg: 8.0, reach: 1.25, cd0: 0.9, cd1: 1.6 }
+    Def { hp: 92.0, sp0: 1.7, sp1: 2.5, dmg: 10.0, reach: 1.3, cd0: 0.4, cd1: 1.0 }
+]
+fn index_of(k: core.ZombieKind) -> u64 { match k { .Walker => 0, .Runner => 1, .Brute => 2, .Crawler => 3, .Screamer => 4, .Burning => 5 } }
+fn zone_mul(z: core.HitZone) -> f64 { match z { .Head => 3.1, .Neck => 2.1, .Torso => 1.0, .Gut => 0.9, .ArmL => 0.5, .ArmR => 0.5, .LegL => 0.6, .LegR => 0.6 } }
+
+@derive(Copy)
+struct Z { id: u32, kind: core.ZombieKind, pos: core.V3, hp: f64, speed: f64, dmg: f64, cd: f64 = 0.0, wind: f64 = 0.0, scream: f64 = 3.0 }
+
+pub struct Zombies { pub speed_scale: f32 = 1.0, pub zs: Vec<Z> = [], nid: u32 = 0 }
+pub fn Zombies.new() -> Zombies { Zombies {} }
+pub fn Zombies.load(mut z: Zombies, mut cx: sim.Ctx) -> engine.Progress needs { host.Js } { engine.Progress.Finished }
+@derive(Copy)
+pub struct SpawnOpts { pub health: f32 = 1.0, pub speed: f32 = 1.0, pub damage: f32 = 1.0 }
+pub fn Zombies.spawn_at(mut z: Zombies, mut cx: sim.Ctx, kind: core.ZombieKind, at: u64, o: SpawnOpts) -> u32 {
+    let p = cx.level.spawns[at].pos
+    z.spawn(mut cx, kind, p, o)
+}
+pub fn Zombies.spawn(mut z: Zombies, mut cx: sim.Ctx, kind: core.ZombieKind, pos: core.V3, o: SpawnOpts) -> u32 {
+    let k = DEF[index_of(kind)]
+    let y = cx.phys.ground_height(pos.x, pos.z, pos.y + 0.3) ?? pos.y
+    z.nid += 1
+    let r = cx.rng.next().to_f64()
+    z.zs.push(Z { id: z.nid, kind, pos: core.v3(pos.x, y, pos.z), hp: k.hp * o.health.to_f64(), speed: (k.sp0 + (k.sp1 - k.sp0) * r) * o.speed.to_f64(), dmg: k.dmg * o.damage.to_f64() })
+    z.nid
+}
+fn Zombies.tell(z: Zombies, mut cx: sim.Ctx) {
+    cx.horde.clear()
+    for q in z.zs { cx.horde.push(sim.Walker { id: q.id, kind: q.kind, pos: q.pos, hp: q.hp.to_f32() }) }
+}
+pub fn Zombies.update(mut z: Zombies, mut cx: sim.Ctx, dt: f32) {
+    for i in 0..z.zs.len() { z.step(mut cx, i, dt) }
+    z.tell(mut cx)
+}
+fn Zombies.step(mut z: Zombies, mut cx: sim.Ctx, i: u64, dt: f32) {
+    let me = z.zs[i]
+    let k = DEF[index_of(me.kind)]
+    let t = dt.to_f64()
+    me.cd = me.cd - t
+    let s = cx.nav.sample(me.pos)
+    let pp = cx.player.pos
+    let d = core.hypot2(pp.x - me.pos.x, pp.z - me.pos.z).to_f64()
+    let high = (pp.y - me.pos.y).abs()
+    if me.kind == core.ZombieKind.Screamer && d < 14.0 {
+        me.scream = me.scream - t
+        if me.scream < 0.0 {
+            me.scream = 9.0
+            cx.push(core.Event.ZombieVoice { id: me.id, kind: me.kind, voice: core.Voice.Scream, pos: me.pos })
+        }
+    }
+    if me.wind > 0.0 {
+        me.wind = me.wind - t
+        if me.wind <= 0.0 && d < k.reach + 0.2 && high < 1.2 { cx.push(core.Event.HurtPlayer { damage: me.dmg.to_f32(), dir: pp.sub(me.pos).norm(), from: me.id.to_i32() }) }
+        z.zs[i] = me
+        return
+    }
+    if d < k.reach - 0.1 && me.cd <= 0.0 && high < 1.0 {
+        me.wind = 0.42
+        me.cd = 0.9 + k.cd0 + (k.cd1 - k.cd0) * cx.rng.next().to_f64()
+        cx.push(core.Event.ZombieVoice { id: me.id, kind: me.kind, voice: core.Voice.Attack, pos: me.pos })
+        z.zs[i] = me
+        return
+    }
+    z.zs[i] = me
+    let .Some(w) = s else { return }
+    if d < 0.9 { return }
+    if w.link is .Some(l) && core.hypot2(l.from.x - me.pos.x, l.from.z - me.pos.z) < 0.4 {
+        z.zs[i].pos = l.to
+        z.zs[i].wind = if l.kind == physics.LinkKind.Climb { 1.1 } else { 0.4 }
+        return
+    }
+    let vx = w.dir_x
+    let vz = w.dir_z
+    for j in 0..z.zs.len() {
+        if j == i { continue }
+        let ax = me.pos.x - z.zs[j].pos.x
+        let az = me.pos.z - z.zs[j].pos.z
+        let l = core.hypot2(ax, az)
+        if l < 0.7 && l > 0.001 {
+            vx = vx + ax / l * (0.7 - l) * 2.0
+            vz = vz + az / l * (0.7 - l) * 2.0
+        }
+    }
+    let v = (me.speed * z.speed_scale.to_f64() * t).to_f32()
+    z.zs[i].pos = cx.phys.move_capsule(me.pos, 0.26, 1.7, core.v3(vx * v, -4.0 * dt, vz * v), 0.38).pos
+}
+pub fn Zombies.on_event(mut z: Zombies, mut cx: sim.Ctx, e: core.Event) {}
+pub fn Zombies.raycast(z: Zombies, o: core.V3, d: core.V3, max: f32) -> Option<core.ZombieHit> {
+    let l = z.raycast_all(o, d, max)
+    if l.is_empty() { .None } else { .Some(l[0]) }
+}
+pub fn Zombies.raycast_all(z: Zombies, o: core.V3, d: core.V3, max: f32) -> Vec<core.ZombieHit> {
+    let out: Vec<core.ZombieHit> = []
+    for q in z.zs {
+        let k: f64 = if q.kind == core.ZombieKind.Crawler { 0.3 } else { 1.0 }
+        let r: f64 = if q.kind == core.ZombieKind.Brute { 0.42 } else { 0.28 }
+        let dx = o.x.to_f64() - q.pos.x.to_f64()
+        let dz = o.z.to_f64() - q.pos.z.to_f64()
+        let vx = d.x.to_f64()
+        let vz = d.z.to_f64()
+        let a = vx * vx + vz * vz
+        let b = dx * vx + dz * vz
+        let c = dx * dx + dz * dz - r * r
+        let s = b * b - a * c
+        if s < 0.0 || a < 0.000000001 { continue }
+        let t = (0.0 - b - s.sqrt()) / a
+        if t < 0.0 || t > max.to_f64() { continue }
+        let y = (o.y.to_f64() + d.y.to_f64() * t - q.pos.y.to_f64()) / k
+        if y < 0.0 || y > 1.78 { continue }
+        let u = dx * dx + dz * dz - b * b / a
+        let off = if u > 0.0 { u.sqrt() } else { 0.0 }
+        if y > 1.44 && off > 0.115 { continue }
+        let zone = if y > 1.5 { core.HitZone.Head } else { if y > 1.42 { core.HitZone.Neck } else { if off > r * 0.8 && y > 0.8 { core.HitZone.ArmL } else { if y > 1.05 { core.HitZone.Torso } else { if y > 0.85 { core.HitZone.Gut } else { core.HitZone.LegL } } } } }
+        let h = core.ZombieHit { zombie: q.id, zone, pos: o.mad(d, t.to_f32()), normal: core.v3(0.0, 0.0, 1.0), dist: t.to_f32(), node: 0 }
+        let at = out.find_index({ x => x.dist > h.dist }) ?? out.len()
+        try { out.insert(at, h)? } catch { _ => out.push(h) }
+    }
+    out
+}
+@derive(Copy)
+pub struct Dealt { pub killed: bool, pub dealt: f32 }
+pub fn Zombies.damage(mut z: Zombies, mut cx: sim.Ctx, i: core.Damage) -> Dealt {
+    let id = i.hit.zombie
+    let .Some(k) = z.zs.find_index({ q => q.id == id }) else { return Dealt { killed: false, dealt: 0.0 } }
+    let dmg = i.damage.to_f64() * zone_mul(i.hit.zone)
+    z.zs[k].hp = z.zs[k].hp - dmg
+    let q = z.zs[k]
+    let killed = q.hp <= 0.0
+    cx.push(core.Event.ZombieHit { id, kind: q.kind, zone: i.hit.zone, damage: dmg.to_f32(), pos: i.hit.pos, dir: i.dir, weapon: i.weapon, killed })
+    if killed {
+        let _ = z.zs.try_remove(k)
+        let off: Option<core.HitZone> = if i.weapon == core.Source.Gun(core.Weapon.Shotgun) && i.distance < 5.0 { .Some(i.hit.zone) } else { .None }
+        cx.push(core.Event.ZombieKill { id, kind: q.kind, zone: i.hit.zone, pos: q.pos, weapon: i.weapon, distance: i.distance, dismember: off, airborne: false })
+    }
+    Dealt { killed, dealt: dmg.to_f32() }
+}
+pub fn Zombies.explode(mut z: Zombies, mut cx: sim.Ctx, pos: core.V3, radius: f32, damage: f32) -> u32 {
+    let n: u32 = 0
+    let all: Vec<Z> = z.zs.clone()
+    for q in all {
+        let d = q.pos.dist(pos)
+        if d >= radius { continue }
+        let r = z.damage(mut cx, core.Damage { hit: core.ZombieHit { zombie: q.id, zone: core.HitZone.Torso, pos: q.pos, normal: core.UP, dist: d, node: 0 }, damage: damage * (1.0 - 0.6 * d / radius), dir: core.UP, impulse: 5.0, weapon: core.Source.Grenade, distance: d })
+        if r.killed { n += 1 }
+    }
+    n
+}
+pub fn Zombies.alive(z: Zombies) -> u32 { z.zs.len().to_u32() }
+pub fn Zombies.clear(mut z: Zombies, mut cx: sim.Ctx) { z.zs.clear() }
+pub fn Zombies.remove(mut z: Zombies, mut cx: sim.Ctx, id: u32) { z.zs.retain { q => q.id != id } }

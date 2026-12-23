@@ -1,0 +1,307 @@
+/// Building the query structures: a binned-SAH bounding volume hierarchy and a dilated uniform grid. Same tree and same order as src/physics/index.ts.
+namespace physics
+
+/// spheres up to DILATE need one cell lookup
+const CELL: f64 = 0.5
+const DILATE: f64 = 0.22
+const BINS: u64 = 12
+const FAR: f32 = 1.0e30
+/// numbers per triangle in World.tri: 9 for the corners, 3 for the normal
+const TS: u64 = 12
+/// deeper splits are halved evenly, so a query stack of STACK entries always suffices
+const MAX_DEPTH: u64 = 40
+const STACK: u64 = 64
+
+struct Builder {
+    /// min and max per source triangle
+    tb: Vec<f32>
+    order: Vec<u32>
+    nb: Vec<f32>
+    na: Vec<u32>
+    nc: Vec<u32>
+    count: u64
+}
+
+@inline fn reset6(mut b: [f32], o: u64) {
+    b[o] = FAR
+    b[o + 1] = FAR
+    b[o + 2] = FAR
+    b[o + 3] = 0.0 - FAR
+    b[o + 4] = 0.0 - FAR
+    b[o + 5] = 0.0 - FAR
+}
+@inline fn grow6(mut b: [f32], o: u64, s: [f32], so: u64) {
+    for a in 0u64..3 {
+        if s[so + a] < b[o + a] { b[o + a] = s[so + a] }
+        if s[so + 3 + a] > b[o + 3 + a] { b[o + 3 + a] = s[so + 3 + a] }
+    }
+}
+fn area6(b: [f32], o: u64) -> f64 {
+    let x = b[o + 3].to_f64() - b[o].to_f64()
+    let y = b[o + 4].to_f64() - b[o + 1].to_f64()
+    let z = b[o + 5].to_f64() - b[o + 2].to_f64()
+    if x < 0.0 { 0.0 } else { x * y + y * z + z * x }
+}
+/// min + max of triangle t along an axis
+@inline fn centre2(tb: [f32], t: u64, ax: u64) -> f64 { tb[t * 6 + ax].to_f64() + tb[t * 6 + 3 + ax].to_f64() }
+
+fn split(mut b: Builder, node: u64, lo: u64, hi: u64, depth: u64) {
+    let box6: [f32; 6] = [0.0; 6]
+    reset6(mut box6, 0)
+    for i in lo..hi { grow6(mut box6, 0, b.tb, b.order[i].to_u64() * 6) }
+    for a in 0u64..6 { b.nb[node * 6 + a] = box6[a] }
+    let cnt = hi - lo
+    if cnt <= 3 {
+        b.na[node] = lo.to_u32()
+        b.nc[node] = cnt.to_u32()
+        return
+    }
+    let best_cost: f64 = 1.0e30
+    let best_ax: u64 = 3
+    let best_bin: i64 = 0
+    let cmin: f64 = 0.0
+    let cscale: f64 = 0.0
+    for ax in 0u64..3 {
+        let mn: f64 = 1.0e30
+        let mx: f64 = -1.0e30
+        for i in lo..hi {
+            let c = centre2(b.tb, b.order[i].to_u64(), ax)
+            if c < mn { mn = c }
+            if c > mx { mx = c }
+        }
+        if mx - mn < 0.000001 { continue }
+        let sc = 12.0 / (mx - mn) * 0.9999
+        let bin_n: [u64; 12] = [0; 12]
+        let bin_b: [f32; 72] = [0.0; 72]
+        let right_a: [f32; 12] = [0.0; 12]
+        let right_c: [u64; 12] = [0; 12]
+        for k in 0..BINS { reset6(mut bin_b, k * 6) }
+        for i in lo..hi {
+            let t = b.order[i].to_u64()
+            let k = ((centre2(b.tb, t, ax) - mn) * sc).to_u64()
+            bin_n[k] = bin_n[k] + 1
+            grow6(mut bin_b, k * 6, b.tb, t * 6)
+        }
+        let tmp: [f32; 6] = [0.0; 6]
+        reset6(mut tmp, 0)
+        let c: u64 = 0
+        let k = BINS - 1
+        while k > 0 {
+            grow6(mut tmp, 0, bin_b, k * 6)
+            c = c + bin_n[k]
+            right_a[k] = area6(tmp, 0).to_f32()
+            right_c[k] = c
+            k = k - 1
+        }
+        reset6(mut tmp, 0)
+        c = 0
+        for j in 0..BINS - 1 {
+            grow6(mut tmp, 0, bin_b, j * 6)
+            c = c + bin_n[j]
+            if c == 0 || right_c[j + 1] == 0 { continue }
+            let cost = area6(tmp, 0) * c.to_f64() + right_a[j + 1].to_f64() * right_c[j + 1].to_f64()
+            if cost < best_cost {
+                best_cost = cost
+                best_ax = ax
+                best_bin = j.to_i64()
+                cmin = mn
+                cscale = sc
+            }
+        }
+    }
+    let mid = (lo + hi) / 2
+    if best_ax < 3 {
+        if cnt <= 8 && best_cost >= area6(box6, 0) * cnt.to_f64() {
+            b.na[node] = lo.to_u32()
+            b.nc[node] = cnt.to_u32()
+            return
+        }
+        if depth < MAX_DEPTH {
+            let i = lo
+            // one past the last unsorted entry
+            let j = hi
+            while i < j {
+                if ((centre2(b.tb, b.order[i].to_u64(), best_ax) - cmin) * cscale).to_i64() <= best_bin { i = i + 1 } else {
+                    j = j - 1
+                    let s = b.order[i]
+                    b.order[i] = b.order[j]
+                    b.order[j] = s
+                }
+            }
+            if i > lo && i < hi { mid = i }
+        }
+    }
+    let l = b.count
+    b.count = l + 2
+    b.na[node] = l.to_u32()
+    b.nc[node] = 0
+    split(mut b, l, lo, mid, depth + 1)
+    split(mut b, l + 1, mid, hi, depth + 1)
+}
+
+@inline fn min3(a: f32, b: f32, c: f32) -> f32 { core.minf(a, core.minf(b, c)) }
+@inline fn max3(a: f32, b: f32, c: f32) -> f32 { core.maxf(a, core.maxf(b, c)) }
+
+/// cells along one axis that a dilated triangle may touch
+struct Span { lo: u64, hi: u64 }
+fn span(mn: f32, mx: f32, g: f64, n: u64) -> Span {
+    let a = ((mn.to_f64() - DILATE - g) / CELL).floor()
+    let b = ((mx.to_f64() + DILATE - g) / CELL).floor()
+    let last = (n - 1).to_f64()
+    Span { lo: (if a > 0.0 { a } else { 0.0 }).to_u64(), hi: (if b < last { b } else { last }).to_u64() }
+}
+fn grid_dim(mn: f32, mx: f32) -> u64 {
+    let n = ((mx.to_f64() + 0.5 - (mn.to_f64() - 0.5)) / CELL).ceil()
+    if n > 1.0 { n.to_u64() } else { 1 }
+}
+
+pub fn build(soup: Soup) -> World {
+    let src: [f32] = soup.tris
+    let total = src.len() / 9
+    // drop degenerate triangles, precompute normals
+    let nsrc: Vec<f32> = Vec.filled(total * 3, 0.0)
+    let tb: Vec<f32> = Vec.filled(total * 6, 0.0)
+    let order: Vec<u32> = []
+    for i in 0..total {
+        let o = i * 9
+        let ax = src[o + 3].to_f64() - src[o].to_f64()
+        let ay = src[o + 4].to_f64() - src[o + 1].to_f64()
+        let az = src[o + 5].to_f64() - src[o + 2].to_f64()
+        let bx = src[o + 6].to_f64() - src[o].to_f64()
+        let by = src[o + 7].to_f64() - src[o + 1].to_f64()
+        let bz = src[o + 8].to_f64() - src[o + 2].to_f64()
+        let x = ay * bz - az * by
+        let y = az * bx - ax * bz
+        let z = ax * by - ay * bx
+        let l = (x * x + y * y + z * z).sqrt()
+        if !(l > 0.000000001 && l < 1.0e30) { continue }
+        nsrc[i * 3] = (x / l).to_f32()
+        nsrc[i * 3 + 1] = (y / l).to_f32()
+        nsrc[i * 3 + 2] = (z / l).to_f32()
+        for a in 0u64..3 {
+            tb[i * 6 + a] = min3(src[o + a], src[o + 3 + a], src[o + 6 + a])
+            tb[i * 6 + 3 + a] = max3(src[o + a], src[o + 3 + a], src[o + 6 + a])
+        }
+        order.push(i.to_u32())
+    }
+    let n = order.len()
+    if n == 0 { return World {} }
+    let b = Builder { tb: move tb, order: move order, nb: Vec.filled(n * 12, 0.0), na: Vec.filled(n * 2, 0), nc: Vec.filled(n * 2, 0), count: 1 }
+    split(mut b, 0, 0, n, 0)
+
+    // leaf-ordered triangle data
+    let tri: Vec<f32> = Vec.filled(n * TS, 0.0)
+    let surf: Vec<u8> = Vec.filled(n, 0)
+    for k in 0..n {
+        let i = b.order[k].to_u64()
+        for a in 0u64..9 { tri[k * TS + a] = src[i * 9 + a] }
+        for a in 0u64..3 { tri[k * TS + 9 + a] = nsrc[i * 3 + a] }
+        surf[k] = if i < soup.surf.len() { soup.surf[i] } else { 0 }
+    }
+    let lo = core.v3_from(b.nb, 0)
+    let hi = core.v3_from(b.nb, 3)
+
+    // dilated grid for spheres: start[c]..start[c + 1] in items
+    let g0: [f64; 3] = [lo.x.to_f64() - 0.5, lo.y.to_f64() - 0.5, lo.z.to_f64() - 0.5]
+    let gx = grid_dim(lo.x, hi.x)
+    let gy = grid_dim(lo.y, hi.y)
+    let gz = grid_dim(lo.z, hi.z)
+    let start: Vec<u32> = Vec.filled(gx * gy * gz + 1, 0)
+    let items: Vec<u32> = []
+    let cur: Vec<u32> = []
+    let half = CELL / 2.0 + DILATE
+    for pass in 0u64..2 {
+        for t in 0..n {
+            let o = t * TS
+            let sx = span(min3(tri[o], tri[o + 3], tri[o + 6]), max3(tri[o], tri[o + 3], tri[o + 6]), g0[0], gx)
+            let sy = span(min3(tri[o + 1], tri[o + 4], tri[o + 7]), max3(tri[o + 1], tri[o + 4], tri[o + 7]), g0[1], gy)
+            let sz = span(min3(tri[o + 2], tri[o + 5], tri[o + 8]), max3(tri[o + 2], tri[o + 5], tri[o + 8]), g0[2], gz)
+            let nx = tri[o + 9].to_f64()
+            let ny = tri[o + 10].to_f64()
+            let nz = tri[o + 11].to_f64()
+            let d = nx * tri[o].to_f64() + ny * tri[o + 1].to_f64() + nz * tri[o + 2].to_f64()
+            let ext = half * (nx.abs() + ny.abs() + nz.abs())
+            for z in sz.lo..=sz.hi {
+                for y in sy.lo..=sy.hi {
+                    for x in sx.lo..=sx.hi {
+                        let cx = g0[0] + (x.to_f64() + 0.5) * CELL
+                        let cy = g0[1] + (y.to_f64() + 0.5) * CELL
+                        let cz = g0[2] + (z.to_f64() + 0.5) * CELL
+                        if (nx * cx + ny * cy + nz * cz - d).abs() > ext { continue }
+                        let c = (z * gy + y) * gx + x
+                        if pass == 0 { start[c + 1] = start[c + 1] + 1 } else {
+                            items[cur[c].to_u64()] = t.to_u32()
+                            cur[c] = cur[c] + 1
+                        }
+                    }
+                }
+            }
+        }
+        if pass == 0 {
+            for i in 1..start.len() { start[i] = start[i] + start[i - 1] }
+            items = Vec.filled(start[start.len() - 1].to_u64(), 0)
+            cur = start.clone()
+        }
+    }
+    let nb = std.mem.take(mut b.nb)
+    let na = std.mem.take(mut b.na)
+    let nc = std.mem.take(mut b.nc)
+    nb.truncate(b.count * 6)
+    na.truncate(b.count)
+    nc.truncate(b.count)
+    World { tri_count: n, min: lo, max: hi, tri: move tri, surf: move surf, nb: move nb, na: move na, nc: move nc, g0, gx, gy, gz, start: move start, items: move items }
+}
+
+/// index in core.SURFACE_NAMES of a material name such as "tile", "Metal_02" or "old wood"; 0 when none fits
+pub fn surface_from_name(name: str) -> u64 {
+    let low = std.text.ascii_lower_str(name)
+    let b: [u8] = low
+    let e = b.len()
+    while e > 0 && b[e - 1] >= 48 && b[e - 1] <= 57 { e = e - 1 }
+    // digits, with one separator before them, are a copy number
+    if e < b.len() && e > 0 && (b[e - 1] == 46 || b[e - 1] == 95 || b[e - 1] == 45) { e = e - 1 }
+    let stem: view str = low[0..e]
+    for i in 0u64..10 {
+        if stem == core.SURFACE_NAMES[i] { return i }
+    }
+    for i in 0u64..10 {
+        if low.contains(core.SURFACE_NAMES[i]) { return i }
+    }
+    0
+}
+
+/// from the bytes of level/collision.glb; the synthetic level when they are not a model
+pub fn soup_from_glb(b: [u8], url: str) -> Soup {
+    let m = try { model.parse_glb(b, url)? } catch { _ => model.Model {} }
+    let s = Soup {}
+    let r: [f32] = m.rest_pose
+    for ni in 0..m.nodes.len() {
+        if m.nodes[ni].mesh < 0 { continue }
+        let w: [f64; 16] = [0.0; 16]
+        for k in 0u64..16 { w[k] = r[ni * 16 + k].to_f64() }
+        let det = w[0] * (w[5] * w[10] - w[6] * w[9]) - w[4] * (w[1] * w[10] - w[2] * w[9]) + w[8] * (w[1] * w[6] - w[2] * w[5])
+        let me = m.nodes[ni].mesh.to_u64()
+        for pi in 0..m.meshes[me].primitives.len() {
+            let mat = m.meshes[me].primitives[pi].material.to_u64()
+            let sf = if mat < m.materials.len() { surface_from_name(core.jstr(m.materials[mat].extras, "surface", m.materials[mat].name)) } else { 0 }
+            let ix: [u32] = m.meshes[me].primitives[pi].indices
+            let p: [f32] = m.meshes[me].primitives[pi].position
+            let i: u64 = 0
+            while i + 2 < ix.len() {
+                for k in 0u64..3 {
+                    // mirrored nodes turn the winding
+                    let v = ix[i + (if det < 0.0 && k > 0 { 3 - k } else { k })].to_u64() * 3
+                    let x = p[v].to_f64()
+                    let y = p[v + 1].to_f64()
+                    let z = p[v + 2].to_f64()
+                    s.tris.push((w[0] * x + w[4] * y + w[8] * z + w[12]).to_f32())
+                    s.tris.push((w[1] * x + w[5] * y + w[9] * z + w[13]).to_f32())
+                    s.tris.push((w[2] * x + w[6] * y + w[10] * z + w[14]).to_f32())
+                }
+                s.surf.push(sf.to_u8())
+                i = i + 3
+            }
+        }
+    }
+    if s.surf.len() == 0 { blueprint_soup() } else { s }
+}

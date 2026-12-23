@@ -1,0 +1,399 @@
+/// Pooled one-shots and loops: distance, air absorption, occlusion, HRTF, reverb sends, priorities. Port of src/audio/voices.ts.
+namespace audio
+
+fn db(x: f64) -> f64 { (10.0f64).pow(x / 20.0) }
+
+/// how to play a sound
+@derive(Copy)
+struct Opts {
+    pos: Option<core.V3> = .None
+    /// target loudness, LUFS at `ref_m` metres
+    level: f64
+    ref_m: f64 = 1.0
+    rate: f64 = 1.0
+    /// +- random pitch, fraction
+    vary: f64 = 0.04
+    /// +- dB
+    vary_db: f64 = 1.0
+    prio: f64 = 5.0
+    /// seconds from now
+    delay: f64 = 0.0
+    /// None: 1 with a position, else 0
+    send: Option<f64> = .None
+    /// a node, 0 = the world bus
+    bus: u32 = 0
+    pan: f64 = 0.0
+    looped: bool = false
+    /// at most this many at once, 0 = any number
+    max: u64 = 0
+    /// min seconds between starts of this group
+    gap: f64 = 0.0
+    fade: f64 = 0.0
+    clip: Option<u64> = .None
+    slow: bool = true
+    occlude: bool = true
+}
+
+@derive(Copy)
+struct Voice {
+    /// never reused; 0 is "no voice"
+    id: u32
+    g: u64
+    src: u32
+    gain: u32
+    lp: u32 = 0
+    panner: u32 = 0
+    pan: u32 = 0
+    send: u32 = 0
+    send2: u32 = 0
+    hrtf: bool = false
+    pos: core.V3 = core.V3 {}
+    placed: bool = false
+    o: Opts
+    prio: f64
+    start: f64
+    end: f64
+    base: f64
+    rate: f64
+    zone: u32
+    occ: bool
+    occ_next: f64 = 0.0
+    dead: bool = false
+    dist: f64
+    amp: f64 = 1.0
+}
+/// a one-shot whose clip was not decoded yet: played if that takes less than 90 ms
+@derive(Copy)
+struct Late { g: u64, clip: u64, o: Opts, at: f64 }
+
+/// hard ceiling on live sources (a stolen voice fades for some 15 ms on top)
+const MAX_VOICES: u64 = 46
+/// the nearest and most important spatial ones get HRTF, the rest equal power
+const MAX_HRTF: u64 = 26
+
+struct Voices {
+    list: Vec<Voice> = []
+    late: Vec<Late> = []
+    eye: core.V3 = core.V3 { x: 0.0, y: 1.6, z: 0.0 }
+    slow: f64 = 1.0
+    listener_zone: u32 = 0
+    rng: core.Rng = core.Rng {}
+    world: u32 = 0
+    zone_in: [u32; 5] = [0; 5]
+    cursor: u64 = 0
+    next_id: u32 = 1
+    stolen: u32 = 0
+    dropped: u32 = 0
+    started: u32 = 0
+    peak: u64 = 0
+}
+
+fn dist3(p: core.V3, e: core.V3) -> f64 { hypot3(p.x.to_f64() - e.x.to_f64(), p.y.to_f64() - e.y.to_f64(), p.z.to_f64() - e.z.to_f64()) }
+fn set(node: u32, param: str, v: f64) needs { host.Js } { host.Js.au_param(node, param, host.P_SET, v, 0.0, 0.0) }
+fn toward(node: u32, param: str, v: f64, t: f64, tc: f64) needs { host.Js } { host.Js.au_param(node, param, host.P_TARGET, v, t, tc) }
+fn cancel(node: u32, param: str, t: f64) needs { host.Js } { host.Js.au_param(node, param, host.P_CANCEL, 0.0, t, 0.0) }
+
+fn Voices.r(mut v: Voices) -> f64 { v.rng.next().to_f64() }
+/// index of a living voice; a voice that was stopped or has ended is nowhere
+fn Voices.at(v: Voices, id: u32) -> Option<u64> {
+    if id == 0 { return .None }
+    for i in 0..v.list.len() {
+        if v.list[i].id == id { return if v.list[i].dead { .None } else { .Some(i) } }
+    }
+    .None
+}
+
+/// shuffle-bag: every variant once before any repeats, never the same twice in a row
+fn Voices.pick(mut v: Voices, mut lib: Library, g: u64) -> u64 {
+    let n = lib.groups[g].clips.len()
+    if n < 2 { return 0 }
+    let b = std.mem.take(mut lib.groups[g].bag)
+    if b.is_empty() { b.push(-1) }
+    if b.len() < 2 {
+        let prev = b[0]
+        for i in 0..n { b.push(i.to_i32()) }
+        let i = n - 1
+        while i > 0 {
+            let j = (v.r() * (i + 1).to_f64()).to_u64()
+            let t = b[i + 1]
+            b[i + 1] = b[j + 1]
+            b[j + 1] = t
+            i -= 1
+        }
+        if b[1] == prev {
+            b[1] = b[n]
+            b[n] = prev
+        }
+    }
+    for i in 1..b.len() { b[i - 1] = b[i] }
+    let _ = b.try_pop()
+    let r = b[0]
+    lib.groups[g].bag = move b
+    r.to_u64()
+}
+
+/// answers the voice's id, 0 when it does not sound
+fn Voices.play(mut v: Voices, mut lib: Library, phys: physics.World, key: str, o: Opts) -> u32 needs { host.Js } {
+    let .Some(g) = lib.find(key) else { return 0 }
+    v.play_group(mut lib, phys, g, o)
+}
+fn Voices.play_group(mut v: Voices, mut lib: Library, phys: physics.World, g: u64, o: Opts) -> u32 needs { host.Js } {
+    let now = host.Js.au_time()
+    if o.gap > 0.0 && lib.groups[g].last is .Some(l) && now - l < o.gap { return 0 }
+    let clip = if o.clip is .Some(c) { c } else { v.pick(mut lib, g) }
+    let buf = lib.get(g, clip)
+    if buf == 0 {
+        if !o.looped { v.late.push(Late { g, clip, o, at: host.Js.now() }) }
+        return 0
+    }
+    let dist: f64 = if o.pos is .Some(p) { dist3(p, v.eye) } else { 1.0 }
+    let prio = o.prio * 10.0 - dist.min(40.0) * 0.8
+    if o.max > 0 {
+        let n: u64 = 0
+        let old: u64 = 0
+        for i in 0..v.list.len() {
+            let q = v.list[i]
+            if q.g == g && !q.dead {
+                if n == 0 || q.prio < v.list[old].prio || (q.prio == v.list[old].prio && q.start < v.list[old].start) { old = i }
+                n += 1
+            }
+        }
+        if n >= o.max {
+            if v.list[old].prio > prio + 4.0 {
+                v.dropped += 1
+                return 0
+            }
+            v.stop_at(old, 0.03)
+        }
+    }
+    let hrtf: u64 = 0
+    let n: u64 = 0
+    let weak: Option<u64> = .None
+    let ws: f64 = 1.0e9
+    for i in 0..v.list.len() {
+        let q = v.list[i]
+        if !q.dead {
+            n += 1
+            if q.hrtf { hrtf += 1 }
+            let s = q.prio - (now - q.start).max(0.0) * 6.0
+            if !q.o.looped && s < ws {
+                ws = s
+                weak = .Some(i)
+            }
+        }
+    }
+    if n >= MAX_VOICES {
+        let .Some(w) = weak else {
+            v.dropped += 1
+            return 0
+        }
+        if ws > prio {
+            v.dropped += 1
+            return 0
+        }
+        v.stop_at(w, 0.015)
+        v.stolen += 1
+    }
+    lib.groups[g].last = .Some(now)
+    v.started += 1
+    let rate = o.rate * (1.0 + (v.r() * 2.0 - 1.0) * o.vary)
+    let base = db(o.level - lib.groups[g].lu + (v.r() * 2.0 - 1.0) * o.vary_db)
+    let t0 = now + o.delay
+    let slow: f64 = if o.slow { v.slow } else { 1.0 }
+    let secs = lib.groups[g].clips[clip].dur
+    let dur = secs / rate / slow
+    let src = 0u32
+    if o.looped {
+        src = host.Js.au_node("AudioBufferSourceNode", "{\"buffer\":\"@$buf\",\"loop\":true,\"loopStart\":$LOOP_PAD,\"loopEnd\":${lib.loop_end(g, clip)}}")
+        dur = 1.0e30
+    } else { src = host.Js.au_node("AudioBufferSourceNode", "{\"buffer\":\"@$buf\"}") }
+    let gain = host.Js.au_node("GainNode", "")
+    set(src, "playbackRate", rate * slow)
+    if o.fade > 0.0 {
+        host.Js.au_param(gain, "gain", host.P_SET_AT, 0.0, t0, 0.0)
+        host.Js.au_param(gain, "gain", host.P_LINEAR, base, t0 + o.fade, 0.0)
+    } else { set(gain, "gain", base) }
+    host.Js.au_connect(src, gain)
+    let node = gain
+    let bus = if o.bus != 0 { o.bus } else { v.world }
+    v.next_id += 1
+    let q = Voice { id: v.next_id - 1, g, src, gain, o, prio, start: t0, end: t0 + dur, base, rate, zone: v.listener_zone, occ: false, dist }
+    if o.pos is .Some(p) {
+        q.pos = p
+        q.placed = true
+        q.zone = dominant(zone_weights(p))
+        q.occ = o.occlude && blocked(phys, v.eye, p)
+        q.lp = host.Js.au_node("BiquadFilterNode", "{\"type\":\"lowpass\",\"Q\":0.5}")
+        set(q.lp, "frequency", cutoff(dist, q.occ))
+        host.Js.au_connect(gain, q.lp)
+        node = q.lp
+        q.hrtf = hrtf < (if prio >= 30.0 { MAX_HRTF } else { MAX_HRTF - 10 })
+        q.panner = host.Js.au_node("PannerNode", if q.hrtf { "{\"panningModel\":\"HRTF\",\"distanceModel\":\"inverse\"}" } else { "{\"panningModel\":\"equalpower\",\"distanceModel\":\"inverse\"}" })
+        if o.ref_m != 1.0 { host.Js.set_num(q.panner, "refDistance", o.ref_m) }
+        set(q.panner, "positionX", p.x.to_f64())
+        set(q.panner, "positionY", p.y.to_f64())
+        set(q.panner, "positionZ", p.z.to_f64())
+        host.Js.au_connect(node, q.panner)
+        host.Js.au_connect(q.panner, bus)
+    } else {
+        if o.pan != 0.0 {
+            q.pan = host.Js.au_node("StereoPannerNode", "")
+            set(q.pan, "pan", o.pan)
+            host.Js.au_connect(node, q.pan)
+            host.Js.au_connect(q.pan, bus)
+        } else { host.Js.au_connect(node, bus) }
+    }
+    q.occ_next = now + 0.15 + v.r() * 0.2
+    let s = o.send ?? (if q.placed { 1.0 } else { 0.0 })
+    if s > 0.0 {
+        q.send = host.Js.au_node("GainNode", "")
+        set(q.send, "gain", send_gain(q))
+        host.Js.au_connect(node, q.send)
+        host.Js.au_connect(q.send, v.zone_in[q.zone.to_u64()])
+        if q.zone != v.listener_zone { q.send2 = v.leak(q.send) }
+    }
+    let _ = host.Js.au_ended(src)
+    host.Js.au_start(src, t0, if o.looped { v.r() * secs * 0.8 } else { 0.0 }, -1.0)
+    v.list.push(q)
+    let live: u64 = 0
+    for i in 0..v.list.len() { if !v.list[i].dead { live += 1 } }
+    if live > v.peak { v.peak = live }
+    q.id
+}
+/// what a voice of another room also puts into the room the listener is in
+fn Voices.leak(v: Voices, send: u32) -> u32 needs { host.Js } {
+    let s = host.Js.au_node("GainNode", "{\"gain\":0.4}")
+    host.Js.au_connect(send, s)
+    host.Js.au_connect(s, v.zone_in[v.listener_zone.to_u64()])
+    s
+}
+/// Impulse responses are calibrated to "direct at 1 m = 0 dB": the reverberant field barely falls with distance, the direct sound does.
+/// ref scales source power (compressed: a literal law lets one loudspeaker drown the guns).
+fn send_gain(q: Voice) -> f64 {
+    let far = (q.dist / q.o.ref_m).max(1.0)
+    (q.o.send ?? 1.0) * 0.75 * q.o.ref_m.pow(0.55) / far.pow(0.45) * (if q.occ { 0.7 } else { 1.0 })
+}
+fn cutoff(d: f64, occ: bool) -> f64 {
+    let f: f64 = if occ { 750.0 + 500.0 / (1.0 + d * 0.1) } else { 20000.0 / (1.0 + (d / 26.0).pow(1.6)) }
+    f.min(20000.0)
+}
+/// something solid between the ear and just before the source
+fn blocked(phys: physics.World, e: core.V3, p: core.V3) -> bool {
+    let d = dist3(p, e)
+    if d < 1.2 { return false }
+    let k = ((d - 0.45) / d).max(0.0).to_f32()
+    let y = if p.y < e.y - 1.3 { p.y + 0.35 } else { p.y }
+    !phys.line_of_sight(e, core.v3(e.x + (p.x - e.x) * k, e.y + (y - e.y) * k, e.z + (p.z - e.z) * k))
+}
+fn Voices.move_to(mut v: Voices, id: u32, p: core.V3) needs { host.Js } {
+    let .Some(i) = v.at(id) else { return }
+    if v.list[i].panner == 0 { return }
+    v.list[i].pos = p
+    let t = host.Js.au_time()
+    let h = v.list[i].panner
+    toward(h, "positionX", p.x.to_f64(), t, 0.05)
+    toward(h, "positionY", p.y.to_f64(), t, 0.05)
+    toward(h, "positionZ", p.z.to_f64(), t, 0.05)
+}
+fn Voices.set_gain(mut v: Voices, id: u32, amp: f64, tc: f64) needs { host.Js } {
+    let .Some(i) = v.at(id) else { return }
+    if (v.list[i].amp - amp).abs() < 0.01 { return }
+    v.list[i].amp = amp
+    toward(v.list[i].gain, "gain", v.list[i].base * amp, host.Js.au_time(), tc)
+}
+fn Voices.stop(mut v: Voices, id: u32, fade: f64) needs { host.Js } {
+    if v.at(id) is .Some(i) { v.stop_at(i, fade) }
+}
+fn Voices.stop_at(mut v: Voices, i: u64, fade: f64) needs { host.Js } {
+    if v.list[i].dead { return }
+    v.list[i].dead = true
+    let t = host.Js.au_time()
+    cancel(v.list[i].gain, "gain", t)
+    toward(v.list[i].gain, "gain", 0.0, t, (fade / 4.0).max(0.002))
+    // not au_stop: that one also frees the handle, which is `sweep`'s job
+    let _ = host.Js.call(v.list[i].src, "stop", "[${t.max(v.list[i].start) + fade}]")
+}
+fn Voices.set_slow(mut v: Voices, s: f64, tc: f64) needs { host.Js } {
+    v.slow = s
+    let t = host.Js.au_time()
+    for q in v.list { if q.o.slow { toward(q.src, "playbackRate", q.rate * s, t, tc) } }
+}
+/// round-robin occlusion and distance refresh, bounded per frame
+fn Voices.update(mut v: Voices, phys: physics.World, rays0: u32) needs { host.Js } {
+    let n = v.list.len()
+    if n == 0 { return }
+    let now = host.Js.au_time()
+    let rays = rays0
+    let k: u64 = 0
+    while k < n && k < 16 && rays > 0 {
+        k += 1
+        let i = v.cursor % n
+        v.cursor += 1
+        let q = v.list[i]
+        if q.dead || q.lp == 0 || now < q.occ_next || q.end - now < 0.12 { continue }
+        q.occ_next = now + 0.22
+        q.dist = dist3(q.pos, v.eye)
+        if q.o.occlude {
+            q.occ = blocked(phys, v.eye, q.pos)
+            rays -= 1
+        }
+        toward(q.lp, "frequency", cutoff(q.dist, q.occ), now, 0.12)
+        if q.send != 0 { toward(q.send, "gain", send_gain(q), now, 0.15) }
+        v.list[i] = q
+        if q.o.looped && q.send != 0 && (q.send2 == 0) != (q.zone == v.listener_zone) { v.rezone(i) }
+    }
+    if v.cursor > 1000000 { v.cursor = 0 }
+}
+fn Voices.rezone(mut v: Voices, i: u64) needs { host.Js } {
+    let q = v.list[i]
+    if q.send == 0 { return }
+    if q.send2 != 0 {
+        host.Js.au_disconnect(q.send2)
+        let _ = host.Js.call(q.send, "disconnect", "[\"@${q.send2}\"]")
+        host.Js.drop(q.send2)
+        q.send2 = 0
+    }
+    if q.zone != v.listener_zone { q.send2 = v.leak(q.send) }
+    v.list[i].send2 = q.send2
+}
+fn Voices.zone_changed(mut v: Voices, z: u32) needs { host.Js } {
+    v.listener_zone = z
+    for i in 0..v.list.len() { if v.list[i].o.looped { v.rezone(i) } }
+}
+/// Buries the voices whose source has ended. Runs before anything else may start one.
+fn Voices.sweep(mut v: Voices) needs { host.Js } {
+    loop {
+        let h = host.Js.au_ended(0)
+        if h == 0 { return }
+        for i in 0..v.list.len() {
+            if v.list[i].src == h {
+                let q = v.list[i]
+                v.list[i] = v.list[v.list.len() - 1]
+                let _ = v.list.try_pop()
+                let nodes: [u32; 6] = [q.gain, q.lp, q.panner, q.send, q.send2, q.pan]
+                for x in nodes {
+                    if x != 0 {
+                        host.Js.au_disconnect(x)
+                        host.Js.drop(x)
+                    }
+                }
+                host.Js.drop(q.src)
+                break
+            }
+        }
+    }
+}
+/// one-shots that were waiting for their clip
+fn Voices.play_late(mut v: Voices, mut lib: Library, phys: physics.World) needs { host.Js } {
+    let i: u64 = 0
+    while i < v.late.len() {
+        let l = v.late[i]
+        if lib.groups[l.g].clips[l.clip].state == DECODING { i += 1 } else {
+            for k in i + 1..v.late.len() { v.late[k - 1] = v.late[k] }
+            let _ = v.late.try_pop()
+            if lib.groups[l.g].clips[l.clip].state == DECODED && host.Js.now() - l.at < 90.0 {
+                let _ = v.play_group(mut lib, phys, l.g, Opts { clip: .Some(l.clip), gap: 0.0, ..l.o })
+            }
+        }
+    }
+}

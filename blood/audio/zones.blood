@@ -1,0 +1,54 @@
+/// Which acoustic space a point is in, and how the spaces leak into each other. Port of src/audio/zones.ts.
+namespace audio
+
+/// hall, tunnel, corridor, train, collapse
+priv const ZONES: [str; 5] = ["hall", "tunnel", "corridor", "train", "collapse"]
+
+fn ss(a: f64, b: f64, x: f64) -> f64 {
+    let t = clamp01((x - a) / (b - a))
+    t * t * (3.0 - 2.0 * t)
+}
+fn clamp01(x: f64) -> f64 { if x < 0.0 { 0.0 } else { if x > 1.0 { 1.0 } else { x } } }
+fn hypot3(a: f64, b: f64, c: f64) -> f64 { (a * a + b * b + c * c).sqrt() }
+
+fn take(mut out: [f32; 5], mut left: f64, i: u64, w0: f64) {
+    let w = left.min(w0)
+    out[i] = (out[i].to_f64() + w).to_f32()
+    left = left - w
+}
+/// acoustic membership of a point (sums to 1), straight from the level blueprint
+fn zone_weights(p: core.V3) -> [f32; 5] {
+    let x = p.x.to_f64()
+    let y = p.y.to_f64()
+    let z = p.z.to_f64()
+    let out: [f32; 5] = [0.0; 5]
+    let a = (1.0 - ss(1.0, 1.35, (x - 1.7).abs())) * ss(3.4, 4.6, z) * (1.0 - ss(18.4, 19.6, z)) * ss(-0.7, -0.2, y) * (1.0 - ss(2.3, 2.6, y))
+    // Car B: centre (0.1,-4.2), axis from the Car A end (3,2.6) to the west platform edge (-3.4,-11)
+    let bl = hypot3(-6.4, -13.6, 0.0)
+    let ux = -6.4 / bl
+    let uz = -13.6 / bl
+    let rx = x - 0.1
+    let rz = z + 4.2
+    let al = rx * ux + rz * uz
+    let cr = (rx * uz - rz * ux).abs()
+    let b = (1.0 - ss(1.0, 1.4, cr)) * (1.0 - ss(6.6, 7.8, al.abs())) * ss(-0.7, -0.2, y) * 0.85
+    let booth: f64 = if x > 7.5 { ss(7.5, 8.2, x) * 0.8 } else { 0.0 }
+    let left: f64 = 1.0
+    take(mut out, mut left, 3, a.max(b).max(booth))
+    let side = ss(-7.6, -9.0, x)
+    if side == 0.0 && x < -7.6 { side = ss(7.6, 9.0, 0.0 - x) }
+    take(mut out, mut left, 2, side)
+    take(mut out, mut left, 1, ss(35.0, 41.0, z.abs()))
+    take(mut out, mut left, 4, ss(-19.0, -24.0, z) * (1.0 - ss(33.0, 38.0, 0.0 - z)))
+    out[0] = (out[0].to_f64() + left).to_f32()
+    out
+}
+fn dominant(w: [f32; 5]) -> u32 {
+    let k: u64 = 0
+    for i in 1u64..5 { if w[i] > w[k] { k = i } }
+    k.to_u32()
+}
+/// how loudly the reverb of zone [col] reaches a listener in zone [row]; 5 x 5
+priv const COUPLING: [f64; 25] = [1.0, 0.6, 0.28, 0.4, 0.9, 0.75, 1.0, 0.12, 0.2, 0.5, 0.35, 0.12, 1.0, 0.15, 0.2, 0.42, 0.2, 0.12, 1.0, 0.3, 0.9, 0.5, 0.2, 0.25, 1.0]
+/// cutoff (Hz) of that leak
+priv const LEAK: [f64; 25] = [20000.0, 3500.0, 1500.0, 3200.0, 12000.0, 4500.0, 20000.0, 900.0, 1600.0, 3200.0, 2200.0, 900.0, 20000.0, 1100.0, 1400.0, 3000.0, 1600.0, 1100.0, 20000.0, 2400.0, 12000.0, 3000.0, 1300.0, 2400.0, 20000.0]

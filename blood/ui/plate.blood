@@ -1,0 +1,113 @@
+/// Station plate slam + announcements (upper third, never over the aim point). Port of src/ui/hud/plate.ts.
+namespace ui
+
+struct Note { text: str, sub: str, tier: u32 }
+struct Plates {
+    el: u32 = 0
+    title: str = ""
+    cur: u32 = 0
+    t: f32 = 0.0
+    queue: Vec<Note> = []
+    note: u32 = 0
+    nt: f32 = 0.0
+}
+const CHIPS: str = "<div class='chip-c'><i class='chip a'></i><i class='chip b'></i></div>"
+
+fn Plates.init(mut p: Plates, hud: u32) needs { host.Js } { p.el = build(hud, "<section class='plates' aria-live='polite'></section>") }
+
+/// "Wave 3", "Station": says nothing the plate does not
+fn plain_title(t: str) -> bool {
+    let u = upper(t)
+    let words: [str; 3] = ["WAVE", "VAGUE", "STATION"]
+    for w in words {
+        if u.starts_with(w) {
+            let rest = u[w.len()..u.len()].clone()
+            let b: [u8] = rest
+            let i: u64 = 0
+            while i < b.len() && (b[i] == 32 || b[i] == 9) { i += 1 }
+            while i < b.len() && b[i] >= 48 && b[i] <= 57 { i += 1 }
+            if i == b.len() { return true }
+        }
+    }
+    false
+}
+
+fn Plates.clear_all(mut p: Plates) needs { host.Js } {
+    if p.cur != 0 { host.Js.dom_remove(p.cur) }
+    if p.note != 0 { host.Js.dom_remove(p.note) }
+    p.cur = 0
+    p.note = 0
+}
+fn Plates.wave(mut p: Plates, mut k: Kit, wave: u32, title: str, special: str) needs { host.Js } {
+    p.clear_all()
+    let nm = station(wave)
+    let txt = if !title.is_empty() && upper(title) != upper(nm) && !plain_title(title) { title.clone() } else { special.clone() }
+    let s = build(p.el, "<div class='slam${if special.is_empty() { "" } else { " special" }}'><div class='enamel plate'>$CHIPS<div class='pl-in'><span class='pl-k'>Station $wave</span><strong${if count_chars(nm) > 17 { " class='long'" } else { "" }}>$nm</strong></div></div>${if txt.is_empty() { "" } else { "<div class='hang enamel'><b class='lb'>✦</b><span></span></div>" }}</div>")
+    if !txt.is_empty() { fill_in(s, ".hang span", txt) }
+    p.cur = s
+    p.title = title.clone()
+    p.t = 2.7
+    let pl = host.Js.dom_query(s, ".plate")
+    k.anim(pl, "[{\"transform\":\"translate3d(0,-26px,0) scale(1.75)\",\"opacity\":0,\"easing\":\"cubic-bezier(.6,0,1,.7)\"},{\"transform\":\"scale(.975)\",\"opacity\":1,\"offset\":0.32},{\"transform\":\"translate3d(3px,3px,0) rotate(.35deg)\",\"offset\":0.42},{\"transform\":\"translate3d(-2px,-1px,0) rotate(-.2deg)\",\"offset\":0.56},{\"transform\":\"none\",\"opacity\":1}]", Opt { dur: 560.0 })
+    host.Js.drop(pl)
+    if !txt.is_empty() {
+        let h = host.Js.dom_query(s, ".hang")
+        k.anim(h, "[{\"transform\":\"rotateX(-100deg)\",\"opacity\":0},{\"transform\":\"rotateX(34deg)\",\"opacity\":1,\"offset\":0.4},{\"transform\":\"rotateX(-18deg)\",\"offset\":0.65},{\"transform\":\"rotateX(8deg)\",\"offset\":0.84},{\"transform\":\"none\"}]", Opt { dur: 760.0, delay: 260.0, fill: "backwards" })
+        host.Js.drop(h)
+    }
+    if !k.reduced {
+        for i in 0i64..9 {
+            let c = put(s, "i", "flake", "")
+            host.Js.dom_style(c, "left", "${js(8.0 + i.to_f64() * 10.5)}%")
+            let d = (i - 4) * 16
+            k.leave(c, "[{\"transform\":\"none\",\"opacity\":0},{\"transform\":\"translate3d(${js(d.to_f64() * 0.3)}px,4px,0)\",\"opacity\":1,\"offset\":0.04},{\"transform\":\"translate3d(${d}px,${90 + i * 37 % 60}px,0) rotate(${d * 9}deg)\",\"opacity\":0}]", Opt { dur: (700 + i * 53 % 260).to_f64(), delay: 175.0, easing: "cubic-bezier(.3,.1,.8,.6)", fill: "both" })
+        }
+    }
+    k.later(if k.reduced { 0.0 } else { 0.175 }, "waveSlam", wave.to_f32())
+}
+fn Plates.wave_clear(mut p: Plates, bonus: u32, accuracy: f32) needs { host.Js } {
+    let a = if accuracy > 1.0 { accuracy / 100.0 } else { accuracy }
+    p.announce("Station desservie", "+${fmt(bonus.to_i64())} · précision ${round(clamp1(a.to_f64()) * 100.0).to_i64()} %", 2)
+}
+fn Plates.announce(mut p: Plates, text: str, sub: str, tier: u32) needs { host.Js } {
+    if p.cur != 0 && text == p.title {
+        // the wave title already hangs under the plate
+        let g = host.Js.dom_query(p.cur, ".hang")
+        if g != 0 {
+            if !sub.is_empty() { add(g, "small", "", sub) }
+            host.Js.drop(g)
+        }
+        return
+    }
+    if p.queue.len() > 3 { let _ = try { p.queue.remove(0)? } catch { _ => return } }
+    p.queue.push(Note { text: text.clone(), sub: sub.clone(), tier })
+}
+fn Plates.update(mut p: Plates, mut k: Kit, dt: f32) needs { host.Js } {
+    if p.cur != 0 {
+        p.t = p.t - dt
+        if p.t <= 0.0 {
+            k.leave(p.cur, "[{\"transform\":\"none\",\"opacity\":1,\"easing\":\"cubic-bezier(.6,0,.8,.4)\"},{\"transform\":\"translate3d(0,-128px,0) scale(.3)\",\"opacity\":0}]", Opt { dur: 330.0, fill: "forwards" })
+            p.cur = 0
+        }
+    }
+    if p.note != 0 {
+        p.nt = p.nt - dt
+        if p.nt <= 0.0 {
+            k.leave(p.note, "[{\"opacity\":1,\"transform\":\"none\"},{\"opacity\":0,\"transform\":\"translate3d(0,-10px,0)\"}]", Opt { dur: 200.0, fill: "forwards" })
+            p.note = 0
+        }
+    }
+    if p.note == 0 && p.cur == 0 && p.queue.len() > 0 {
+        let a = try { p.queue.remove(0)? } catch { _ => return }
+        let n = build(p.el, "<div class='note k${a.tier}'><i class='tact'></i><div class='nt'><strong></strong>${if a.sub.is_empty() { "" } else { "<span></span>" }}</div><i class='tact'></i></div>")
+        fill_in(n, "strong", a.text)
+        if !a.sub.is_empty() { fill_in(n, "span", a.sub) }
+        p.note = n
+        p.nt = if p.queue.len() > 0 { 1.1 } else { 1.9 }
+        k.anim(n, "[{\"clipPath\":\"inset(0 50% 0 50%)\",\"opacity\":1},{\"clipPath\":\"inset(0 0 0 0)\",\"opacity\":1}]", Opt { dur: 240.0, easing: "cubic-bezier(.2,.9,.2,1)" })
+    }
+}
+fn Plates.reset(mut p: Plates) needs { host.Js } {
+    p.clear_all()
+    p.queue.clear()
+}

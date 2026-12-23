@@ -1,0 +1,100 @@
+/// Mains supply: turns LightsFlicker events into real light. Fire and the red emergency lamps are not on the mains.
+/// A blackout (strength >= 0.95) takes the whole district: the light from outside fades too, which is also what makes it
+/// visible, because lightmap group 0 bakes the steady tubes together with the skylight and shares one gain. Exposure is held
+/// down so that the automatic exposure cannot win the light back. The player's torch is untouched. Port of src/game/power.ts.
+namespace game
+
+const OUTSIDE: f32 = 0.2
+const BIAS: f32 = -0.8
+
+@derive(Copy)
+struct Tube { lamp: u64, seed: f32 }
+
+pub struct Power {
+    known: bool = false
+    mains: Vec<Tube> = []
+    red: Vec<u64> = []
+    out: Vec<u64> = []
+    strength: f32 = 0.0
+    left: f32 = 0.0
+    age: f32 = 0.0
+    lit: bool = true
+    dark: f32 = 0.0
+}
+/// A weaker flicker (a scream, say) never cuts a stronger one short; only the end of the wave does.
+pub fn Power.flicker(mut p: Power, strength: f32, seconds: f32) {
+    if p.left > 0.0 && strength < p.strength { return }
+    if p.left <= 0.0 || strength > p.strength { p.age = 0.0 }
+    p.strength = strength
+    p.left = seconds
+}
+pub fn Power.wave_clear(mut p: Power) {
+    if p.left > 0.0 && p.strength >= 0.95 {
+        p.strength = 0.4
+        p.left = 1.5
+        p.age = 0.0
+    }
+}
+pub fn Power.reset(mut p: Power) {
+    p.strength = 0.0
+    p.left = 0.0
+}
+fn has_any(name: str, words: [str]) -> bool {
+    for w in words { if name.contains(w) { return true } }
+    false
+}
+const RED: [str; 2] = ["red", "emerg"]
+const SKY: [str; 4] = ["day", "leak", "sky", "hole"]
+const NOT_MAINS: [str; 6] = ["fire", "day", "leak", "glow", "sky", "hole"]
+
+fn Power.find(mut p: Power, cx: sim.Ctx) {
+    p.known = true
+    p.mains.clear()
+    p.red.clear()
+    p.out.clear()
+    for i in 0..cx.level.lights.len() {
+        let name = cx.level.lights[i].name.clone()
+        let .Some(id) = cx.engine.light_by_name(name) else { continue }
+        let lamp = id.to_u64()
+        let light = cx.level.lights[i].light
+        if light.flicker == core.Flicker.Fire { continue }
+        if light.group == 2 || has_any(name, RED) {
+            p.red.push(lamp)
+            continue
+        }
+        if light.group == 3 { continue }
+        if has_any(name, SKY) { p.out.push(lamp) } else {
+            if !has_any(name, NOT_MAINS) { p.mains.push(Tube { lamp, seed: p.mains.len().to_f32() * 7.31 }) }
+        }
+    }
+}
+pub fn Power.update(mut p: Power, mut cx: sim.Ctx, dt: f32) {
+    if !p.known {
+        if cx.level.lights.is_empty() || cx.engine.lamps.is_empty() { return }
+        p.find(cx)
+    }
+    p.left = p.left - dt
+    p.age = p.age + dt
+    let on = p.left > 0.0
+    if !on && p.lit && p.dark == 0.0 { return }
+    let black = on && p.strength >= 0.95
+    let age = p.age
+    for m in p.mains {
+        let g: f32 = 1.0
+        if black {
+            g = if age < 0.7 { if (age * 61.0 + m.seed).sin() * (age * 23.0 + m.seed * 3.0).sin() > 0.1 { 0.7 } else { 0.05 } } else { 0.0 }
+        } else {
+            if on {
+                let n = (age * 47.0 + m.seed).sin() * (age * 19.3 + m.seed * 2.1).sin()
+                g = if n > p.strength * 1.1 - 0.55 { 1.0 } else { 1.0 - p.strength }
+            }
+        }
+        cx.engine.lamps[m.lamp].gain = g
+    }
+    p.dark = core.damp(p.dark, if black { 1.0 } else { 0.0 }, if black { 3.0 } else { 5.0 }, dt)
+    if !black && p.dark < 0.004 { p.dark = 0.0 }
+    for h in p.red { cx.engine.lamps[h].gain = 1.0 + 0.7 * p.dark }
+    for h in p.out { cx.engine.lamps[h].gain = 1.0 - (1.0 - OUTSIDE) * p.dark }
+    cx.engine.post.exposure_bias = BIAS * p.dark
+    p.lit = !on
+}

@@ -1,0 +1,6 @@
+Package {
+    name: "parity_model"
+    src: "."
+    deps: [Dep { name: "core" }, Dep { name: "model" }]
+    ffi: Ffi { symbols: ["pm_*"] }
+}

@@ -1,0 +1,212 @@
+/// `window.__game`: tests, recording and automation. Documented in docs/GAMEPLAY.md. Port of src/game/debug.ts.
+/// `step`, `stepAsync`, `ready` and `stage` are answered by `app`.
+namespace game
+
+/// frame times of real browser frames, a ring
+const RING: u64 = 3600
+struct Perf { times: Vec<f32> = [], at: Vec<f64> = [], head: u64 = 0, last: f64 = 0.0 }
+fn Perf.tick(mut p: Perf, now: f64, real_dt: f32) {
+    if p.times.is_empty() {
+        p.times = Vec.filled(RING, 0.0)
+        p.at = Vec.filled(RING, 0.0)
+    }
+    if p.last > 0.0 {
+        let i = p.head % RING
+        // real_dt comes from the frame's own time stamp but stops at 0.1 s
+        p.times[i] = if real_dt < 0.099 { real_dt * 1000.0 } else { (now - p.last).to_f32() }
+        p.at[i] = now
+        p.head += 1
+    }
+    p.last = now
+}
+/// `x` with at most two decimals
+fn dec(x: f32, scale: f32) -> str { if x.is_finite() { "${((x.to_f64() * scale.to_f64() + 0.5).floor() / scale.to_f64())}" } else { "0" } }
+/// of sorted times
+fn quantile(a: [f32], f: f32) -> str {
+    let n = a.len()
+    if n == 0 { return "0" }
+    let i = (f * n.to_f32()).floor().to_u64()
+    dec(a[if i < n { i } else { n - 1 }], 100.0)
+}
+fn Perf.report(p: Perf, cx: sim.Ctx, sec: f32) -> str {
+    let a: Vec<f32> = []
+    let from = if p.head > RING { p.head - RING } else { 0 }
+    let sum: f32 = 0.0
+    let slow: u32 = 0
+    for i in from..p.head {
+        if p.last - p.at[i % RING] < sec.to_f64() * 1000.0 {
+            let t = p.times[i % RING]
+            a.push(t)
+            sum = sum + t
+            if t > 20.0 { slow += 1 }
+        }
+    }
+    std.slice.sort_f32(mut a)
+    let n = a.len()
+    let avg = if n > 0 { sum / n.to_f32() } else { 0.0 }
+    let s = cx.engine.stats
+    "{\"frames\":$n,\"avg\":${dec(avg, 100.0)},\"fps\":${dec(1000.0 / (if avg > 0.0 { avg } else { 1.0 }), 10.0)},\"p50\":${quantile(a, 0.5)},\"p95\":${quantile(a, 0.95)},\"p99\":${quantile(a, 0.99)},\"max\":${quantile(a, 1.0)},\"over20ms\":$slow,\"cpuMs\":${core.jf(s.cpu_ms)},\"gpuMs\":${core.jf(s.gpu_ms)},\"passes\":{},\"render\":\"${s.render_w}x${s.render_h}→${s.out_w}x${s.out_h}\",\"draws\":${s.draws},\"tris\":${s.tris},\"zombies\":${cx.horde.len()}}"
+}
+
+fn text_at(v: std.json.Value, i: u64, or: str) -> str { if v.at_view(i) is .Some(x) { x.as_str() ?? or.clone() } else { or.clone() } }
+fn flag_at(v: std.json.Value, i: u64, or: bool) -> bool { if v.at_view(i) is .Some(x) { x.as_bool() ?? or } else { or } }
+fn v3_json(p: core.V3) -> str { "[${core.jf(p.x)},${core.jf(p.y)},${core.jf(p.z)}]" }
+
+/// a walkable place `d` m in front of the player and `off` m to the right
+fn in_front(cx: sim.Ctx, d: f32, off: f32) -> Option<core.V3> {
+    let p = cx.player.pos
+    let y = cx.player.yaw
+    let x = p.x - y.sin() * d + y.cos() * off
+    let z = p.z - y.cos() * d - y.sin() * off
+    if cx.nav.walkable(x, z) { .Some(core.v3(x, cx.nav.height(x, z), z)) } else { .None }
+}
+fn Game.state_json(g: Game, cx: sim.Ctx) -> str {
+    let a = cx.arms
+    "{\"phase\":\"${cx.phase.name()}\",\"wave\":${g.director.wave},\"state\":\"${g.director.state.name()}\",\"remaining\":${g.director.remaining()},\"living\":${g.director.living},\"score\":${cx.stats.score},\"mult\":${g.scoring.mult},\"hp\":${core.jf(cx.player.hp)},\"pos\":${v3_json(cx.player.pos)},\"weapon\":\"${a.current.name()}\",\"mag\":${a.mag},\"magSize\":${a.mag_size},\"reserve\":${a.reserve},\"stats\":{${stats_json(cx.stats)}}}"
+}
+
+/// `args` = [name, ...arguments]; JSON out, "" = undefined
+fn Game.run(mut g: Game, mut cx: sim.Ctx, mut w: weapons.Weapons, mut z: zombies.Zombies, name: str, args: std.json.Value) -> str {
+    match name {
+        "start" => {
+            g.start(mut cx, mut w, mut z)
+            return "\"${cx.phase.name()}\""
+        }
+        "menu" => g.menu(mut cx, mut z)
+        "teleport" => {
+            let to = core.v3(core.jat(args, 1, 0.0), core.jat(args, 2, 0.0), core.jat(args, 3, 0.0))
+            let yaw = core.jat(args, 4, cx.player.yaw)
+            let pitch = core.jat(args, 5, cx.player.pitch)
+            g.body.teleport(mut cx, to, yaw, pitch)
+        }
+        "look" => {
+            cx.player.yaw = core.jat(args, 1, cx.player.yaw)
+            cx.player.pitch = core.jat(args, 2, 0.0)
+        }
+        "shot" => {
+            let want = text_at(args, 1, "")
+            let number = core.jat(args, 1, -1.0)
+            for i in 0..cx.level.shots.len() {
+                if cx.level.shots[i].name != want && i.to_f32() != number { continue }
+                let p = cx.level.shots[i].pos
+                let yaw = cx.level.shots[i].yaw
+                let pitch = cx.level.shots[i].pitch
+                let y = cx.phys.ground_height(p.x, p.z, p.y) ?? p.y - 1.64
+                g.body.teleport(mut cx, core.v3(p.x, y, p.z), yaw, pitch)
+                return core.jquote(cx.level.shots[i].name)
+            }
+            let out = "["
+            for i in 0..cx.level.shots.len() {
+                if i > 0 { out.push(",") }
+                out.push(core.jquote(cx.level.shots[i].name))
+            }
+            out.push("]")
+            return out
+        }
+        "god" => {
+            g.body.god = flag_at(args, 1, true)
+            return "${g.body.god}"
+        }
+        "spawn" => {
+            let kind = core.ZombieKind.parse(text_at(args, 1, "walker")) ?? core.ZombieKind.Walker
+            let n = core.jat(args, 2, 1.0).to_u32()
+            let dist = core.jat(args, 3, 7.0)
+            let out = "["
+            for i in 0..n {
+                let at: Option<core.V3> = .None
+                let side = (i % 5).to_f32() - core.minf(2.0, (n - 1).to_f32() / 2.0)
+                let k: f32 = 0.0
+                while dist > 0.0 && k < 6.0 && at is .None {
+                    at = in_front(cx, dist + k * 0.7, side * 0.9 * (1.0 - k * 0.12))
+                    k = k + 1.0
+                }
+                let id = if at is .Some(p) {
+                    let id = z.spawn(mut cx, kind, p, zombies.SpawnOpts {})
+                    horde_add(mut cx, id, kind, p)
+                    id
+                } else { g.director.spawn_kind(mut cx, mut z, kind, true) }
+                out.push(if i > 0 { ",$id" } else { "$id" })
+            }
+            out.push("]")
+            return out
+        }
+        "kill" => {
+            let all: Vec<sim.Walker> = []
+            all.append_copy(cx.horde)
+            for h in all {
+                let _ = z.damage(mut cx, core.Damage {
+                    hit: core.ZombieHit { zombie: h.id, zone: core.HitZone.Torso, pos: core.v3(h.pos.x, h.pos.y + 1.0, h.pos.z), normal: core.v3(0.0, 0.0, 1.0), dist: 0.0, node: NO_NODE }
+                    damage: 1000000.0, dir: core.v3(0.0, 0.0, -1.0), impulse: 3.0, weapon: core.Source.Env, distance: 0.0
+                })
+                g.drain(mut cx, mut w, mut z)
+            }
+        }
+        "wave" => {
+            let n = core.jat(args, 1, 0.0).to_u32()
+            if cx.phase != core.Phase.Playing { g.start(mut cx, mut w, mut z) }
+            g.director.reset(mut cx, mut z)
+            if n > 0 {
+                g.director.frozen = false
+                g.director.start_wave(mut cx, mut z, n)
+                g.wave_started(mut cx)
+            }
+            return "$n"
+        }
+        "give" => {
+            let what = text_at(args, 1, "all")
+            for k in core.WEAPONS {
+                if what == k.name() || (what == "all" && k != core.Weapon.Pistol) { w.give(mut cx, k) }
+            }
+            w.add_ammo_all(mut cx)
+            w.grenades = 4
+        }
+        "power" => {
+            let what = text_at(args, 1, "")
+            for k in core.POWERUPS { if k.name() == what { g.items.drop(mut cx, k, cx.player.pos) } }
+        }
+        "freeze" => {
+            let on = flag_at(args, 1, true)
+            g.debug_scale = if on { 0.0 } else { 1.0 }
+            return "$on"
+        }
+        "timescale" => { g.debug_scale = core.jat(args, 1, 1.0) }
+        // only `step` moves the game from here on, until `resume`
+        "hold" => { g.manual = true }
+        "resume" => { g.manual = false }
+        "press" => g.presses.push(Press { what: text_at(args, 1, ""), left: core.jat(args, 2, 1.0).to_u32() })
+        "bot" => {
+            if !flag_at(args, 1, true) {
+                g.bot = .None
+                return "false"
+            }
+            let s = skill_named(text_at(args, 1, "good")) ?? Skill {}
+            if args.at_view(1) is .Some(o) {
+                if o.is_object() {
+                    s = Skill {
+                        aim: core.jnum(o, "aim", s.aim), react: core.jnum(o, "react", s.react), head: core.jnum(o, "head", s.head), noise: core.jnum(o, "noise", s.noise)
+                        turn: core.jnum(o, "turn", s.turn), smart: core.jnum(o, "smart", s.smart), slop: core.jnum(o, "slop", s.slop), aware: core.jnum(o, "aware", s.aware)
+                    }
+                }
+            }
+            g.bot = .Some(Bot { skill: s })
+            return "true"
+        }
+        "perf" => { return g.perf.report(cx, core.jat(args, 1, 10.0)) }
+        "state" => { return g.state_json(cx) }
+        // for benchmarks: resolution fixed at the preset's size (or free again), rendering passes left out by name, milliseconds by pass
+        "pin" => { cx.engine.pin_resolution(flag_at(args, 1, true), core.jat(args, 2, 1.0).to_f64()) }
+        "tune" => { cx.engine.tune(core.jat(args, 1, 0.0).to_u64(), core.jat(args, 2, 1.0)) }
+        "aim" => { cx.engine.aim(core.jat(args, 1, 0.0).to_i32()) }
+        "skip" => {
+            cx.engine.skip.clear()
+            let i: u64 = 1
+            while args.at_view(i) is .Some(_) {
+                cx.engine.skip.push(text_at(args, i, ""))
+                i += 1
+            }
+        }
+        "passes" => { return cx.engine.pass_json() }
+        _ => {}
+    }
+    ""
+}

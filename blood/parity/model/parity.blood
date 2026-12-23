@@ -1,0 +1,56 @@
+/// Exports for parity/model/run.mjs, which compares the loader with src/engine/gltf.ts on real files.
+namespace parity_model
+
+struct Box1 { m: model.Model }
+
+@export("pm_parse")
+pub fn pm_parse(b: [u8], url: [u8]) -> u64 {
+    let m = try { model.parse_glb(b, std.text.from_utf8_lossy(url))? } catch { _ => model.Model {} }
+    std.hot.box_new<Box1>(Box1 { m })
+}
+@export("pm_free")
+pub fn pm_free(h: u64) -> bool { std.hot.try_box_drop<Box1>(h) }
+
+fn sum_f(v: [f32]) -> f64 {
+    let s: f64 = 0.0
+    for i in 0..v.len() { s = s + v[i].to_f64() * ((i % 7).to_f64() + 1.0) }
+    s
+}
+fn sum_u(v: [u32]) -> f64 {
+    let s: f64 = 0.0
+    for i in 0..v.len() { s = s + v[i].to_f64() * ((i % 7).to_f64() + 1.0) }
+    s
+}
+
+/// numbers that describe the whole model, in the order run.mjs computes them
+@export("pm_digest")
+pub fn pm_digest(h: u64, mut out: [f64]) -> u32 {
+    let .Some(b) = std.hot.try_box_take<Box1>(h) else { return 0 }
+    let v: Vec<f64> = [b.m.nodes.len().to_f64(), b.m.meshes.len().to_f64(), b.m.materials.len().to_f64(), b.m.skins.len().to_f64(), b.m.clips.len().to_f64(), b.m.min.x.to_f64(), b.m.min.y.to_f64(), b.m.max.z.to_f64(), sum_f(b.m.rest_pose), sum_u(b.m.order)]
+    for me in b.m.meshes {
+        for p in me.primitives {
+            v.push(sum_u(p.indices))
+            v.push(sum_f(p.position))
+            v.push(sum_f(p.normal))
+            v.push(sum_f(p.tangent))
+            v.push(sum_f(p.uv0))
+            v.push(sum_f(p.uv1))
+            v.push(sum_f(p.color))
+            v.push(sum_f(p.weights))
+        }
+    }
+    for s in b.m.skins { v.push(sum_f(s.inverse_bind)) }
+    for c in b.m.clips {
+        let q = b.m.rest_local()
+        model.sample_clip(c, c.duration * 0.37, mut q, true)
+        let w: Vec<f32> = Vec.filled(b.m.nodes.len() * 16, 0.0)
+        b.m.to_model_space(q, mut w)
+        v.push(sum_f(w))
+    }
+    let n = v.len()
+    for i in 0..n {
+        if i < out.len() { out[i] = v[i] }
+    }
+    std.hot.box_put<Box1>(h, move b)
+    n.to_u32()
+}

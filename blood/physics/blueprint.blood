@@ -1,0 +1,138 @@
+/// The synthetic level of the blueprint: collision and nav for tests, and the fallback when the level files are missing. Port of src/physics/blueprint.ts.
+namespace physics
+
+const B0: f64 = -1.15
+const H0: f64 = 6.0
+@derive(Copy)
+struct P3 { x: f64, y: f64, z: f64 }
+@inline fn p3(x: f64, y: f64, z: f64) -> P3 { P3 { x, y, z } }
+
+fn Soup.point(mut s: Soup, p: P3) {
+    s.tris.push(p.x.to_f32())
+    s.tris.push(p.y.to_f32())
+    s.tris.push(p.z.to_f32())
+}
+fn Soup.quad(mut s: Soup, a: P3, b: P3, c: P3, d: P3, k: core.Surface) {
+    s.point(a)
+    s.point(b)
+    s.point(c)
+    s.point(a)
+    s.point(c)
+    s.point(d)
+    s.surf.push(k.index().to_u8())
+    s.surf.push(k.index().to_u8())
+}
+fn Soup.block(mut s: Soup, x0: f64, y0: f64, z0: f64, x1: f64, y1: f64, z1: f64, k: core.Surface) {
+    s.quad(p3(x0, y1, z0), p3(x0, y1, z1), p3(x1, y1, z1), p3(x1, y1, z0), k)
+    s.quad(p3(x0, y0, z0), p3(x1, y0, z0), p3(x1, y0, z1), p3(x0, y0, z1), k)
+    s.quad(p3(x0, y0, z1), p3(x1, y0, z1), p3(x1, y1, z1), p3(x0, y1, z1), k)
+    s.quad(p3(x1, y0, z0), p3(x0, y0, z0), p3(x0, y1, z0), p3(x1, y1, z0), k)
+    s.quad(p3(x1, y0, z1), p3(x1, y0, z0), p3(x1, y1, z0), p3(x1, y1, z1), k)
+    s.quad(p3(x0, y0, z0), p3(x0, y0, z1), p3(x0, y1, z1), p3(x0, y1, z0), k)
+}
+/// rubble height
+fn rubble(x: f64, z: f64) -> f64 { dmax(B0 - 0.1, 0.5 - (z + 28.0).abs() * 0.33 - dmax(0.0, x.abs() - 2.6) * 0.55) }
+/// five steps down into the trench
+fn Soup.stairs(mut s: Soup, x0: f64, dir: f64, z: f64) {
+    for i in 0u64..5 {
+        let x = x0 + dir * i.to_f64() * 0.2
+        s.block(dmin(x, x + dir * 0.2), B0, z - 0.5, dmax(x, x + dir * 0.2), -0.19 * (i.to_f64() + 1.0), z + 0.5, core.Surface.Concrete)
+    }
+}
+const RAILS: [f64; 4] = [-2.4, -1.0, 1.0, 2.4]
+/// solid parts of car A's sides, from and to along z
+const PANELS: [f64; 10] = [4.0, 4.85, 6.15, 8.85, 10.15, 12.85, 14.15, 16.85, 18.15, 19.0]
+/// the synthetic level used when the collision mesh is missing, and by tests
+pub fn blueprint_soup() -> Soup {
+    let s = Soup {}
+    // platforms, corridor slab, trench bed
+    s.block(-21.0, -2.2, -63.0, -3.4, 0.0, 63.0, core.Surface.Concrete)
+    s.block(3.4, -2.2, -63.0, 11.0, 0.0, 63.0, core.Surface.Concrete)
+    s.block(-3.4, -2.4, -63.0, 3.4, B0, 63.0, core.Surface.Dirt)
+    for x in RAILS { s.block(x - 0.035, B0, -63.0, x + 0.035, B0 + 0.15, 63.0, core.Surface.Metal) }
+    // hall walls, tunnels, ceiling, corridor
+    s.block(-8.0, 0.0, -38.0, -7.5, H0, -15.25, core.Surface.Tile)
+    s.block(-8.0, 0.0, -12.75, -7.5, H0, 10.5, core.Surface.Tile)
+    s.block(-8.0, 0.0, 13.5, -7.5, H0, 38.0, core.Surface.Tile)
+    s.block(-8.0, 2.6, -15.25, -7.5, H0, -12.75, core.Surface.Tile)
+    s.block(-8.0, 2.6, 10.5, -7.5, H0, 13.5, core.Surface.Tile)
+    s.block(7.5, 0.0, -38.0, 8.0, H0, -6.0, core.Surface.Tile)
+    s.block(7.5, 0.0, -1.0, 8.0, H0, 20.0, core.Surface.Tile)
+    s.block(7.5, 0.0, 27.0, 8.0, H0, 38.0, core.Surface.Tile)
+    s.block(10.5, 0.0, -6.0, 11.0, H0, -1.0, core.Surface.Tile)
+    s.block(11.0, 0.0, 20.0, 11.5, H0, 27.0, core.Surface.Tile)
+    s.block(7.5, 0.0, -6.4, 11.0, H0, -6.0, core.Surface.Tile)
+    s.block(7.5, 0.0, -1.0, 11.0, H0, -0.6, core.Surface.Tile)
+    s.block(7.5, 0.0, 19.6, 11.5, H0, 20.0, core.Surface.Tile)
+    s.block(7.5, 0.0, 27.0, 11.5, H0, 27.4, core.Surface.Tile)
+    s.block(-8.0, 0.0, -38.5, -3.4, H0, -38.0, core.Surface.Tile)
+    s.block(3.4, 0.0, -38.5, 8.0, H0, -38.0, core.Surface.Tile)
+    s.block(-8.0, 0.0, 38.0, -3.4, H0, 38.5, core.Surface.Tile)
+    s.block(3.4, 0.0, 38.0, 8.0, H0, 38.5, core.Surface.Tile)
+    s.block(-3.9, B0, -63.0, -3.4, H0, -38.0, core.Surface.Concrete)
+    s.block(3.4, B0, -63.0, 3.9, H0, -38.0, core.Surface.Concrete)
+    s.block(-3.9, B0, 38.0, -3.4, H0, 63.0, core.Surface.Concrete)
+    s.block(3.4, B0, 38.0, 3.9, H0, 63.0, core.Surface.Concrete)
+    s.block(-4.0, B0, -63.5, 4.0, H0, -63.0, core.Surface.Concrete)
+    s.block(-4.0, B0, 63.0, 4.0, H0, 63.5, core.Surface.Concrete)
+    s.block(-8.0, H0, -63.0, 8.0, H0 + 0.3, 63.0, core.Surface.Concrete)
+    s.block(-12.5, 0.0, -12.75, -12.0, 2.7, 10.5, core.Surface.Tile)
+    s.block(-16.0, 0.0, -15.5, -15.5, 2.7, 13.5, core.Surface.Tile)
+    s.block(-16.0, 0.0, -16.0, -8.0, 2.7, -15.5, core.Surface.Tile)
+    s.block(-16.0, 0.0, 13.5, -8.0, 2.7, 14.0, core.Surface.Tile)
+    s.block(-12.5, 0.0, -12.75, -8.0, 2.7, -12.25, core.Surface.Tile)
+    s.block(-12.5, 0.0, 10.0, -8.0, 2.7, 10.5, core.Surface.Tile)
+    s.block(-16.0, 2.7, -16.0, -7.5, 3.0, 14.0, core.Surface.Concrete)
+    // car A, doors on both sides
+    s.block(0.5, B0 + 0.5, 4.0, 2.9, 0.0, 19.0, core.Surface.Metal)
+    s.block(0.4, 2.2, 4.0, 3.0, 2.45, 19.0, core.Surface.Metal)
+    let metal = core.Surface.Metal
+    s.quad(p3(2.9, 0.0, 4.0), p3(3.4, 0.0, 4.0), p3(3.4, 0.0, 19.0), p3(2.9, 0.0, 19.0), metal)
+    s.quad(p3(2.9, 0.0, 4.0), p3(2.9, 0.0, 19.0), p3(3.4, 0.0, 19.0), p3(3.4, 0.0, 4.0), metal)
+    for i in 0u64..5 {
+        s.block(0.5, 0.0, PANELS[i * 2], 0.56, 2.2, PANELS[i * 2 + 1], metal)
+        s.block(2.84, 0.0, PANELS[i * 2], 2.9, 2.2, PANELS[i * 2 + 1], metal)
+    }
+    s.block(0.5, 0.0, 18.94, 2.9, 2.2, 19.0, metal)
+    // car B: an oblique bridge over the trench
+    let a = p3(3.4, 0.0, 3.6)
+    let b = p3(-3.9, 0.0, -11.5)
+    let dx = b.x - a.x
+    let dz = b.z - a.z
+    let l = (dx * dx + dz * dz).sqrt()
+    let nx = (0.0 - dz) / l * 1.2
+    let nz = dx / l * 1.2
+    for i in 0u64..2 {
+        let y: f64 = if i == 0 { 0.0 } else { 2.3 }
+        let q0 = p3(a.x - nx, y, a.z - nz)
+        let q1 = p3(b.x - nx, y, b.z - nz)
+        let q2 = p3(b.x + nx, y, b.z + nz)
+        let q3 = p3(a.x + nx, y, a.z + nz)
+        s.quad(q0, q1, q2, q3, metal)
+        s.quad(q3, q2, q1, q0, metal)
+    }
+    for i in 0u64..2 {
+        let k: f64 = if i == 0 { -1.0 } else { 1.0 }
+        let x0 = a.x + dx * 0.12 + nx * k
+        let z0 = a.z + dz * 0.12 + nz * k
+        let x1 = a.x + dx * 0.8 + nx * k
+        let z1 = a.z + dz * 0.8 + nz * k
+        s.quad(p3(x0, 0.0, z0), p3(x1, 0.0, z1), p3(x1, 2.3, z1), p3(x0, 2.3, z0), metal)
+        s.quad(p3(x0, 2.3, z0), p3(x1, 2.3, z1), p3(x1, 0.0, z1), p3(x0, 0.0, z0), metal)
+    }
+    // rubble mound with its ridge at z -28
+    for i in 0u64..16 {
+        for j in 0u64..24 {
+            let x = -4.0 + i.to_f64() * 0.5
+            let z = -34.0 + j.to_f64() * 0.5
+            s.quad(p3(x, rubble(x, z), z), p3(x, rubble(x, z + 0.5), z + 0.5), p3(x + 0.5, rubble(x + 0.5, z + 0.5), z + 0.5), p3(x + 0.5, rubble(x + 0.5, z), z), core.Surface.Dirt)
+        }
+    }
+    s.stairs(-3.4, 1.0, 30.0)
+    s.stairs(3.4, -1.0, 26.0)
+    s.stairs(-3.4, 1.0, -18.0)
+    // tunnel blockers
+    s.block(-3.4, B0, -43.5, 3.4, 1.5, -42.0, core.Surface.Dirt)
+    s.block(-3.4, B0, 42.0, 3.4, 1.5, 43.5, core.Surface.Metal)
+    s
+}

@@ -1,0 +1,631 @@
+/// Flow-field navigation on a layered height grid. One field from the target, computed in slices, double-buffered. Port of src/physics/nav.ts.
+///
+/// `Nav.sample`, `path_dist`, `walkable` and `height` only read. `set_target` and `work` advance the pending field and allocate nothing once warm.
+namespace physics
+
+@derive(Copy, Eq, Show)
+pub enum LinkKind { Climb, Drop }
+@derive(Copy, Eq, Show)
+pub enum Via { Ledge, Vault, Gate, Window }
+/// a traversal the path wants to take: walk to `from`, play the animation, end at `to`
+@derive(Copy)
+pub struct Link { pub kind: LinkKind, pub from: core.V3, pub to: core.V3, pub via: Via }
+@derive(Copy)
+pub struct NavSample {
+    /// unit direction to walk
+    pub dir_x: f32
+    pub dir_z: f32
+    /// metres left along the path
+    pub dist: f32
+    pub link: Option<Link>
+}
+
+/// a link as the level describes it
+@derive(Copy, Eq, Show)
+pub enum LinkType { Climb, Drop, Vault, Gate, Window }
+@derive(Copy)
+pub struct GridLink { pub kind: LinkType, pub from: core.V3, pub to: core.V3, pub cost: f64 }
+pub struct Grid {
+    pub cell: f64 = 0.25
+    pub origin_x: f64 = 0.0
+    pub origin_z: f64 = 0.0
+    pub w: u64 = 0
+    pub h: u64 = 0
+    pub layers: u64 = 1
+    /// layers * h * w heights, z * w + x within a layer; BLOCKED where nobody can stand
+    pub heights: Vec<f32> = []
+    pub links: Vec<GridLink> = []
+}
+pub const BLOCKED: f32 = -999.0
+/// Nav.path_dist where no path leads
+pub const NO_PATH: f32 = std.f32.INFINITY
+
+/// distances to one target
+struct Field { dist: Vec<f32> = [], next: Vec<i32> = [], target: i32 = -1, x: f64 = 0.0, z: f64 = 0.0 }
+/// a link between two nodes; `next` chains the links that end on the same node
+@derive(Copy)
+struct Joint { link: GridLink, a: i32, cost: f64, next: i32 }
+
+pub struct Nav {
+    /// a first field is complete: `sample` can answer
+    pub ready: bool = false
+    /// fewest set_target calls between two recomputations while the target strolls
+    pub min_age: i32 = 14
+    pub node_count: u64 = 0
+    /// what it was built from (empty when the level has no nav)
+    pub grid: Grid = Grid {}
+    /// node per grid cell and layer, -1 when blocked
+    id: Vec<i32> = []
+    ci: Vec<i32> = []
+    cj: Vec<i32> = []
+    hy: Vec<f32> = []
+    /// 8 neighbours per node, -1 when none: +x -x +z -z, then the diagonals
+    adj: Vec<i32> = []
+    /// cells to the nearest wall or ledge, 0..3
+    clear: Vec<u8> = []
+    step_cost: Vec<f32> = []
+    joints: Vec<Joint> = []
+    /// first joint ending on each node
+    head: Vec<i32> = []
+    front: Field = Field {}
+    back: Field = Field {}
+    // bucket queue (Dial): a bucket is as wide as the smallest edge, so the result is exact without a heap
+    buckets: Vec<Vec<i32>> = []
+    cur: i64 = 0
+    pend: u64 = 0
+    age: i32 = 99
+    busy: bool = false
+    want: core.V3 = core.V3 {}
+    want_node: i32 = -1
+}
+
+const DX: [i64; 8] = [1, -1, 0, 0, 1, 1, -1, -1]
+const DZ: [i64; 8] = [0, 0, 1, -1, 1, -1, 1, -1]
+/// highest step between neighbouring cells
+const MAX_DH: f64 = 0.42
+const LOOK: [u64; 7] = [16, 11, 8, 5, 3, 2, 1]
+const CLEAR_COST: [f64; 4] = [1.9, 1.3, 1.08, 1.0]
+const NBK: u64 = 64
+const FOREVER: i64 = 1000000000
+
+/// node of the layer nearest to y in a cell, within tol; -1 when none
+@overflow(wrap)
+fn Nav.near(n: Nav, i: i64, j: i64, y: f64, tol: f64) -> i32 {
+    if i < 0 || j < 0 || i >= n.grid.w.to_i64() || j >= n.grid.h.to_i64() { return -1 }
+    let c = j.to_u64() * n.grid.w + i.to_u64()
+    let col = n.grid.w * n.grid.h
+    let best: i32 = -1
+    let bd = tol
+    for l in 0..n.grid.layers {
+        let k = n.id[l * col + c]
+        if k < 0 { continue }
+        let d = (n.hy[k.to_u64()].to_f64() - y).abs()
+        if d <= bd {
+            bd = d
+            best = k
+        }
+    }
+    best
+}
+/// column or row of a coordinate; far outside the grid when it is no number
+@inline fn cell_of(x: f64, origin: f64, cell: f64) -> i64 {
+    let c = ((x - origin) / cell).floor()
+    if c > -1000000.0 && c < 1000000.0 { c.to_i64() } else { -1000000 }
+}
+/// node a point stands on, or the closest one around it; -1 when none
+fn Nav.locate(n: Nav, p: core.V3) -> i32 {
+    let i = cell_of(p.x.to_f64(), n.grid.origin_x, n.grid.cell)
+    let j = cell_of(p.z.to_f64(), n.grid.origin_z, n.grid.cell)
+    let k = n.near(i, j, p.y.to_f64(), 0.75)
+    if k >= 0 { k } else { n.locate_far(i, j, p.y.to_f64()) }
+}
+@inline(never)
+fn Nav.locate_far(n: Nav, i: i64, j: i64, y: f64) -> i32 {
+    let best: i32 = -1
+    let bd: f64 = 1000000000.0
+    for r in 1i64..=8 {
+        for a in 0 - r..=r {
+            for b in 0 - r..=r {
+                if a != r && a != 0 - r && b != r && b != 0 - r { continue }
+                let k = n.near(i + a, j + b, y, 0.9)
+                if k < 0 { continue }
+                let d = (a * a + b * b).to_f64() + (n.hy[k.to_u64()].to_f64() - y).abs() * 6.0
+                if d < bd {
+                    bd = d
+                    best = k
+                }
+            }
+        }
+        if best >= 0 { return best }
+    }
+    for r in 0i64..=3 {
+        for a in 0 - r..=r {
+            for b in 0 - r..=r {
+                let k = n.near(i + a, j + b, y, 4.0)
+                if k >= 0 { return k }
+            }
+        }
+    }
+    -1
+}
+
+pub fn build_nav(move g: Grid) -> Nav {
+    let w = g.w
+    let col = w * g.h
+    let cells = col * g.layers
+    if cells == 0 || g.heights.len() < cells { return Nav {} }
+    let n = Nav { grid: move g, id: Vec.filled(cells, -1) }
+    for i in 0..cells {
+        if n.grid.heights[i] > -900.0 {
+            n.id[i] = n.hy.len().to_i32()
+            let c = i % col
+            n.ci.push((c % w).to_i32())
+            n.cj.push((c / w).to_i32())
+            n.hy.push(n.grid.heights[i])
+        }
+    }
+    let count = n.hy.len()
+    n.node_count = count
+    if count == 0 { return n }
+    n.adj = Vec.filled(count * 8, -1)
+    for k in 0..count {
+        for d in 0u64..4 { n.adj[k * 8 + d] = n.near(n.ci[k].to_i64() + DX[d], n.cj[k].to_i64() + DZ[d], n.hy[k].to_f64(), MAX_DH) }
+    }
+    // a diagonal needs both corners it cuts
+    for k in 0..count {
+        for d in 4u64..8 {
+            let ex: u64 = if DX[d] > 0 { 0 } else { 1 }
+            let ez: u64 = if DZ[d] > 0 { 2 } else { 3 }
+            let a = n.adj[k * 8 + ex]
+            let b = n.adj[k * 8 + ez]
+            if a < 0 || b < 0 { continue }
+            let t = n.near(n.ci[k].to_i64() + DX[d], n.cj[k].to_i64() + DZ[d], n.hy[k].to_f64(), MAX_DH * 1.4)
+            if t >= 0 && n.adj[a.to_u64() * 8 + ez] == t && n.adj[b.to_u64() * 8 + ex] == t { n.adj[k * 8 + d] = t }
+        }
+    }
+    // hug the middle of passages: cells next to walls and ledges cost more
+    n.clear = Vec.filled(count, 3)
+    let q: Vec<u64> = []
+    for k in 0..count {
+        if n.adj[k * 8] < 0 || n.adj[k * 8 + 1] < 0 || n.adj[k * 8 + 2] < 0 || n.adj[k * 8 + 3] < 0 {
+            n.clear[k] = 0
+            q.push(k)
+        }
+    }
+    for r in 1u64..3 {
+        let nq: Vec<u64> = []
+        for i in 0..q.len() {
+            for d in 0u64..4 {
+                let t = n.adj[q[i] * 8 + d]
+                if t >= 0 && n.clear[t.to_u64()].to_u64() > r {
+                    n.clear[t.to_u64()] = r.to_u8()
+                    nq.push(t.to_u64())
+                }
+            }
+        }
+        q = move nq
+    }
+    for k in 0..count { n.step_cost.push((n.grid.cell * CLEAR_COST[n.clear[k].to_u64()]).to_f32()) }
+
+    // links, indexed by the node they END on (the field expands backwards from the target)
+    n.head = Vec.filled(count, -1)
+    for i in 0..n.grid.links.len() {
+        let l = n.grid.links[i]
+        let a = n.locate(l.from)
+        let b = n.locate(l.to)
+        if a < 0 || b < 0 || a == b { continue }
+        n.joints.push(Joint { link: l, a, cost: dmin(15.0, dmax(n.grid.cell, l.cost)), next: n.head[b.to_u64()] })
+        n.head[b.to_u64()] = n.joints.len().to_i32() - 1
+    }
+    n.front = Field { dist: Vec.filled(count, NO_PATH), next: Vec.filled(count, -1) }
+    n.back = Field { dist: Vec.filled(count, NO_PATH), next: Vec.filled(count, -1) }
+    for i in 0..NBK { n.buckets.push(Vec.with_capacity<i32>(1024)) }
+    n
+}
+
+fn Nav.begin(mut n: Nav) {
+    let count = n.node_count
+    for k in 0..count { n.back.dist[k] = NO_PATH }
+    for k in 0..count { n.back.next[k] = -1 }
+    for i in 0..NBK { n.buckets[i].clear() }
+    let t = n.want_node
+    n.cur = 0
+    n.pend = 1
+    n.back.target = t
+    n.back.x = n.want.x.to_f64()
+    n.back.z = n.want.z.to_f64()
+    n.back.dist[t.to_u64()] = 0.0
+    n.buckets[0].push(t)
+    n.busy = true
+}
+/// settles about `pops` nodes of the pending field
+@overflow(wrap)
+fn Nav.run(mut n: Nav, pops: i64) {
+    let left = pops
+    let w0 = 1.0 / n.grid.cell
+    while n.pend > 0 && left > 0 {
+        let b = n.cur.to_u64() & (NBK - 1)
+        let .Some(k0) = n.buckets[b].try_pop() else {
+            n.cur = n.cur + 1
+            continue
+        }
+        let k = k0.to_u64()
+        let d = n.back.dist[k].to_f64()
+        n.pend = n.pend - 1
+        // already settled in an earlier bucket
+        if (d * w0).to_i64() != n.cur { continue }
+        left = left - 1
+        let o = k * 8
+        for e in 0u64..8 {
+            let t = n.adj[o + e]
+            if t < 0 { continue }
+            let u = t.to_u64()
+            let nd = d + n.step_cost[u].to_f64() * (if e < 4 { 1.0 } else { 1.4142 })
+            if nd < n.back.dist[u].to_f64() - 0.0001 {
+                n.back.dist[u] = nd.to_f32()
+                n.back.next[u] = k0
+                n.buckets[(nd * w0).to_u64() & (NBK - 1)].push(t)
+                n.pend = n.pend + 1
+            }
+        }
+        let i = n.head[k]
+        while i >= 0 {
+            let a = n.joints[i.to_u64()].a
+            let nd = d + n.joints[i.to_u64()].cost
+            if nd < n.back.dist[a.to_u64()].to_f64() - 0.0001 {
+                n.back.dist[a.to_u64()] = nd.to_f32()
+                n.back.next[a.to_u64()] = -2 - i
+                n.buckets[(nd * w0).to_u64() & (NBK - 1)].push(a)
+                n.pend = n.pend + 1
+            }
+            i = n.joints[i.to_u64()].next
+        }
+    }
+    if n.pend == 0 {
+        std.mem.swap(mut n.front, mut n.back)
+        n.busy = false
+        n.ready = true
+    }
+}
+
+/// cheap; recomputed incrementally. The very first field is finished at once
+pub fn Nav.set_target(mut n: Nav, p: core.V3) {
+    if n.node_count == 0 { return }
+    let k = n.locate(p)
+    if k >= 0 {
+        n.want = p
+        n.want_node = k
+    }
+    if n.want_node < 0 { return }
+    let t = n.want_node.to_u64()
+    let moved: i32 = 99
+    if n.front.target >= 0 {
+        let f = n.front.target.to_u64()
+        let di = (n.ci[f] - n.ci[t]).abs()
+        let dj = (n.cj[f] - n.cj[t]).abs()
+        moved = if di > dj { di } else { dj }
+        if (n.hy[f].to_f64() - n.hy[t].to_f64()).abs() > 0.5 { moved = moved + 9 }
+    }
+    if moved < 3 {
+        n.front.x = n.want.x.to_f64()
+        n.front.z = n.want.z.to_f64()
+    }
+    if n.age < 1000000 { n.age = n.age + 1 }
+    if !n.busy && (moved > 5 || (moved > 1 && n.age > n.min_age)) {
+        n.age = 0
+        n.begin()
+    }
+    if n.busy { n.run(if n.ready { 2600 } else { FOREVER }) }
+}
+/// advances the pending field by about `pops` nodes more; set_target already does some
+pub fn Nav.work(mut n: Nav, pops: i64) {
+    if n.busy { n.run(pops) }
+}
+
+@inline fn Nav.cx(n: Nav, k: i32) -> f64 { n.grid.origin_x + (n.ci[k.to_u64()].to_f64() + 0.5) * n.grid.cell }
+@inline fn Nav.cz(n: Nav, k: i32) -> f64 { n.grid.origin_z + (n.cj[k.to_u64()].to_f64() + 0.5) * n.grid.cell }
+
+/// straight walk from (xa, za) on node k0 to (x1, z1) on node t without leaving connected cells
+@overflow(wrap)
+fn Nav.clear_line(n: Nav, k0: i32, xa: f64, za: f64, t: i32, x1: f64, z1: f64) -> bool {
+    let k = k0
+    let cell = n.grid.cell
+    let i = n.ci[k.to_u64()].to_i64()
+    let j = n.cj[k.to_u64()].to_i64()
+    let ti = n.ci[t.to_u64()].to_i64()
+    let tj = n.cj[t.to_u64()].to_i64()
+    let dx = x1 - xa
+    let dz = z1 - za
+    let sx: i64 = if dx > 0.0 { 1 } else { -1 }
+    let sz: i64 = if dz > 0.0 { 1 } else { -1 }
+    let bx = n.grid.origin_x + i.to_f64() * cell
+    let bz = n.grid.origin_z + j.to_f64() * cell
+    let x0 = dmin(dmax(xa, bx), n.grid.origin_x + (i + 1).to_f64() * cell)
+    let z0 = dmin(dmax(za, bz), n.grid.origin_z + (j + 1).to_f64() * cell)
+    let far: f64 = 1000000000.0
+    let flat_x = dx.abs() < 0.000001
+    let flat_z = dz.abs() < 0.000001
+    let ix = if flat_x { far } else { cell / dx.abs() }
+    let iz = if flat_z { far } else { cell / dz.abs() }
+    let tx = if flat_x { far } else { (n.grid.origin_x + (if sx > 0 { i + 1 } else { i }).to_f64() * cell - x0) / dx }
+    let tz = if flat_z { far } else { (n.grid.origin_z + (if sz > 0 { j + 1 } else { j }).to_f64() * cell - z0) / dz }
+    for s in 0u64..48 {
+        if i == ti && j == tj { return k == t }
+        if n.clear[k.to_u64()] == 0 && s > 1 { return false }
+        if tx < tz {
+            k = n.adj[k.to_u64() * 8 + (if sx > 0 { 0 } else { 1 })]
+            i = i + sx
+            tx = tx + ix
+        } else {
+            k = n.adj[k.to_u64() * 8 + (if sz > 0 { 2 } else { 3 })]
+            j = j + sz
+            tz = tz + iz
+        }
+        if k < 0 { return false }
+    }
+    false
+}
+
+/// direction from p towards the target; None when unreachable
+pub fn Nav.sample(n: Nav, p: core.V3) -> Option<NavSample> {
+    if !n.ready { return .None }
+    let k = n.locate(p)
+    if k < 0 { return .None }
+    let dist: [f32] = n.front.dist
+    if !dist[k.to_u64()].is_finite() {
+        // stuck on an island cell: use the best neighbour
+        let b: i32 = -1
+        for e in 0u64..8 {
+            let t = n.adj[k.to_u64() * 8 + e]
+            if t >= 0 && dist[t.to_u64()].is_finite() && (b < 0 || dist[t.to_u64()] < dist[b.to_u64()]) { b = t }
+        }
+        if b < 0 { return .None }
+        k = b
+    }
+    let px = p.x.to_f64()
+    let pz = p.z.to_f64()
+    // the next cells of the path, up to the first link
+    let chain: [i32; 17] = [-1; 17]
+    let m: u64 = 1
+    let link: i32 = -1
+    chain[0] = k
+    while m < 17 {
+        let x = n.front.next[chain[m - 1].to_u64()]
+        if x == -1 { break }
+        if x < -1 {
+            link = -2 - x
+            break
+        }
+        chain[m] = x
+        m = m + 1
+    }
+    let end = chain[m - 1]
+    let out = NavSample { dir_x: 1.0, dir_z: 0.0, dist: dist[k.to_u64()], link: .None }
+    let tx = n.cx(end)
+    let tz = n.cz(end)
+    let got = false
+    if link >= 0 {
+        let l = n.joints[link.to_u64()].link
+        let fx = l.from.x.to_f64()
+        let fz = l.from.z.to_f64()
+        let dx = fx - px
+        let dz = fz - pz
+        if m <= 4 || dx * dx + dz * dz < 0.8 {
+            let q = (dx * dx + dz * dz).sqrt()
+            let ux = if q > 0.12 { dx / q } else { l.to.x.to_f64() - fx }
+            let uz = if q > 0.12 { dz / q } else { l.to.z.to_f64() - fz }
+            let u = (ux * ux + uz * uz).sqrt()
+            if u == 0.0 { u = 1.0 }
+            out.dir_x = (ux / u).to_f32()
+            out.dir_z = (uz / u).to_f32()
+            let up = l.to.y.to_f64() > l.from.y.to_f64() - 0.3
+            let kind = match l.kind { .Climb => LinkKind.Climb, .Drop => LinkKind.Drop, _ => if up { LinkKind.Climb } else { LinkKind.Drop } }
+            let via = match l.kind { .Vault => Via.Vault, .Gate => Via.Gate, .Window => Via.Window, _ => Via.Ledge }
+            out.link = .Some(Link { kind, from: l.from, to: l.to, via })
+            return .Some(out)
+        }
+    } else {
+        if end == n.front.target && n.clear_line(k, px, pz, end, n.front.x, n.front.z) {
+            tx = n.front.x
+            tz = n.front.z
+            got = true
+        }
+    }
+    if !got {
+        let c1 = chain[if m > 1 { 1 } else { 0 }]
+        tx = n.cx(c1)
+        tz = n.cz(c1)
+        for i in 0u64..7 {
+            if LOOK[i] >= m { continue }
+            let t = chain[LOOK[i]]
+            if n.clear_line(k, px, pz, t, n.cx(t), n.cz(t)) {
+                tx = n.cx(t)
+                tz = n.cz(t)
+                break
+            }
+        }
+    }
+    let dx = tx - px
+    let dz = tz - pz
+    let l = (dx * dx + dz * dz).sqrt()
+    if l >= 0.0001 {
+        out.dir_x = (dx / l).to_f32()
+        out.dir_z = (dz / l).to_f32()
+    }
+    .Some(out)
+}
+/// metres of path from p to the target, NO_PATH (infinity) when unreachable
+pub fn Nav.path_dist(n: Nav, p: core.V3) -> f32 {
+    if !n.ready { return NO_PATH }
+    let k = n.locate(p)
+    if k < 0 { NO_PATH } else { n.front.dist[k.to_u64()] }
+}
+pub fn Nav.walkable(n: Nav, x: f32, z: f32) -> bool { n.height(x, z) > -900.0 }
+/// highest standable height in the cell, BLOCKED when none
+pub fn Nav.height(n: Nav, x: f32, z: f32) -> f32 {
+    let i = cell_of(x.to_f64(), n.grid.origin_x, n.grid.cell)
+    let j = cell_of(z.to_f64(), n.grid.origin_z, n.grid.cell)
+    if i < 0 || j < 0 || i >= n.grid.w.to_i64() || j >= n.grid.h.to_i64() || n.node_count == 0 { return BLOCKED }
+    let c = j.to_u64() * n.grid.w + i.to_u64()
+    let b = BLOCKED
+    for l in 0..n.grid.layers {
+        let y = n.grid.heights[l * n.grid.w * n.grid.h + c]
+        if y > -900.0 && y > b { b = y }
+    }
+    b
+}
+/// random reachable point away from walls
+pub fn Nav.random_point(n: Nav, mut rng: core.Rng) -> core.V3 {
+    if n.node_count == 0 { return core.ZERO }
+    let k: u64 = 0
+    for t in 0u64..60 {
+        let c = (rng.next().to_f64() * n.node_count.to_f64()).to_u64()
+        if c < n.node_count && n.clear[c] >= 2 && (!n.ready || n.front.dist[c].is_finite()) {
+            k = c
+            break
+        }
+    }
+    core.v3(n.cx(k.to_i32()).to_f32(), n.hy[k], n.cz(k.to_i32()).to_f32())
+}
+
+fn link_type(s: str) -> LinkType {
+    if s == "climb" { return LinkType.Climb }
+    if s == "drop" { return LinkType.Drop }
+    if s == "gate" { return LinkType.Gate }
+    if s == "window" { return LinkType.Window }
+    LinkType.Vault
+}
+fn num_at(x: std.json.Value, i: u64) -> f64 { if x.is_array() && x.at_view(i) is .Some(n) { n.as_f64() ?? 0.0 } else { 0.0 } }
+
+/// the grid of docs/LEVEL.md: nav.json and nav.bin (f32 heights first; the clearance and region bytes after them are not needed). Empty when the files do not fit together
+pub fn parse_grid(json: [u8], bin: [u8]) -> Grid {
+    let j = core.json_parse(json)
+    let g = Grid { cell: 0.0 }
+    if j.get_view("cell") is .Some(x) { g.cell = x.as_f64() ?? 0.0 }
+    if j.get_view("origin") is .Some(x) {
+        g.origin_x = num_at(x, 0)
+        g.origin_z = num_at(x, 1)
+    }
+    let dims = core.jnums(j, "dims")
+    if dims.len() != 2 || !(dims[0] >= 1.0 && dims[1] >= 1.0 && dims[0] < 100000.0 && dims[1] < 100000.0 && g.cell > 0.0) { return Grid {} }
+    g.w = dims[0].to_u64()
+    g.h = dims[1].to_u64()
+    let n = g.w * g.h
+    if bin.len() < n * 4 { return Grid {} }
+    g.heights = Vec.with_capacity<f32>(n)
+    for i in 0..n {
+        let o = i * 4
+        g.heights.push(std.f32.from_bits(bin[o].to_u32() | (bin[o + 1].to_u32() << 8) | (bin[o + 2].to_u32() << 16) | (bin[o + 3].to_u32() << 24)))
+    }
+    if j.get_view("links") is .Some(list) {
+        for i in 0..list.len() {
+            if list.at_view(i) is .Some(l) {
+                let cost: f64 = 1.0
+                if l.get_view("cost") is .Some(c) { cost = c.as_f64() ?? 1.0 }
+                g.links.push(GridLink { kind: link_type(core.jstr(l, "kind", "")), from: core.jv3(l, "a", core.ZERO), to: core.jv3(l, "b", core.ZERO), cost: dmax(0.3, cost) })
+            }
+        }
+    }
+    g
+}
+/// from the bytes of level/nav.json and level/nav.bin; `node_count` is 0 when they are unusable (then use `blueprint_nav`)
+pub fn nav_from_files(json: [u8], bin: [u8]) -> Nav { build_nav(move parse_grid(json, bin)) }
+
+/// the same grid with only the links a player can use too (climb, drop)
+pub fn player_links(g: Grid) -> Grid {
+    let links: Vec<GridLink> = []
+    for i in 0..g.links.len() {
+        let l = g.links[i]
+        if l.kind == LinkType.Climb || l.kind == LinkType.Drop { links.push(l) }
+    }
+    Grid { cell: g.cell, origin_x: g.origin_x, origin_z: g.origin_z, w: g.w, h: g.h, layers: g.layers, heights: g.heights.clone(), links: move links }
+}
+
+pub struct Bounds { pub x0: f64, pub x1: f64, pub z0: f64, pub z1: f64, pub top: f64, pub bottom: f64 }
+/// Rasterises a nav grid straight from collision (fallback and tests): the highest and second highest standable surface, as far as it is reachable from the seeds.
+pub fn nav_from_physics(p: World, b: Bounds, seeds: [core.V3], cell: f64) -> Grid {
+    let w = ((b.x1 - b.x0) / cell).ceil().to_u64()
+    let h = ((b.z1 - b.z0) / cell).ceil().to_u64()
+    let col = w * h
+    let g = Grid { cell, origin_x: b.x0, origin_z: b.z0, w, h, layers: 2, heights: Vec.filled(col * 2, BLOCKED) }
+    for j in 0..h {
+        for i in 0..w {
+            let x = b.x0 + (i.to_f64() + 0.5) * cell
+            let z = b.z0 + (j.to_f64() + 0.5) * cell
+            let y = b.top
+            let l: u64 = 0
+            for t in 0u64..6 {
+                if l >= 2 { break }
+                let .Some(f) = ground_f64(p, x, z, y) else { break }
+                if f < b.bottom { break }
+                y = f - 0.05
+                if fits_f64(p, x, f, z, 0.27, 1.65, 0.38) {
+                    g.heights[l * col + j * w + i] = f.to_f32()
+                    l = l + 1
+                }
+            }
+        }
+    }
+    // keep only what is reachable from the seeds by steps up to MAX_DH
+    let seen: Vec<bool> = Vec.filled(col * 2, false)
+    let q: Vec<u64> = []
+    for s in seeds { g.reach(cell_of(s.x.to_f64(), b.x0, cell), cell_of(s.z.to_f64(), b.z0, cell), s.y.to_f64(), 0.6, mut seen, mut q) }
+    while q.try_pop() is .Some(k) {
+        let c = k % col
+        for d in 0u64..4 { g.reach((c % w).to_i64() + DX[d], (c / w).to_i64() + DZ[d], g.heights[k].to_f64(), MAX_DH, mut seen, mut q) }
+    }
+    for k in 0..col * 2 {
+        if !seen[k] { g.heights[k] = BLOCKED }
+    }
+    // ledges of about 1.05 m: jump down, climb up
+    for l in 0u64..2 {
+        let j: u64 = 2
+        while j < h {
+            for i in 0..w {
+                let y = g.heights[l * col + j * w + i].to_f64()
+                if y < -900.0 { continue }
+                for s in [-1i64, 1] {
+                    if g.level_at(i.to_i64() + s, j.to_i64(), y, MAX_DH) is .Some(_) { continue }
+                    for r in 2i64..=5 {
+                        if g.level_at(i.to_i64() + s * r, j.to_i64(), y - 1.05, 0.35) is .Some(lo) {
+                            let z = (b.z0 + (j.to_f64() + 0.5) * cell).to_f32()
+                            let hi = core.v3((b.x0 + (i.to_f64() + 0.5) * cell).to_f32(), y.to_f32(), z)
+                            let low = core.v3((b.x0 + ((i.to_i64() + s * r).to_f64() + 0.5) * cell).to_f32(), lo.to_f32(), z)
+                            let eye = (y + 0.5).to_f32()
+                            if p.line_of_sight(core.v3(hi.x, eye, z), core.v3(low.x, eye, z)) {
+                                g.links.push(GridLink { kind: LinkType.Drop, from: hi, to: low, cost: 1.4 })
+                                g.links.push(GridLink { kind: LinkType.Climb, from: low, to: hi, cost: 4.2 })
+                            }
+                            break
+                        }
+                    }
+                }
+            }
+            j = j + 4
+        }
+    }
+    g
+}
+fn Grid.reach(g: Grid, i: i64, j: i64, y: f64, tol: f64, mut seen: Vec<bool>, mut q: Vec<u64>) {
+    if i < 0 || j < 0 || i >= g.w.to_i64() || j >= g.h.to_i64() { return }
+    for l in 0u64..2 {
+        let k = l * g.w * g.h + j.to_u64() * g.w + i.to_u64()
+        if !seen[k] && g.heights[k] > -900.0 && (g.heights[k].to_f64() - y).abs() <= tol {
+            seen[k] = true
+            q.push(k)
+        }
+    }
+}
+/// a standable height within tol of y in the cell
+fn Grid.level_at(g: Grid, i: i64, j: i64, y: f64, tol: f64) -> Option<f64> {
+    if i < 0 || j < 0 || i >= g.w.to_i64() || j >= g.h.to_i64() { return .None }
+    for l in 0u64..2 {
+        let v = g.heights[l * g.w * g.h + j.to_u64() * g.w + i.to_u64()].to_f64()
+        if v > -900.0 && (v - y).abs() <= tol { return .Some(v) }
+    }
+    .None
+}
+
+const SEEDS: [core.V3; 6] = [core.V3 { x: -5.4, y: 0.0, z: 6.0 }, core.V3 { x: 0.0, y: -1.15, z: 25.0 }, core.V3 { x: -14.0, y: 0.0, z: 0.0 }, core.V3 { x: 5.4, y: 0.0, z: 0.0 }, core.V3 { x: 0.0, y: 0.0, z: -4.0 }, core.V3 { x: 1.7, y: 0.0, z: 11.0 }]
+/// nav for the synthetic level, `w` = build(blueprint_soup()): what the TypeScript game falls back to when the nav files are missing
+pub fn blueprint_nav(w: World) -> Nav { build_nav(move nav_from_physics(w, Bounds { x0: -16.0, x1: 11.0, z0: -42.0, z1: 42.0, top: 2.0, bottom: -1.3 }, SEEDS, 0.25)) }

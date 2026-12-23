@@ -1,0 +1,67 @@
+/// Damped springs integrated exactly, and value noise. Port of src/weapons/springs.ts.
+namespace weapons
+
+/// Stable at any step, deterministic. `x` follows the target.
+/// f64 inside: a recoil spring picks its stiffness by the sign of what is left of the last shot, however little that is.
+@derive(Copy)
+pub struct Spring { pub w: f64, pub z: f64, pub x: f64 = 0.0, pub v: f64 = 0.0 }
+
+pub fn Spring.step(mut s: Spring, dt: f32, t: f32) -> f32 { s.step_as(dt, t, s.w, s.z) }
+/// with another stiffness and damping than its own
+pub fn Spring.step_as(mut s: Spring, dt32: f32, t32: f32, w: f64, z: f64) -> f32 {
+    let dt = dt32.to_f64()
+    let t = t32.to_f64()
+    let d = s.x - t
+    let v = s.v
+    // keeps the decay out of the slow denormal range
+    if d.abs() < 1.0e-290 && v.abs() < 1.0e-290 { return s.x.to_f32() }
+    if z >= 0.9999 {
+        let e = (0.0 - w * dt).exp()
+        let k = v + w * d
+        s.x = t + (d + k * dt) * e
+        s.v = (v - w * k * dt) * e
+        return s.x.to_f32()
+    }
+    let wd = w * (1.0 - z * z).sqrt()
+    let e = (0.0 - z * w * dt).exp()
+    let c = (wd * dt).cos()
+    let n = (wd * dt).sin()
+    let b = (v + z * w * d) / wd
+    s.x = t + e * (d * c + b * n)
+    s.v = e * (v * c - (z * w * b + d * wd) * n)
+    s.x.to_f32()
+}
+/// adds an impulse whose free response peaks at `amp`
+pub fn Spring.hit(mut s: Spring, amp: f32) { s.hit_as(amp, s.w, s.z) }
+pub fn Spring.hit_as(mut s: Spring, amp: f32, w: f64, z: f64) { s.v = s.v + amp.to_f64() * w * peak(z) }
+/// recoil: snaps out at `up`, comes home at `w`
+pub fn Spring.snap(mut s: Spring, dt: f32, up: f64, w: f64, z: f64) -> f32 {
+    s.step_as(dt, 0.0, if s.v * s.x >= 0.0 && s.v.abs() > 1.0e-9 { up } else { w }, z)
+}
+pub fn Spring.set(mut s: Spring, x: f32) {
+    s.x = x.to_f64()
+    s.v = 0.0
+}
+/// adds to the speed
+@inline pub fn Spring.push(mut s: Spring, dv: f32) { s.v = s.v + dv.to_f64() }
+@inline pub fn Spring.at(s: Spring) -> f32 { s.x.to_f32() }
+/// 1 / peak of the unit-velocity response, times w
+fn peak(z: f64) -> f64 { if z >= 0.9999 { 2.718281828459045 } else { (z / (1.0 - z * z).sqrt() * z.acos()).exp() } }
+
+@inline @overflow(wrap)
+fn hash1(n: u32, seed: u32) -> f64 {
+    let x = (n ^ (seed * 374761393)) * 668265263
+    x = (x ^ (x >> 13)) * 1274126177
+    (x ^ (x >> 16)).to_f64() / 2147483648.0 - 1.0
+}
+/// smooth 1-D value noise, -1..1, period-free
+@overflow(wrap)
+pub fn noise(t: f64, seed: u32) -> f64 {
+    let i = t.floor()
+    let f = t - i
+    let u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0)
+    let n = (i.to_i64() & 0xffffffff).to_u32()
+    let a = hash1(n, seed)
+    a + (hash1(n + 1, seed) - a) * u
+}
+pub fn fbm(t: f64, s: u32) -> f32 { (noise(t, s) * 0.65 + noise(t * 2.17 + 11.3, s + 7) * 0.35).to_f32() }

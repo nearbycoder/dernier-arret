@@ -1,0 +1,177 @@
+/// Every number a designer may want to touch. Port of src/weapons/tunables.ts.
+namespace weapons
+
+@derive(Copy)
+pub struct Kick { pub pitch: f32, pub yaw: f32, pub roll: f32, pub back: f32, pub up: f32 }
+@derive(Copy, Eq)
+pub enum CasingKind { PistolCase, RifleCase, ShellCase }
+
+pub struct Def {
+    pub label: str
+    pub auto: bool
+    pub rpm: f32
+    pub mag: i32
+    pub reserve: i32
+    pub max_reserve: i32
+    /// +1 on a tactical reload
+    pub chamber: bool
+    pub damage: f32
+    pub pellets: u32
+    pub falloff_near: f32
+    pub falloff_far: f32
+    pub falloff_min: f32
+    /// extra zombies a bullet goes through
+    pub penetration: u64
+    pub pen_mul: f32
+    pub impulse: f32
+    /// degrees, like the other spreads
+    pub spread_hip: f32
+    pub spread_ads: f32
+    pub spread_move: f32
+    pub bloom: f32
+    pub bloom_max: f32
+    pub bloom_decay: f32
+    /// 0.6 light … 1.6 heavy: lag, sway, sprint-out
+    pub weight: f32
+    pub ads_time: f32
+    pub hip: core.V3
+    /// degrees pitch, yaw, roll: how the gun is presented to the lens at the hip; shots and light stay on the aim
+    pub hip_rot: core.V3
+    /// trigger position in camera space; y is derived from the sight height
+    pub ads: core.V3
+    /// metres the sight line sits below the lens axis
+    pub ads_drop: f32
+    pub ads_fov: f32
+    /// peak degrees / metres
+    pub kick: Kick
+    /// permanent aim climb (degrees) times learnable (yaw, pitch) steps
+    pub climb: f32
+    pub pattern: [[f32; 2]; 11]
+    pub pattern_n: u64
+    /// rad/s: snap up, return, damping ratio, shove along the barrel
+    pub sp_up: f64
+    pub sp_w: f64
+    pub sp_z: f64
+    pub sp_push: f64
+    /// what the gun turns about, root space: wrists for a handgun, butt in the shoulder for long guns
+    pub pivot: core.V3
+    pub cam_kick: f32
+    pub cam_vib: f32
+    pub cam_back: f32
+    pub flash: f32
+    pub smoke: f32
+    pub casing: CasingKind
+    /// m/s right, up, back
+    pub eject: core.V3
+    pub melee_time: f32
+    /// right-shoulder offset at the hip and aiming, mirrored for the left
+    pub shoulder_hip: core.V3
+    pub shoulder_ads: core.V3
+    pub retract_len: f32
+    pub sprint_pos: core.V3
+    /// degrees pitch, yaw, roll
+    pub sprint_rot: core.V3
+}
+
+pub const DEFS: [Def; 4] = [
+    Def {
+        label: "P-15", auto: false, rpm: 420.0, mag: 15, reserve: 75, max_reserve: 150, chamber: true, damage: 36.0, pellets: 1
+        falloff_near: 14.0, falloff_far: 45.0, falloff_min: 0.55, penetration: 0, pen_mul: 0.5, impulse: 2.2
+        spread_hip: 0.55, spread_ads: 0.12, spread_move: 0.9, bloom: 0.35, bloom_max: 1.6, bloom_decay: 5.0, weight: 0.65, ads_time: 0.16
+        hip: core.V3 { x: 0.058, y: -0.074, z: -0.275 }, hip_rot: core.V3 { x: 2.5, y: 17.0, z: -9.0 }, ads: core.V3 { x: 0.002, y: 0.0, z: -0.33 }, ads_drop: 0.008, ads_fov: 0.86
+        kick: Kick { pitch: 9.5, yaw: 1.3, roll: 2.6, back: 0.017, up: 0.006 }, climb: 0.34
+        pattern: [[0.15, 1.0], [-0.2, 1.0], [0.25, 0.9], [0.1, 1.05], [-0.3, 0.95], [0.0, 0.0], [0.0, 0.0], [0.0, 0.0], [0.0, 0.0], [0.0, 0.0], [0.0, 0.0]], pattern_n: 5
+        sp_up: 40.0, sp_w: 17.0, sp_z: 0.6, sp_push: 44.0, pivot: core.V3 { x: 0.0, y: -0.06, z: 0.085 }, cam_kick: 0.55, cam_vib: 0.3, cam_back: 0.004
+        flash: 0.8, smoke: 0.06, casing: CasingKind.PistolCase, eject: core.V3 { x: 1.9, y: 1.5, z: 0.5 }, melee_time: 0.55
+        shoulder_hip: core.V3 { x: 0.0, y: 0.0, z: 0.0 }, shoulder_ads: core.V3 { x: 0.0, y: -0.03, z: 0.0 }, retract_len: 0.3
+        sprint_pos: core.V3 { x: -0.02, y: -0.03, z: 0.06 }, sprint_rot: core.V3 { x: -30.0, y: 12.0, z: 6.0 }
+    },
+    Def {
+        label: "CHEVROTINE 12", auto: false, rpm: 78.0, mag: 7, reserve: 28, max_reserve: 56, chamber: false, damage: 17.0, pellets: 9
+        falloff_near: 7.0, falloff_far: 24.0, falloff_min: 0.3, penetration: 1, pen_mul: 0.6, impulse: 7.5
+        spread_hip: 3.4, spread_ads: 2.5, spread_move: 0.6, bloom: 0.0, bloom_max: 0.0, bloom_decay: 5.0, weight: 1.45, ads_time: 0.26
+        hip: core.V3 { x: 0.066, y: -0.14, z: -0.3 }, hip_rot: core.V3 { x: 1.0, y: 8.0, z: -5.0 }, ads: core.V3 { x: 0.0025, y: 0.0, z: -0.27 }, ads_drop: 0.010, ads_fov: 0.88
+        kick: Kick { pitch: 10.5, yaw: 1.8, roll: 3.4, back: 0.07, up: 0.01 }, climb: 1.25
+        pattern: [[0.35, 1.0], [-0.25, 1.05], [0.3, 0.95], [0.0, 0.0], [0.0, 0.0], [0.0, 0.0], [0.0, 0.0], [0.0, 0.0], [0.0, 0.0], [0.0, 0.0], [0.0, 0.0]], pattern_n: 3
+        sp_up: 30.0, sp_w: 9.5, sp_z: 0.7, sp_push: 26.0, pivot: core.V3 { x: 0.0, y: -0.05, z: 0.3 }, cam_kick: 1.5, cam_vib: 0.75, cam_back: 0.013
+        flash: 1.45, smoke: 0.22, casing: CasingKind.ShellCase, eject: core.V3 { x: 2.3, y: 1.2, z: 0.5 }, melee_time: 0.62
+        shoulder_hip: core.V3 { x: 0.04, y: -0.12, z: 0.16 }, shoulder_ads: core.V3 { x: 0.04, y: -0.13, z: 0.15 }, retract_len: 0.62
+        sprint_pos: core.V3 { x: -0.05, y: -0.03, z: 0.08 }, sprint_rot: core.V3 { x: -20.0, y: 40.0, z: 14.0 }
+    },
+    Def {
+        label: "PM-9", auto: true, rpm: 820.0, mag: 32, reserve: 128, max_reserve: 256, chamber: true, damage: 25.0, pellets: 1
+        falloff_near: 11.0, falloff_far: 38.0, falloff_min: 0.5, penetration: 0, pen_mul: 0.5, impulse: 1.6
+        spread_hip: 0.85, spread_ads: 0.25, spread_move: 0.8, bloom: 0.14, bloom_max: 1.7, bloom_decay: 6.0, weight: 0.85, ads_time: 0.19
+        hip: core.V3 { x: 0.058, y: -0.13, z: -0.3 }, hip_rot: core.V3 { x: 1.0, y: 8.0, z: -5.0 }, ads: core.V3 { x: 0.0015, y: 0.0, z: -0.25 }, ads_drop: 0.0035, ads_fov: 0.84
+        kick: Kick { pitch: 1.5, yaw: 0.7, roll: 1.3, back: 0.011, up: 0.002 }, climb: 0.2
+        pattern: [[0.0, 1.0], [0.1, 1.0], [0.25, 0.95], [0.35, 0.8], [0.2, 0.8], [-0.2, 0.75], [-0.45, 0.7], [-0.4, 0.7], [0.0, 0.75], [0.35, 0.7], [0.0, 0.0]], pattern_n: 10
+        sp_up: 62.0, sp_w: 27.0, sp_z: 0.5, sp_push: 60.0, pivot: core.V3 { x: 0.0, y: -0.045, z: 0.2 }, cam_kick: 0.2, cam_vib: 0.26, cam_back: 0.003
+        flash: 0.75, smoke: 0.045, casing: CasingKind.PistolCase, eject: core.V3 { x: 2.1, y: 1.3, z: 0.3 }, melee_time: 0.5
+        shoulder_hip: core.V3 { x: 0.02, y: -0.08, z: 0.12 }, shoulder_ads: core.V3 { x: 0.02, y: -0.1, z: 0.12 }, retract_len: 0.42
+        sprint_pos: core.V3 { x: -0.04, y: -0.035, z: 0.08 }, sprint_rot: core.V3 { x: -24.0, y: 38.0, z: 12.0 }
+    },
+    Def {
+        label: "FA-74", auto: true, rpm: 610.0, mag: 30, reserve: 90, max_reserve: 210, chamber: true, damage: 46.0, pellets: 1
+        falloff_near: 25.0, falloff_far: 70.0, falloff_min: 0.7, penetration: 2, pen_mul: 0.65, impulse: 3.4
+        spread_hip: 0.75, spread_ads: 0.12, spread_move: 0.9, bloom: 0.16, bloom_max: 1.5, bloom_decay: 5.5, weight: 1.2, ads_time: 0.24
+        hip: core.V3 { x: 0.062, y: -0.135, z: -0.31 }, hip_rot: core.V3 { x: 1.0, y: 7.0, z: -5.0 }, ads: core.V3 { x: 0.002, y: 0.0, z: -0.27 }, ads_drop: 0.008, ads_fov: 0.82
+        kick: Kick { pitch: 2.9, yaw: 1.0, roll: 1.9, back: 0.027, up: 0.004 }, climb: 0.36
+        pattern: [[0.05, 1.1], [0.15, 1.0], [0.3, 0.95], [0.4, 0.85], [0.15, 0.85], [-0.3, 0.8], [-0.5, 0.7], [-0.45, 0.7], [-0.1, 0.8], [0.35, 0.75], [0.5, 0.7]], pattern_n: 11
+        sp_up: 44.0, sp_w: 18.0, sp_z: 0.58, sp_push: 38.0, pivot: core.V3 { x: 0.0, y: -0.05, z: 0.3 }, cam_kick: 0.42, cam_vib: 0.42, cam_back: 0.006
+        flash: 1.15, smoke: 0.07, casing: CasingKind.RifleCase, eject: core.V3 { x: 3.0, y: 1.7, z: -0.6 }, melee_time: 0.6
+        shoulder_hip: core.V3 { x: 0.02, y: -0.08, z: 0.12 }, shoulder_ads: core.V3 { x: 0.02, y: -0.1, z: 0.12 }, retract_len: 0.68
+        sprint_pos: core.V3 { x: -0.05, y: -0.03, z: 0.08 }, sprint_rot: core.V3 { x: -22.0, y: 40.0, z: 13.0 }
+    },
+]
+
+pub const FOV_Y: f32 = 1.2915436
+/// chest/shoulder mount relative to the eyes (camera yaw space)
+const CAM_OFFSET: core.V3 = core.V3 { x: -0.035, y: -0.17, z: -0.05 }
+// the camera chases the aim
+const LOOK_W: f32 = 19.0
+const LOOK_Z: f32 = 0.68
+const LOOK_MAX_YAW: f32 = 7.5
+const LOOK_MAX_PITCH: f32 = 5.0
+const LOOK_DEAD: f32 = 2.4
+const LOOK_DEAD_GAIN: f32 = 0.3
+const LOOK_ADS_MAX: f32 = 2.6
+const LOOK_ADS_DEAD: f32 = 0.5
+const LOOK_ADS_W: f32 = 27.0
+const BREATH_HZ: f64 = 0.27
+const BREATH_PITCH: f32 = 0.28
+const BREATH_Y: f32 = 0.0045
+const BREATH_EXERT: f32 = 2.6
+const SWAY_DEG: f32 = 0.34
+const SWAY_ADS: f32 = 0.3
+const SWAY_HZ: f64 = 0.55
+// velocity impulses at heel strike
+const STRIDE: f32 = 0.78
+const SPRINT_STRIDE: f32 = 1.15
+const STEP_Y: f32 = 0.24
+const STEP_PITCH: f32 = 13.0
+const STEP_ROLL: f32 = 11.0
+const STEP_SIDE: f32 = 0.12
+const STEP_SPRINT: f32 = 1.9
+const STEP_GUN: f32 = 0.55
+const LAND: f32 = 0.42
+const STRAFE_TILT: f32 = 1.9
+const ACCEL_LAG: f32 = 0.011
+const TURN_ROLL: f32 = 0.018
+const RELOAD_CAM: f32 = 0.16
+const SPRINT_BLEND: f64 = 7.0
+const LIGHT_CD: f32 = 600.0
+const LIGHT_RANGE: f32 = 45.0
+const LIGHT_INNER: f32 = 5.0
+const LIGHT_OUTER: f32 = 40.0
+/// extra muzzle light on top of the Muzzle effect's own, cd
+const FLASH_CD: f32 = 0.0
+/// light bouncing back from the scene onto hands and gun, cd
+const FILL_CD: f32 = 0.08
+const NADE_FUSE: f64 = 2.3
+const NADE_RADIUS: f32 = 6.0
+const NADE_DAMAGE: f32 = 260.0
+const NADE_SPEED: f32 = 13.5
+const NADE_MAX: u32 = 4
+const MELEE_RANGE: f32 = 1.75
+const MELEE_DAMAGE: f32 = 75.0
+const MELEE_IMPULSE: f32 = 6.0

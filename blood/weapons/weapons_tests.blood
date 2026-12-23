@@ -1,0 +1,36 @@
+/// Numbers produced by src/weapons/springs.ts. Everything larger is compared in parity/weapons.
+namespace weapons
+
+fn near(a: f64, b: f64) -> bool { (a - b).abs() < 0.0000001 }
+
+test "springs match the TypeScript game" {
+    let gold: [f64; 5] = [0.412838459, 0.206528674, -0.023620801, -0.004252269, 0.001054851]
+    let s = Spring { w: 17.0, z: 0.6 }
+    s.hit_as(0.5, 40.0, 0.6)
+    for i in 0u64..30 {
+        let _ = s.snap(0.015625, 40.0, 17.0, 0.6)
+        if i % 6 == 0 { assert near(s.x, gold[i / 6]) }
+    }
+    let c = Spring { w: 14.0, z: 1.0 }
+    for i in 0u32..12 { let _ = c.step(0.015625, 1.0) }
+    assert near(c.x, 0.737405881)
+    assert near(c.v, 2.662161071)
+}
+test "noise matches the TypeScript game" {
+    assert near(noise(3.3, 5), 0.167404982)
+    assert near(noise(1234.56, 40), 0.923363768)
+    assert near(fbm(0.7, 3).to_f64(), 0.212820631)
+    assert near(fbm(5000.25, 88).to_f64(), -0.556272782)
+}
+test "ammunition from the box stops at the limit" {
+    let cx = sim.Ctx.new(core.Settings {}, 1)
+    let w = Weapons.new()
+    w.add_ammo(mut cx, core.Weapon.Pistol, .Some(10))
+    assert cx.arms.reserve == 85
+    w.add_ammo_all(mut cx)
+    assert cx.arms.reserve == 150
+    assert cx.arms.grenades == 4
+    w.reset(mut cx)
+    assert cx.arms.reserve == 75
+    assert cx.arms.grenades == 2
+}

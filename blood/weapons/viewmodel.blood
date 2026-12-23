@@ -1,0 +1,454 @@
+/// One weapon in the hands: clip playback with cross-fades, slide and bolt, finger life, two-bone arms. Port of src/weapons/viewmodel.ts.
+namespace weapons
+
+@derive(Copy, Eq, Show)
+enum ClipId { Idle, Fire, ReloadTac, ReloadFull, Check, Draw, Raise, Hide, Melee, ShellStart, ShellLoop, ShellEnd, Pump }
+const CLIPS: [ClipId; 13] = [ClipId.Idle, ClipId.Fire, ClipId.ReloadTac, ClipId.ReloadFull, ClipId.Check, ClipId.Draw, ClipId.Raise, ClipId.Hide, ClipId.Melee, ClipId.ShellStart, ClipId.ShellLoop, ClipId.ShellEnd, ClipId.Pump]
+const CLIP_NAMES: [str; 13] = ["idle", "fire", "reload_tac", "reload_full", "check", "draw", "raise", "hide", "melee", "shell_start", "shell_loop", "shell_end", "pump"]
+fn ClipId.index(c: ClipId) -> u64 {
+    match c { .Idle => 0, .Fire => 1, .ReloadTac => 2, .ReloadFull => 3, .Check => 4, .Draw => 5, .Raise => 6, .Hide => 7, .Melee => 8, .ShellStart => 9, .ShellLoop => 10, .ShellEnd => 11, .Pump => 12 }
+}
+
+/// moments inside a clip
+@derive(Copy, Eq, Show)
+enum Cue { MagOut, MagDrop, MagIn, Bolt, ShellIn, Pump, PumpFwd, CheckOpen, CheckClose }
+const CUES: [Cue; 9] = [Cue.MagOut, Cue.MagDrop, Cue.MagIn, Cue.Bolt, Cue.ShellIn, Cue.Pump, Cue.PumpFwd, Cue.CheckOpen, Cue.CheckClose]
+const CUE_NAMES: [str; 9] = ["magOut", "magDrop", "magIn", "bolt", "shellIn", "pump", "pumpFwd", "checkOpen", "checkClose"]
+
+@derive(Copy)
+struct CueAt { cue: Cue, at: f64 }
+/// `index` into Model.clips, -1 when the model lacks it
+struct ClipInfo { index: i32 = -1, duration: f64 = 0.0, cues: Vec<CueAt> = [] }
+
+/// loose magazine, in magazine space: centre, long axis, radius, half length
+@derive(Copy)
+struct MagShape { c: core.V3, z: core.V3, r: f32, half: f32 }
+/// numbers of public/assets/weapons/ID.json
+struct Meta {
+    sight: core.V3 = core.V3 { x: 0.0, y: 0.07, z: 0.0 }
+    /// torch on the gun, gun space
+    lamp: core.V3 = core.V3 { x: 0.0, y: 0.0, z: -0.1 }
+    rest_p: core.V3 = core.V3 {}
+    rest_q: core.Quat = core.Quat {}
+    /// red dot: z of the lens and its radius
+    dot: Option<(f32, f32)> = .None
+    mag: Option<MagShape> = .None
+    clips: Vec<ClipInfo> = []
+}
+
+/// left-hand override in root space (grenade throw, ledge climb)
+struct Left {
+    w: f32 = 0.0
+    m: [f32; 16] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+    curl: f32 = 0.0
+    /// how far the shoulder follows the throw
+    lean: core.V3 = core.V3 { x: -0.03, y: -0.1, z: 0.1 }
+    /// absolute shoulder position; overrides lean
+    at: Option<core.V3> = .None
+}
+
+/// node indices of one side
+struct Side { arm: u64 = 0, elbow: u64 = 0, wrist: u64 = 0, hand: Vec<u32> = [] }
+/// a finger joint that can bend: `ax` closes the hand
+@derive(Copy)
+struct Joint { node: i32 = -1, ax: core.V3 = core.V3 {} }
+
+struct ViewModel {
+    /// index in engine.models / engine.instances
+    model: u32
+    inst: u32
+    meta: Meta
+    rest: Vec<f32> = []
+    local: Vec<f32> = []
+    snap: Vec<f32> = []
+    pose: Vec<f32> = []
+    fade: f64 = 0.0
+    fade_t: f64 = 0.0
+    clip: ClipId = ClipId.Idle
+    t: f64 = 0.0
+    rate: f64 = 1.0
+    playing: bool = false
+    /// slide or bolt node
+    action: i32 = -1
+    action_vec: core.V3 = core.V3 {}
+    /// 0 closed … 1 fully open
+    open: f32 = 0.0
+    trigger: f32 = 0.0
+    left: Left = Left {}
+    /// right-arm values, mirrored for the left, metres in root space
+    shoulder: core.V3 = core.V3 {}
+    /// left hand frame in wrist space (-Z fingers, +X thumb side, +Y back of hand) and the centre of its grip
+    palm_q: core.Quat = core.Quat {}
+    palm_p: core.V3 = core.V3 {}
+    sides: [Side; 2] = [Side {}, Side {}]
+    /// side * 10 + finger * 2 + joint
+    joints: [Joint; 20] = [Joint {}; 20]
+    /// the gun and everything on it
+    gun_set: Vec<u32> = []
+    gun: u64 = 0
+    mag: u64 = 0
+    muzzle: u64 = 0
+    eject: u64 = 0
+    light: u64 = 0
+    trigger_node: i32 = -1
+    dot_node: i32 = -1
+    lamp_node: i32 = -1
+    /// held shell: snaps between clips instead of flying through the air
+    slug: i32 = -1
+}
+
+fn read_meta(j: std.json.Value) -> Meta {
+    let m = Meta {}
+    let empty = std.json.Value.from_u64(0)
+    let nodes: std.json.Value = if j.get_view("nodes") is .Some(x) { x.to_owned() } else { empty.clone() }
+    m.sight = core.jv3(nodes, "sight", m.sight)
+    if j.get_view("gunNodes") is .Some(g) { m.lamp = core.jv3(g, "light", m.lamp) }
+    let r = core.jnums(j, "restGun")
+    if r.len() >= 7 {
+        m.rest_p = core.v3_from(r, 0)
+        m.rest_q = core.q_from(r, 3)
+    }
+    if j.get_view("dot") is .Some(d) && d.get_view("r").is_some() { m.dot = .Some((core.jnum(d, "z", 0.0), core.jnum(d, "r", 0.0))) }
+    if j.get_view("mag") is .Some(g) && g.get_view("r").is_some() {
+        m.mag = .Some(MagShape { c: core.jv3(g, "c", core.ZERO), z: core.jv3(g, "z", core.UP), r: core.jnum(g, "r", 0.01), half: core.jnum(g, "half", 0.05) })
+    }
+    for i in 0u64..13 {
+        let c = ClipInfo {}
+        if j.get_view("clips") is .Some(cs) && cs.get_view(CLIP_NAMES[i]) is .Some(x) {
+            c.duration = num64(x, "duration")
+            if x.get_view("events") is .Some(ev) {
+                for k in 0u64..9 {
+                    if ev.get_view(CUE_NAMES[k]).is_some() { c.cues.push(CueAt { cue: CUES[k], at: num64(ev, CUE_NAMES[k]) }) }
+                }
+                // in the order they happen
+                for a in 1..c.cues.len() {
+                    let b = a
+                    while b > 0 && c.cues[b].at < c.cues[b - 1].at {
+                        let q = c.cues[b]
+                        c.cues[b] = c.cues[b - 1]
+                        c.cues[b - 1] = q
+                        b = b - 1
+                    }
+                }
+            }
+        }
+        m.clips.push(move c)
+    }
+    m
+}
+fn num64(v: std.json.Value, key: str) -> f64 { if v.get_view(key) is .Some(x) { x.as_f64() ?? 0.0 } else { 0.0 } }
+
+fn index_or(m: model.Model, name: str, or: u64) -> u64 { m.find_node(name) ?? or }
+fn index_opt(m: model.Model, name: str) -> i32 { if m.find_node(name) is .Some(i) { i.to_i32() } else { -1 } }
+/// `i` and everything below it
+fn family(m: model.Model, i: u64, mut out: Vec<u32>) {
+    out.push(i.to_u32())
+    for k in m.nodes[i].children { family(m, k.to_u64(), mut out) }
+}
+
+/// `m` is `engine.models[slot].data`, loaded; `inst` a hidden viewmodel instance of it
+fn ViewModel.new(m: model.Model, slot: u32, inst: u32, move meta: Meta) -> ViewModel {
+    let v = ViewModel { model: slot, inst, meta: move meta }
+    let n = m.nodes.len()
+    v.rest = m.rest_local()
+    v.pose = Vec.filled(n * 16, 0.0)
+    for i in 0u64..13 { v.meta.clips[i].index = if m.find_clip(CLIP_NAMES[i]) is .Some(k) { k.to_i32() } else { -1 } }
+    v.gun = index_or(m, "gun", 0)
+    v.mag = index_or(m, "mag", v.gun)
+    v.muzzle = index_or(m, "muzzle", v.gun)
+    v.eject = index_or(m, "eject", v.gun)
+    v.light = index_or(m, "light", v.gun)
+    v.trigger_node = index_opt(m, "trigger")
+    v.dot_node = index_opt(m, "dot")
+    v.lamp_node = index_opt(m, "lamp")
+    v.slug = index_opt(m, "slug")
+    family(m, v.gun, mut v.gun_set)
+    for s in 0u64..2 {
+        let p: str = if s == 0 { "L_" } else { "R_" }
+        let side = Side { arm: index_or(m, "${p}arm", 0), elbow: index_or(m, "${p}elbow", 0), wrist: index_or(m, "${p}wrist", 0) }
+        family(m, side.wrist, mut side.hand)
+        v.sides[s] = move side
+    }
+    let idle = v.meta.clips[0].index
+    if idle >= 0 { model.sample_clip(m.clips[idle.to_u64()], 0.0, mut v.rest, false) }
+    v.local = v.rest.clone()
+    v.snap = v.rest.clone()
+    // how far the slide or bolt travels: the widest key of the clips that rack it. A bolt wins over a slide, as in the TypeScript game.
+    let slides: [str; 2] = ["slide", "bolt"]
+    for name in slides {
+        let a = index_opt(m, name)
+        if a < 0 { continue }
+        v.action = a
+        let o = a.to_u64() * model.PS
+        let racks: [u64; 2] = [ClipId.Fire.index(), ClipId.ReloadFull.index()]
+        for q in racks {
+            let ci = v.meta.clips[q].index
+            if ci < 0 { continue }
+            let best: f32 = 0.0
+            for c in m.clips[ci.to_u64()].channels {
+                if c.node.to_i32() != a || c.path != model.Path.T { continue }
+                for k in 0..c.times.len() {
+                    let d = core.v3_from(c.values, k * 3).sub(core.v3_from(v.rest, o))
+                    let l = d.length()
+                    if l > best {
+                        best = l
+                        v.action_vec = d
+                    }
+                }
+                break
+            }
+        }
+    }
+    let r: Vec<f32> = Vec.filled(n * 16, 0.0)
+    m.to_model_space(v.rest, mut r)
+    // hand frame
+    let w = core.m4_pos(r, v.sides[0].wrist * 16)
+    let f = core.m4_pos(r, index_or(m, "L_middle1", 0) * 16).sub(w).norm()
+    let x = core.m4_pos(r, index_or(m, "L_point1", 0) * 16).sub(core.m4_pos(r, index_or(m, "L_pink1", 0) * 16))
+    x = x.sub(f.mul(x.dot(f))).norm()
+    let y = f.neg().cross(x)
+    let frame: [f32; 16] = [x.x, x.y, x.z, 0.0, y.x, y.y, y.z, 0.0, 0.0 - f.x, 0.0 - f.y, 0.0 - f.z, 0.0, 0.0, 0.0, 0.0, 1.0]
+    v.palm_q = core.m4_quat(r, v.sides[0].wrist * 16).conj().mul(core.m4_quat(frame, 0))
+    v.palm_p = v.palm_q.rot(core.v3(0.006, -0.036, -0.082))
+    // finger joints and the axes that close the hand
+    let fingers: [str; 5] = ["thumb", "point", "middle", "ring", "pink"]
+    for s in 0u64..2 {
+        for i in 0u64..5 {
+            for j in 0u64..2 {
+                let p: str = if s == 0 { "L" } else { "R" }
+                let name = fingers[i].clone()
+                let node = index_opt(m, "${p}_${name}${j + 1}")
+                if node >= 0 { v.joints[s * 10 + i * 2 + j] = Joint { node, ax: curl_axis(m, r, node.to_u64()) } }
+            }
+        }
+    }
+    v.solve(m, core.m4_ident(), 0.0, 0.0)
+    v
+}
+/// across this bone and the next, in the joint's own space
+fn curl_axis(m: model.Model, r: [f32], n: u64) -> core.V3 {
+    let here = core.m4_pos(r, n * 16)
+    let a = here.sub(core.m4_pos(r, core.maxf(0.0, m.nodes[n].parent.to_f32()).to_u64() * 16)).norm()
+    let b: core.V3 = if m.nodes[n].children.is_empty() { a } else { core.m4_pos(r, m.nodes[n].children[0].to_u64() * 16).sub(here).norm() }
+    let w = a.cross(b)
+    if w.length() < 0.05 { w = core.m4_dir(r, n * 16, core.v3(0.0, 0.0, 1.0)) }
+    w = w.norm()
+    let o = n * 16
+    core.v3(core.v3_from(r, o).dot(w), core.v3_from(r, o + 4).dot(w), core.v3_from(r, o + 8).dot(w)).norm()
+}
+
+fn ViewModel.has(v: ViewModel, c: ClipId) -> bool { v.meta.clips[c.index()].index >= 0 }
+fn ViewModel.dur(v: ViewModel, c: ClipId) -> f64 { v.meta.clips[c.index()].duration }
+fn ViewModel.play(mut v: ViewModel, c: ClipId, rate: f64, fade: f64, from: f64) {
+    for i in 0..v.local.len() { v.snap[i] = v.local[i] }
+    v.fade = fade
+    v.fade_t = 0.0
+    v.clip = if v.has(c) { c } else { ClipId.Idle }
+    v.t = from
+    v.rate = rate
+    v.playing = c != ClipId.Idle
+}
+
+/// local pose of the fade: `snap` blended towards `local` by `w`, the held shell excepted
+fn ViewModel.cross_fade(mut v: ViewModel, w: f32) {
+    for i in 0..v.local.len() / model.PS {
+        if i.to_i32() == v.slug { continue }
+        let o = i * model.PS
+        for q in 0u64..3 {
+            v.local[o + q] = v.snap[o + q] + (v.local[o + q] - v.snap[o + q]) * w
+            v.local[o + 7 + q] = v.snap[o + 7 + q] + (v.local[o + 7 + q] - v.snap[o + 7 + q]) * w
+        }
+        let r = core.q_from(v.snap, o + 3).nlerp(core.q_from(v.local, o + 3), w)
+        put_quat(r, mut v.local, o + 3)
+    }
+}
+@inline fn put_quat(q: core.Quat, mut out: [f32], o: u64) {
+    out[o] = q.x
+    out[o + 1] = q.y
+    out[o + 2] = q.z
+    out[o + 3] = q.w
+}
+/// turns a joint in its own space
+@inline fn ViewModel.bend(mut v: ViewModel, node: u64, ax: core.V3, angle: f32) {
+    let o = node * model.PS + 3
+    put_quat(core.q_from(v.local, o).mul(core.q_axis(ax, angle)), mut v.local, o)
+}
+
+/// Poses everything into `pose` (root space). `d` = recoil and shake, applied to gun and hands about its own pivot.
+fn ViewModel.solve(mut v: ViewModel, m: model.Model, d: [f32; 16], time: f64, life: f32) {
+    for i in 0..v.rest.len() { v.local[i] = v.rest[i] }
+    let ci = v.meta.clips[v.clip.index()].index
+    if ci >= 0 && v.clip != ClipId.Idle { model.sample_clip(m.clips[ci.to_u64()], v.t.to_f32(), mut v.local, false) }
+    if v.fade_t < v.fade { v.cross_fade(core.smooth(0.0, 1.0, (v.fade_t / v.fade).to_f32())) }
+    if v.action >= 0 && v.open > 0.0 {
+        let o = v.action.to_u64() * model.PS
+        let rest = core.v3_from(v.rest, o)
+        let reach = v.action_vec.length()
+        let cur = core.v3_from(v.local, o).sub(rest).length() / (if reach > 0.0 { reach } else { 1.0 })
+        rest.mad(v.action_vec, core.maxf(cur, v.open)).put(mut v.local, o)
+    }
+    // finger life: independent slow noise, slight squeeze with the trigger, regrip pulses
+    for s in 0u64..2 {
+        let left = s == 0
+        for i in 0u64..5 {
+            let g = core.maxf(0.0, fbm(time * 0.31 + i.to_f64() * 0.07, if left { 40 } else { 60 }))
+            let grip = g * g * g * 6.0 * (if left { 1.1f32 } else { 0.5f32 })
+            for j in 1u64..3 {
+                let q = v.joints[s * 10 + i * 2 + j - 1]
+                if q.node < 0 { continue }
+                let a = (fbm(time * 0.9, (i * 5 + j).to_u32() + (if left { 100u32 } else { 200u32 })) * 0.9 + grip) * life
+                if !left && i == 1 { a = a + v.trigger * (if j == 1 { 5.0f32 } else { 13.0f32 }) }
+                if left && v.left.w > 0.0 { a = a + v.left.w * v.left.curl * (if i == 0 { 6.0f32 } else { 15.0f32 }) }
+                if a != 0.0 { v.bend(q.node.to_u64(), q.ax, a * core.DEG) }
+            }
+        }
+    }
+    if v.trigger_node >= 0 { v.bend(v.trigger_node.to_u64(), core.v3(1.0, 0.0, 0.0), v.trigger * 0.24) }
+    m.to_model_space(v.local, mut v.pose)
+    for i in v.gun_set {
+        let w = core.m4_mul(d, 0, v.pose, i.to_u64() * 16)
+        core.m4_put(w, mut v.pose, i.to_u64() * 16)
+    }
+    v.arm(0, d, v.left.w > 0.0)
+    v.arm(1, d, false)
+}
+
+/// puts a rotated bone at `p`
+@inline fn ViewModel.place(mut v: ViewModel, o: u64, q: core.Quat, p: core.V3) {
+    let w = core.m4_trs(p, q.mul(core.m4_quat(v.pose, o)), core.ONE)
+    core.m4_put(w, mut v.pose, o)
+}
+/// Two bones from the shoulder to the wrist, which rides on the gun; `free` lets the left hand follow `left` instead.
+fn ViewModel.arm(mut v: ViewModel, s: u64, d: [f32; 16], free: bool) {
+    let a = v.sides[s].arm * 16
+    let e = v.sides[s].elbow * 16
+    let w = v.sides[s].wrist * 16
+    let so = core.v3(if s == 1 { v.shoulder.x } else { 0.0 - v.shoulder.x }, v.shoulder.y, v.shoulder.z)
+    let s0 = core.m4_pos(v.pose, a)
+    let e0 = core.m4_pos(v.pose, e)
+    let sh = s0.add(so)
+    let el = e0.add(so.mul(0.75))
+    let wr = core.m4_pos(v.pose, w)
+    let l1 = s0.dist(e0)
+    let l2 = e0.dist(wr)
+    let ov = v.left.w
+    let h = core.m4_mul(d, 0, v.pose, w)
+    if free {
+        let q = core.m4_quat(h, 0).slerp(core.m4_quat(v.left.m, 0), ov)
+        h = core.m4_trs(core.m4_pos(h, 0).lerp(core.m4_pos(v.left.m, 0), ov), q, core.ONE)
+    }
+    let t = core.m4_pos(h, 0)
+    let s2 = sh
+    if free { s2 = if v.left.at is .Some(at) { sh.lerp(at, ov) } else { sh.add(v.left.lean.mul(ov)) } }
+    let dist = s2.dist(t)
+    if free {
+        // free hand: shorten the reach, never drag the open sleeve into view
+        let far = dist - (l1 + l2) * 0.985
+        if far > 0.0 {
+            t = t.add(s2.sub(t).norm().mul(far * ov))
+            t.put(mut h, 12)
+            dist = s2.dist(t)
+        }
+    }
+    let most = (l1 + l2) * 0.995
+    let least = (l1 - l2).abs() + 0.02
+    if dist > most {
+        s2 = s2.mad(t.sub(s2).norm(), dist - most)
+        dist = most
+    } else {
+        if dist < least { dist = least }
+    }
+    let dir = t.sub(s2).norm()
+    let x = (l1 * l1 - l2 * l2 + dist * dist) / (2.0 * dist)
+    let up = core.maxf(0.0, l1 * l1 - x * x).sqrt()
+    let pole = el.add(s2.sub(sh)).sub(s2)
+    pole = pole.sub(dir.mul(pole.dot(dir)))
+    pole = if pole.length() < 0.0001 { core.v3(0.0, -1.0, 0.0) } else { pole.norm() }
+    let e2 = s2.mad(dir, x).mad(pole, up)
+    let q1 = core.q_between(e0.sub(s0).norm(), e2.sub(s2).norm())
+    let ax = t.sub(e2).norm()
+    let q2 = core.q_between(wr.sub(e0).norm(), ax)
+    if free {
+        // spread the hand's twist along the forearm (radius over ulna) instead of wringing the cuff
+        let r = core.m4_quat(h, 0).mul(q2.mul(core.m4_quat(v.pose, w)).conj())
+        let tw = 2.0 * (r.x * ax.x + r.y * ax.y + r.z * ax.z).atan2(r.w)
+        q2 = core.q_axis(ax, tw.sin().atan2(tw.cos()) * 0.72).mul(q2)
+    }
+    let inv = core.m4_invert(v.pose, w)
+    v.place(a, q1, s2)
+    v.place(e, q2, e2)
+    let mv = core.m4_mul(h, 0, inv, 0)
+    for i in v.sides[s].hand {
+        let z = core.m4_mul(mv, 0, v.pose, i.to_u64() * 16)
+        core.m4_put(z, mut v.pose, i.to_u64() * 16)
+    }
+}
+
+/// Collimated red dot: slides the speck to where the ray from the eye to the sight axis at 60 m crosses the lens; hides it outside the glass.
+fn ViewModel.aim_dot(mut v: ViewModel, eye: core.V3, on: bool) {
+    let .Some(d) = v.meta.dot else { return }
+    if v.dot_node < 0 { return }
+    let g = v.gun * 16
+    let i = v.dot_node.to_u64() * 16
+    let c = core.v3(v.meta.sight.x, v.meta.sight.y, d.0).sub(v.meta.rest_p)
+    let e = core.m4_point(core.m4_invert(v.pose, g), 0, eye)
+    let k = (c.z - e.z) / (c.z - 60.0 - e.z)
+    let x = e.x + (c.x - e.x) * k
+    let y = e.y + (c.y - e.y) * k
+    let ok = on && e.z > c.z + 0.02 && core.hypot2(x - c.x, y - c.y) < d.1
+    let s: f32 = if ok { 1.0 } else { 0.0001 }
+    let l = core.m4_trs(core.v3(x, y, c.z), core.Q_IDENT, core.v3(s, s, s))
+    let w = core.m4_mul(v.pose, g, l, 0)
+    core.m4_put(w, mut v.pose, i)
+}
+/// root-space point of a node after `solve`
+@inline fn ViewModel.point(v: ViewModel, node: u64, p: core.V3) -> core.V3 { core.m4_point(v.pose, node * 16, p) }
+/// how far the clip turns the gun away from idle: camera effort
+fn ViewModel.gun_turn(v: ViewModel) -> core.Quat {
+    let o = v.gun * model.PS + 3
+    core.q_from(v.local, o).mul(core.q_from(v.rest, o).conj())
+}
+fn ViewModel.hide_node(mut v: ViewModel, node: i32, hide: bool) {
+    if node < 0 { return }
+    let s: f32 = if hide { 0.0001 } else { 1.0 }
+    let o = node.to_u64() * model.PS + 7
+    core.v3(s, s, s).put(mut v.rest, o)
+}
+/// true when `i` is `top` or hangs below it
+fn under(m: model.Model, i: u64, top: u64) -> bool {
+    let p = i.to_i32()
+    while p >= 0 {
+        if p.to_u64() == top { return true }
+        p = m.nodes[p.to_u64()].parent
+    }
+    false
+}
+struct Loose { pose: Vec<f32>, frame: [f32; 16], shape: MagShape }
+/// the magazine alone, long axis on Z about its centre: pose for the dropped one and its current root-space frame
+fn ViewModel.mag_only(v: ViewModel, m: model.Model) -> Option<Loose> {
+    let .Some(g) = v.meta.mag else { return .None }
+    if m.find_node("mag").is_none() { return .None }
+    let f = core.m4_trs(g.c, core.q_between(core.v3(0.0, 0.0, 1.0), g.z.norm()), core.ONE)
+    let frame = core.m4_mul(v.pose, v.mag * 16, f, 0)
+    let inv = core.m4_invert(frame, 0)
+    let pose = v.pose.clone()
+    for i in 0..m.nodes.len() {
+        if under(m, i, v.mag) { core.m4_put(core.m4_mul(inv, 0, v.pose, i * 16), mut pose, i * 16) } else {
+            for k in 0u64..15 { pose[i * 16 + k] = 0.0 }
+        }
+    }
+    .Some(Loose { pose, frame, shape: g })
+}
+/// pose for a dropped gun: arms collapsed, gun at the origin
+fn ViewModel.gun_only(v: ViewModel, m: model.Model) -> Vec<f32> {
+    let inv = core.m4_invert(v.pose, v.gun * 16)
+    let pose = v.pose.clone()
+    for i in 0..m.nodes.len() {
+        if under(m, i, v.gun) { core.m4_put(core.m4_mul(inv, 0, v.pose, i * 16), mut pose, i * 16) } else {
+            for k in 0u64..16 { pose[i * 16 + k] = 0.0 }
+            pose[i * 16 + 13] = -50.0
+            pose[i * 16 + 15] = 1.0
+        }
+    }
+    pose
+}

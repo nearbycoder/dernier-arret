@@ -1,0 +1,363 @@
+/// The CPU half of the particle system: slots, spawn records, emitters, falling drops, flash lights, fog puffs. The CPU only
+/// decides initial conditions, the GPU simulates. No browser calls here. Port of passes/particles.ts and fx/shared.ts.
+namespace fx
+
+const SORTED: u32 = 4096
+const SMALL: u32 = 12288
+const TOTAL: u32 = 16384
+const MAXSPAWN: u32 = 4096
+/// numbers per spawn record (112 bytes)
+const SSZ: u64 = 28
+/// "no floor below"
+const DEEP: f32 = -1000.0
+
+/// A light of a muzzle flash, spark or explosion. Point, no shadow, `soft` (near field 1/(d² + radius²)).
+@derive(Copy)
+pub struct Flash {
+    /// `intensity` is the peak: multiply by `gain`
+    pub light: core.Light
+    pub gain: f32
+    /// source radius for the light buffer
+    pub radius: f32
+    /// weak on the gun, the hands and smoke
+    pub muzzle: bool
+}
+/// for gfx.Lights.add_fx
+pub fn Flash.lamp(f: Flash) -> gfx.FxLight { gfx.FxLight { desc: f.light, radius: f.radius, soft: true, muzzle: f.muzzle } }
+@derive(Copy)
+struct Burning { f: Flash, t: f64 = 0.0, decay: f64, hold: f64 }
+
+/// short-lived extra fog density (gun smoke, explosions) lit by every light
+@derive(Copy)
+struct Puff { pos: core.V3, radius: f32, density: f32, decay: f32, grow: f32, rise: f32 }
+
+/// initial state of one particle
+@derive(Copy)
+struct P {
+    life: f32
+    s0: f32 = 0.0
+    /// below 0 = same as s0
+    s1: f32 = -1.0
+    rot: f32 = 0.0
+    spin: f32 = 0.0
+    col: core.V3 = core.ONE
+    a: f32 = 1.0
+    drag: f32 = 0.0
+    grav: f32 = 0.0
+    turb: f32 = 0.0
+    gain: f32 = 1.0
+    grow: f32 = 0.6
+    delay: f32 = 0.0
+    floor: f32 = -1000.0
+}
+@derive(Copy)
+struct Emitting {
+    used: bool = true
+    kind: core.EmitterKind
+    pos: core.V3
+    dir: core.V3
+    gain: f32 = 1.0
+    scale: f32
+    color: Option<core.V3>
+    t: f64
+    /// fractions of particles left over, one per `rate` slot; below 0 = not started
+    acc: [f64; 5] = [-1.0; 5]
+    next: f64
+    floor: f32 = 0.0
+    floor_known: bool = false
+}
+/// a drop that leaves a blood decal where it lands
+@derive(Copy)
+struct Falling { p: core.V3, v: core.V3, size: f32, t: f32 = 0.0 }
+@derive(Copy)
+struct Queued { kind: core.Fx, pos: core.V3, o: core.FxOpts }
+
+/// Fixed-size slot allocator that keeps live slots packed low: expiry time per slot, lowest free first
+struct Pool {
+    exp: Vec<f64>
+    base: u32
+    high: u64 = 0
+    cur: u64 = 0
+    /// no slot left until something expires: do not search again this frame
+    full: bool = false
+}
+fn Pool.new(base: u32, n: u32) -> Pool { Pool { exp: Vec.filled(n.to_u64(), 0.0), base } }
+/// slot, or 0xffffffff
+fn Pool.alloc(mut p: Pool, now: f64, until: f64) -> u32 {
+    if p.full { return 0xffffffff }
+    let n = p.exp.len()
+    let i = p.cur
+    for k in 0..n {
+        if i >= n { i = 0 }
+        if p.exp[i] <= now {
+            p.exp[i] = until
+            p.cur = i + 1
+            if i >= p.high { p.high = i + 1 }
+            return p.base + i.to_u32()
+        }
+        i += 1
+    }
+    p.full = true
+    0xffffffff
+}
+fn Pool.trim(mut p: Pool, now: f64) {
+    p.full = false
+    while p.high > 0 && p.exp[p.high - 1] <= now { p.high -= 1 }
+    let i: u64 = 0
+    while i < p.high && p.exp[i] > now { i += 1 }
+    p.cur = i
+}
+fn Pool.clear(mut p: Pool) {
+    for i in 0..p.exp.len() { p.exp[i] = 0.0 }
+    p.high = 0
+}
+
+pub struct Sim {
+    pub rng: core.Rng = core.Rng { seed: 1 }
+    cam: core.V3 = core.ZERO
+    /// simulated seconds
+    time: f64 = 0.0
+    /// the particles' own clock: its steps are at most 0.05 s
+    now: f64 = 0.0
+    seed: f64 = 0.0
+    /// share of small particles that is spawned
+    pub density: f32 = 1.0
+    sorted: Pool
+    small: Pool
+    /// spawn records for the GPU, `n_spawn` of them
+    pub spawn: Vec<f32>
+    pub n_spawn: u32 = 0
+    /// used length of the sorted and of the small pool
+    pub n_a: u32 = 0
+    pub n_b: u32 = 0
+    /// this frame's step for the shaders
+    pub step: f32 = 0.0
+    pub raw_dt: f32 = 0.0
+    queue: Vec<Queued> = []
+    ems: Vec<Emitting> = []
+    drops: Vec<Falling> = []
+    lights: Vec<Burning> = []
+    puffs: Vec<Puff> = []
+    /// puffs as the fog pass of this frame sees them: 16 * (xyz radius), then 16 densities
+    pub fog_puffs: [f32; 80] = [0.0; 80]
+    pub n_puffs: u32 = 0
+    /// rounds fired lately: follow-up shots add less smoke, or a long burst stacks into a bright ball
+    heat: f64 = 0.0
+    heat_t: f64 = 0.0
+    pub flashes: Vec<Flash> = []
+    pub decals: Vec<core.Decal> = []
+    /// the particle buffer still holds particles of the last run
+    pub stale: bool = false
+}
+pub fn Sim.new() -> Sim { Sim { sorted: Pool.new(0, SORTED), small: Pool.new(SORTED, SMALL), spawn: Vec.filled(MAXSPAWN.to_u64() * SSZ, 0.0) } }
+
+pub fn Sim.emit(mut s: Sim, kind: core.Fx, pos: core.V3, o: core.FxOpts) { s.queue.push(Queued { kind, pos, o }) }
+pub fn Sim.add_emitter(mut s: Sim, kind: core.EmitterKind, pos: core.V3, o: core.FxOpts) -> u32 {
+    let e = Emitting { kind, pos, dir: o.dir ?? core.UP, scale: o.scale, color: o.color, t: s.r().to_f64() * 20.0, next: s.r().to_f64() }
+    for i in 0..s.ems.len() {
+        if !s.ems[i].used {
+            s.ems[i] = e
+            return i.to_u32()
+        }
+    }
+    s.ems.push(e)
+    (s.ems.len() - 1).to_u32()
+}
+pub fn Sim.clear(mut s: Sim) {
+    s.sorted.clear()
+    s.small.clear()
+    s.n_spawn = 0
+    s.queue.clear()
+    s.drops.clear()
+    s.puffs.clear()
+    s.lights.clear()
+    s.flashes.clear()
+    s.decals.clear()
+    s.stale = true
+}
+
+// ── what the recipes use ──
+
+@inline fn Sim.r(mut s: Sim) -> f32 { s.rng.next() }
+@inline fn Sim.u(mut s: Sim, a: f32, b: f32) -> f32 { a + (b - a) * s.rng.next() }
+/// about normal, within ±2.4
+fn Sim.n(mut s: Sim) -> f32 { (s.r() + s.r() + s.r() + s.r() - 2.0) * 1.2 }
+fn Sim.sph(mut s: Sim) -> core.V3 {
+    let z = s.u(-1.0, 1.0)
+    let a = s.u(0.0, core.TAU)
+    let r = (1.0 - z * z).sqrt()
+    core.v3(r * a.cos(), z, r * a.sin())
+}
+/// direction inside a cone; spread 0 = axis, 1 = hemisphere
+fn Sim.cone(mut s: Sim, d: core.V3, spread: f32) -> core.V3 { d.mad(s.sph(), spread * s.r().sqrt()).norm() }
+/// a point inside a ball
+fn Sim.near(mut s: Sim, p: core.V3, r: f32) -> core.V3 { p.mad(s.sph(), r * s.r().cbrt()) }
+fn Sim.disc(mut s: Sim, p: core.V3, r: f32) -> core.V3 {
+    let a = s.u(0.0, core.TAU)
+    let q = r * s.r().sqrt()
+    core.v3(p.x + a.cos() * q, p.y, p.z + a.sin() * q)
+}
+
+/// spawns one particle, unless it is full
+fn Sim.p(mut s: Sim, k: u32, p: core.V3, v: core.V3, o: P) {
+    if s.n_spawn >= MAXSPAWN { return }
+    let big = is_sorted(k)
+    if !big && s.density < 1.0 && s.r() > s.density { return }
+    let until = s.now + o.delay.to_f64() + o.life.to_f64() + (if k == RAIN || k == DRIP { 0.4 } else { 0.05 })
+    let slot = if big { s.sorted.alloc(s.now, until) } else { s.small.alloc(s.now, until) }
+    if slot == 0xffffffff { return }
+    let i = s.n_spawn.to_u64() * SSZ
+    s.n_spawn += 1
+    s.seed = s.seed + 0.6180339887
+    if s.seed >= 1.0 { s.seed = s.seed - 1.0 }
+    let rec: [f32; 25] = [
+        p.x, p.y, p.z, 0.0 - o.delay, v.x, v.y, v.z, o.life, o.s0, if o.s1 < 0.0 { o.s0 } else { o.s1 }, o.rot, o.spin
+        o.col.x, o.col.y, o.col.z, o.a, o.drag, o.grav, o.turb, std.f32.from_bits(k), s.seed.to_f32(), o.floor, o.gain, o.grow, std.f32.from_bits(slot)
+    ]
+    for j in 0u64..25 { s.spawn[i + j] = rec[j] }
+}
+
+/// Short light: `intensity` peak candela, held for `hold` s, then exp decay (1/s). At most 6 alive, shadowless.
+fn Sim.light(mut s: Sim, pos: core.V3, color: core.V3, intensity: f32, range: f32, decay: f64, hold: f64, volumetric: f32) { s.flash(pos, color, intensity, range, decay, hold, volumetric, 0.1, false) }
+fn Sim.flash(mut s: Sim, pos: core.V3, color: core.V3, intensity: f32, range: f32, decay: f64, hold: f64, volumetric: f32, radius: f32, muzzle: bool) {
+    if s.lights.len() >= 6 { let _ = s.lights.try_remove(0) }
+    s.lights.push(Burning { f: Flash { light: core.Light { pos, color, intensity, range, volumetric }, gain: 1.0, radius, muzzle }, decay, hold })
+}
+fn Sim.puff(mut s: Sim, pos: core.V3, radius: f32, density: f32, decay: f32, grow: f32, rise: f32) {
+    // merge with a close one: sustained fire thickens the same cloud instead of flooding the list
+    for i in 0..s.puffs.len() {
+        let q = s.puffs[i]
+        if q.pos.dist(pos) < q.radius * 0.6 {
+            s.puffs[i].density = core.maxf(q.density, core.minf(q.density + density * 0.6, 0.12))
+            s.puffs[i].radius = core.maxf(q.radius, radius)
+            return
+        }
+    }
+    if s.puffs.len() >= 16 {
+        let k: u64 = 0
+        for i in 1u64..16 {
+            if s.puffs[i].density < s.puffs[k].density { k = i }
+        }
+        let _ = s.puffs.try_remove(k)
+    }
+    s.puffs.push(Puff { pos, radius, density, decay, grow, rise })
+}
+fn Sim.carrier(mut s: Sim, p: core.V3, v: core.V3, size: f32) {
+    if s.drops.len() < 160 { s.drops.push(Falling { p, v, size }) }
+}
+
+fn ray(phys: physics.World, o: core.V3, d: core.V3, max: f32) -> Option<core.RayHit> {
+    if phys.tri_count > 0 { return phys.raycast(o, d, max) }
+    // no physics yet: the station's floor planes and platform walls are enough
+    let ax = o.x.abs()
+    let y: f32 = if ax > 3.4 || (o.y > 0.6 && ax > 3.3) { 0.0 } else { -1.1 }
+    let t: f32 = if d.y < -0.0001 { (y - o.y) / d.y } else { -1.0 }
+    if t >= 0.0 && t < max { return .Some(core.RayHit { pos: core.v3(o.x + d.x * t, y, o.z + d.z * t), normal: core.UP, dist: t, surface: core.Surface.Concrete }) }
+    .None
+}
+fn floor_below(phys: physics.World, p: core.V3, max: f32) -> f32 { if ray(phys, p, core.v3(0.0, -1.0, 0.0), max) is .Some(h) { h.pos.y } else { DEEP } }
+
+// ── one frame ──
+
+/// `dt` may be 0 (paused)
+pub fn Sim.update(mut s: Sim, phys: physics.World, cam: core.V3, dt: f32) {
+    // what was emitted since the last frame
+    if s.queue.len() > 0 {
+        let q = std.mem.take(mut s.queue)
+        for b in q { s.start_burst(phys, b.kind, b.pos, b.o) }
+        q.clear()
+        s.queue = move q
+    }
+    s.flashes.clear()
+    for l in s.lights { s.flashes.push(l.f) }
+    s.step_puffs(dt)
+    let h = core.minf(dt, 0.05)
+    s.step = h
+    s.raw_dt = dt
+    s.now = s.now + (if dt > 0.05 { 0.05 } else { h.to_f64() })
+    s.sorted.trim(s.now)
+    s.small.trim(s.now)
+    if h > 0.0 {
+        s.cam = cam
+        s.step_lights(h.to_f64())
+        s.step_emitters(phys, h)
+        s.step_drops(phys, h)
+    }
+    s.n_a = s.sorted.high.to_u32()
+    s.n_b = s.small.high.to_u32()
+}
+fn Sim.step_puffs(mut s: Sim, dt: f32) {
+    s.time = s.time + dt.to_f64()
+    let i = s.puffs.len()
+    while i > 0 {
+        i -= 1
+        let p = s.puffs[i]
+        p.density = p.density * (0.0 - p.decay * dt).exp()
+        p.radius = p.radius + p.grow * dt
+        p.grow = p.grow * (-1.2 * dt).exp()
+        p.pos.y = p.pos.y + p.rise * dt
+        s.puffs[i] = p
+        if p.density < 0.004 { let _ = s.puffs.try_remove(i) }
+    }
+    s.n_puffs = s.puffs.len().to_u32()
+    for j in 0..s.puffs.len() {
+        let p = s.puffs[j]
+        p.pos.put(mut s.fog_puffs, j * 4)
+        s.fog_puffs[j * 4 + 3] = p.radius
+        s.fog_puffs[64 + j] = p.density
+    }
+}
+fn Sim.step_lights(mut s: Sim, dt: f64) {
+    let i = s.lights.len()
+    while i > 0 {
+        i -= 1
+        let l = s.lights[i]
+        let g: f64 = if l.t <= l.hold { 1.0 } else { (0.0 - (l.t - l.hold) * l.decay).exp() }
+        s.lights[i].f.gain = g.to_f32()
+        s.lights[i].t = l.t + dt
+        if g < 0.01 { let _ = s.lights.try_remove(i) }
+    }
+}
+fn Sim.step_emitters(mut s: Sim, phys: physics.World, dt: f32) {
+    for i in 0..s.ems.len() {
+        if !s.ems[i].used { continue }
+        s.ems[i].t = s.ems[i].t + dt.to_f64()
+        let e = s.ems[i]
+        if e.gain <= 0.0 || e.pos.dist(s.cam) > 55.0 { continue }
+        if !e.floor_known || e.kind == core.EmitterKind.BloodJet {
+            e.floor = floor_below(phys, e.pos, 12.0)
+            e.floor_known = true
+        }
+        s.run_emitter(phys, mut e, dt)
+        s.ems[i] = e
+    }
+}
+fn Sim.step_drops(mut s: Sim, phys: physics.World, dt: f32) {
+    let k = (-0.6 * dt).exp()
+    let i = s.drops.len()
+    while i > 0 {
+        i -= 1
+        let q = s.drops[i]
+        let sp = q.v.length()
+        let l = sp * dt
+        q.t = q.t + dt
+        if l > 0.00001 {
+            let dir = q.v.mul(1.0 / sp)
+            if ray(phys, q.p, dir, l + 0.02) is .Some(h) {
+                let drip = sp > 4.0 && dir.dot(h.normal).abs() < 0.55
+                // height 0 = by the picture's proportions
+                s.decals.push(core.Decal { kind: if drip { "blood_drip" } else { "blood_splat" }, pos: h.pos, normal: h.normal, size: core.v3(q.size * 2.0, 0.0, 0.0), rot: .Some(s.r() * 6.283), opacity: 0.95, grow_time: 0.08 })
+                let _ = s.drops.try_remove(i)
+                continue
+            }
+        }
+        if q.t > 2.5 {
+            let _ = s.drops.try_remove(i)
+            continue
+        }
+        q.p = q.p.mad(q.v, dt)
+        q.v.y = q.v.y - 9.8 * dt
+        q.v = q.v.mul(k)
+        s.drops[i] = q
+    }
+}
