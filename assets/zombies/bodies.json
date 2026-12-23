@@ -1,0 +1,268 @@
+[
+ {
+  "id": "brute",
+  "kinds": [
+   "brute"
+  ],
+  "lod0": "brute.glb",
+  "lod1": "brute_lod1.glb",
+  "scale": [
+   1.12,
+   1.18
+  ],
+  "girth": 1.16,
+  "clips": {},
+  "tris": {
+   "lod0": 19612,
+   "lod1": 6323,
+   "lod2": 2358
+  },
+  "parts": {
+   "body": "skin",
+   "cloth": "cloth",
+   "head_parts": "head",
+   "hair": "head"
+  },
+  "lod2": "brute_lod2.glb"
+ },
+ {
+  "id": "burnt",
+  "kinds": [
+   "burning"
+  ],
+  "lod0": "burnt.glb",
+  "lod1": "burnt_lod1.glb",
+  "scale": [
+   0.96,
+   1.03
+  ],
+  "girth": 1.0,
+  "clips": {},
+  "tris": {
+   "lod0": 18898,
+   "lod1": 5820,
+   "lod2": 2360
+  },
+  "parts": {
+   "body": "skin",
+   "cloth": "cloth",
+   "head_parts": "head",
+   "hair": "head"
+  },
+  "lod2": "burnt_lod2.glb"
+ },
+ {
+  "id": "coat",
+  "kinds": [
+   "walker"
+  ],
+  "lod0": "coat.glb",
+  "lod1": "coat_lod1.glb",
+  "scale": [
+   0.93,
+   0.99
+  ],
+  "girth": 1.0,
+  "clips": {},
+  "tris": {
+   "lod0": 20422,
+   "lod1": 6303,
+   "lod2": 2609
+  },
+  "parts": {
+   "body": "skin",
+   "cloth": "cloth",
+   "head_parts": "head",
+   "hair": "head"
+  },
+  "lod2": "coat_lod2.glb"
+ },
+ {
+  "id": "commuter",
+  "kinds": [
+   "walker"
+  ],
+  "lod0": "commuter.glb",
+  "lod1": "commuter_lod1.glb",
+  "scale": [
+   0.97,
+   1.05
+  ],
+  "girth": 1.0,
+  "clips": {},
+  "tris": {
+   "lod0": 20125,
+   "lod1": 6352,
+   "lod2": 2358
+  },
+  "parts": {
+   "body": "skin",
+   "cloth": "cloth",
+   "head_parts": "head",
+   "hair": "head"
+  },
+  "lod2": "commuter_lod2.glb"
+ },
+ {
+  "id": "crawler",
+  "kinds": [
+   "crawler"
+  ],
+  "lod0": "crawler.glb",
+  "lod1": "crawler_lod1.glb",
+  "scale": [
+   0.98,
+   1.05
+  ],
+  "girth": 1.0,
+  "clips": {},
+  "tris": {
+   "lod0": 21419,
+   "lod1": 6335,
+   "lod2": 2358
+  },
+  "parts": {
+   "body": "skin",
+   "cloth": "cloth",
+   "head_parts": "head",
+   "hair": "head"
+  },
+  "lod2": "crawler_lod2.glb"
+ },
+ {
+  "id": "medic",
+  "kinds": [
+   "walker"
+  ],
+  "lod0": "medic.glb",
+  "lod1": "medic_lod1.glb",
+  "scale": [
+   0.92,
+   0.97
+  ],
+  "girth": 1.0,
+  "clips": {},
+  "tris": {
+   "lod0": 20730,
+   "lod1": 6496,
+   "lod2": 2647
+  },
+  "parts": {
+   "body": "skin",
+   "cloth": "cloth",
+   "head_parts": "head",
+   "hair": "head"
+  },
+  "lod2": "medic_lod2.glb"
+ },
+ {
+  "id": "runner",
+  "kinds": [
+   "runner"
+  ],
+  "lod0": "runner.glb",
+  "lod1": "runner_lod1.glb",
+  "scale": [
+   0.97,
+   1.03
+  ],
+  "girth": 1.0,
+  "clips": {},
+  "tris": {
+   "lod0": 20155,
+   "lod1": 6382,
+   "lod2": 2359
+  },
+  "parts": {
+   "body": "skin",
+   "cloth": "cloth",
+   "head_parts": "head",
+   "hair": "head"
+  },
+  "lod2": "runner_lod2.glb"
+ },
+ {
+  "id": "screamer",
+  "kinds": [
+   "screamer"
+  ],
+  "lod0": "screamer.glb",
+  "lod1": "screamer_lod1.glb",
+  "scale": [
+   0.97,
+   1.03
+  ],
+  "girth": 1.0,
+  "clips": {},
+  "tris": {
+   "lod0": 20623,
+   "lod1": 6287,
+   "lod2": 2669
+  },
+  "parts": {
+   "body": "skin",
+   "cloth": "cloth",
+   "head_parts": "head",
+   "hair": "head"
+  },
+  "lod2": "screamer_lod2.glb"
+ },
+ {
+  "id": "teen",
+  "kinds": [
+   "runner",
+   "walker"
+  ],
+  "lod0": "teen.glb",
+  "lod1": "teen_lod1.glb",
+  "scale": [
+   0.93,
+   0.98
+  ],
+  "girth": 1.0,
+  "clips": {
+   "run": [
+    "run_1",
+    "run_3"
+   ]
+  },
+  "tris": {
+   "lod0": 20123,
+   "lod1": 6345,
+   "lod2": 2360
+  },
+  "parts": {
+   "body": "skin",
+   "cloth": "cloth",
+   "head_parts": "head",
+   "hair": "head"
+  },
+  "lod2": "teen_lod2.glb"
+ },
+ {
+  "id": "worker",
+  "kinds": [
+   "walker"
+  ],
+  "lod0": "worker.glb",
+  "lod1": "worker_lod1.glb",
+  "scale": [
+   0.99,
+   1.06
+  ],
+  "girth": 1.04,
+  "clips": {},
+  "tris": {
+   "lod0": 19930,
+   "lod1": 6485,
+   "lod2": 2359
+  },
+  "parts": {
+   "body": "skin",
+   "cloth": "cloth",
+   "head_parts": "head",
+   "hair": "head"
+  },
+  "lod2": "worker_lod2.glb"
+ }
+]

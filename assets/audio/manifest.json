@@ -1,0 +1,49 @@
+{
+ "version": "01c601a4f7",
+ "banks": [
+  {
+   "name": "guns",
+   "url": "guns.pak",
+   "bytes": 1133548,
+   "core": 1
+  },
+  {
+   "name": "foley",
+   "url": "foley.pak",
+   "bytes": 1891094,
+   "core": 1
+  },
+  {
+   "name": "ui",
+   "url": "ui.pak",
+   "bytes": 1573331,
+   "core": 1
+  },
+  {
+   "name": "zombies",
+   "url": "zombies.pak",
+   "bytes": 3294648
+  },
+  {
+   "name": "world",
+   "url": "world.pak",
+   "bytes": 4947605
+  },
+  {
+   "name": "music",
+   "url": "music.pak",
+   "bytes": 7504780
+  },
+  {
+   "name": "ir",
+   "url": "ir.pak",
+   "bytes": 289810,
+   "core": 1
+  }
+ ],
+ "music": {
+  "eighth": 7280,
+  "bar": 87360,
+  "bars": 16
+ }
+}
