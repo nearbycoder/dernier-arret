@@ -43,7 +43,7 @@ Kills build a combo that multiplies everything (up to ×25). Headshots, melee ki
 The leaderboard on the hosted version is yours alone: it is stored in your browser. Run the game locally and everyone on that computer shares one.
 
 ## Run it yourself
-You need Blood 0.0.19, a clang that can target wasm32 and wasm-ld ([details](blood/README.md)).
+You need Blood 0.0.24, a clang that can target wasm32 and wasm-ld ([details](blood/README.md)).
 
 ```sh
 git clone --depth 1 https://github.com/nearbycoder/dernier-arret

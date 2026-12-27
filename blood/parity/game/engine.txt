@@ -70,6 +70,7 @@ pub struct Engine {
     pub gpu: gfx.Gpu = gfx.Gpu {}
     /// why the last step answered Failed
     pub error: str = ""
+    pub skip: Vec<str> = []
 }
 
 pub fn Engine.new(quality: core.Quality, render_scale: f32) -> Engine { Engine { quality, render_scale } }
@@ -125,6 +126,10 @@ pub fn Engine.add_emitter(mut e: Engine, kind: core.EmitterKind, pos: core.V3, o
 pub fn Engine.remove_emitter(mut e: Engine, id: u32) { e.emitters[id.to_u64()].used = false }
 pub fn Engine.set_quality(mut e: Engine, q: core.Quality) needs { host.Js } { e.quality = q }
 /// after `render_scale` changed
+pub fn Engine.pin_resolution(mut e: Engine, on: bool, f: f64) {}
+pub fn Engine.tune(mut e: Engine, i: u64, v: f32) {}
+pub fn Engine.aim(mut e: Engine, hz: i32) {}
+pub fn Engine.pass_json(e: Engine) -> str { "{}" }
 pub fn Engine.resize(mut e: Engine) needs { host.Js } {}
 /// dt = scaled time, real_dt = wall time. `phys` lets blood drops land on real geometry.
 pub fn Engine.render(mut e: Engine, phys: physics.World, dt: f32, real_dt: f32) needs { host.Js } {

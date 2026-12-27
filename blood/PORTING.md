@@ -52,7 +52,7 @@ blood/tools/w.sh PKG play work/blood/play-X  # whole game + pack; serve: DA_DB=â
 blood/tools/w.sh PKG publish                 # makes your version the one others build against; refused unless the whole game checks
 ```
 
-Before publishing, also run `wasm app /path/x.wasm` once: a few things pass `check` but not the WebAssembly build (`view str` in a `const`, for one).
+Before publishing, also run `wasm app /path/x.wasm` once: a few things may pass `check` but not the WebAssembly build (`view str` in a `const` did in 0.0.19; the `check` of 0.0.24 refuses it).
 
 Publish early (types and signatures first), then whenever something works.
 
@@ -64,7 +64,7 @@ Keep every check short (about a minute), run independent ones side by side, and 
 
 Rules: no git commits, no pushes, nothing published, nothing sent to any outside service, no new downloads. Work only in your packages, `parity/YOURS`, `work/blood/YOURS`. Do not delete anything you did not make.
 
-## Blood 0.0.19, as met here
+## Blood 0.0.24, as met here
 
 - Method = `fn Type.name(x: Type, ..)`; there is no `self`. Call-site: `mut` is needed for `mut` arguments, not for the receiver.
 - `let` is mutable. No `let mut`. No `as`: `x.to_f32()`. One statement per line; commas or newlines between struct fields and match arms.
