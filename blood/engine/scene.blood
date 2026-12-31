@@ -367,7 +367,7 @@ fn Scene.attach(mut s: Scene, i: u64, it: Instance) {
         let sk = s.nodes[slot.to_u64()].skinned
         let prim = s.nodes[slot.to_u64()].prim
         let key = (((it.model.to_u64() * 4096 + prim.to_u64()) * 16 + (page + 1).to_u64()) * 8 + (if is_static { 4u64 } else { 0u64 }) + (if vm { 2u64 } else { 0u64 }) + (if diss { 1u64 } else { 0u64 })) * 33554432 + (if sk { slot.to_u64() + 1 } else { 0u64 })
-        let b: u64 = if s.by_key.get_view(key) is .Some(x) { x.to_owned() } else { NONE }
+        let b: u64 = if s.by_key.get_view(key) is .Some(x) { x } else { NONE }
         if b == NONE {
             let mat = s.gm[m].prims[prim.to_u64()].mat
             let mt = s.mats_look(mat)

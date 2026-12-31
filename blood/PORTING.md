@@ -64,7 +64,7 @@ Keep every check short (about a minute), run independent ones side by side, and 
 
 Rules: no git commits, no pushes, nothing published, nothing sent to any outside service, no new downloads. Work only in your packages, `parity/YOURS`, `work/blood/YOURS`. Do not delete anything you did not make.
 
-## Blood 0.0.24, as met here
+## Blood 0.0.28, as met here
 
 - Method = `fn Type.name(x: Type, ..)`; there is no `self`. Call-site: `mut` is needed for `mut` arguments, not for the receiver.
 - `let` is mutable. No `let mut`. No `as`: `x.to_f32()`. One statement per line; commas or newlines between struct fields and match arms.
@@ -74,7 +74,7 @@ Rules: no git commits, no pushes, nothing published, nothing sent to any outside
 - `v[i].field = x` writes in place; `let r = v[i]` is a read view for structs that are not `Copy`. You cannot hold a view of `v` while writing to `v`: copy the numbers out, or index each time. Sibling fields (`cx.rng`, `cx.engine.lamps`) can be borrowed at the same time; a `mut cx` call borrows all of it.
 - `@derive(Copy)` for small plain structs (needs all fields Copy). `==` needs `Eq`. Enums inside `const` need full names (`Weapon.Pistol`).
 - `Option`: `if o is .Some(x) { }`, `let .Some(x) = o else { return }`, `o ?? d`; assign `.Some(v)`, `.None`.
-- `x.to_owned()` turns `Option<view T>` payloads into owners; `s[a..b].clone()` for text. In an `if … else` expression both sides must be owners.
+- Use `x.to_owned()` for borrowed payloads such as JSON values. For a map of `u64`, `get_view` and `get_view_str` already give you a number to use directly. Use `s[a..b].clone()` for text. In an `if … else` expression both sides must be owners.
 - Failing std calls: `try { f()? } catch { _ => fallback }`; `v.try_pop()` gives an Option.
 - Closures `{ x => … }` may read and change the locals around them, but only as direct call arguments.
 - Strings: `"$name ${expr}"`, `\"`; build with `s.push(..)`. `str` passes where `[u8]` is wanted.

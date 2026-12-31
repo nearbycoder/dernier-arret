@@ -1,13 +1,13 @@
 # DERNIER ARRÊT in Blood
 
-The game of [`src/`](../src) (TypeScript), rewritten in [Blood](https://blood-lang.org) 0.0.24 and compiled to one WebAssembly file. Same assets, same rules, same picture, less work for the graphics chip.
+The game of [`src/`](../src) (TypeScript), rewritten in [Blood](https://blood-lang.org) 0.0.28 and compiled to one WebAssembly file. Same assets, same rules, same picture, less work for the graphics chip.
 
 ```sh
 blood/build.sh          # game + server, about 10 s
 blood/out/server        # opens http://localhost:4173
 ```
 
-You need Blood 0.0.24 (`BL`), a clang that can target wasm32 (`WASM_CC`) and wasm-ld (`WASM_LD`). `blood/build.sh --release` makes `blood/out/game` a folder that any static host can serve.
+You need Blood 0.0.28 (`BL`), a clang that can target wasm32 (`WASM_CC`) and wasm-ld (`WASM_LD`). `blood/build.sh --release` makes `blood/out/game` a folder that any static host can serve.
 
 | folder | what |
 |---|---|
@@ -28,6 +28,6 @@ The game follows the display. Above about 100 Hz it aims at 120 frames a second:
 
 How it is put together, and what to know about Blood when changing it: [PORTING.md](PORTING.md).
 
-Tests: `blood/tools/w.sh PACKAGE test` runs the native ones (`core physics zbody weapons game`; in `server`: `blood test .`). Each folder in `parity/` has its own `run.mjs` or `build.sh`.
+From `blood/`, run `blood test PACKAGE` for each of `core`, `physics`, `zbody`, `weapons`, and `game`. Run `(cd server && blood test .)` for the server tests. Each folder in `parity/` has its own `run.mjs` or `build.sh`.
 
 Blood is a pre-alpha language: `workspace.blood` pins the compiler version on purpose.

@@ -105,7 +105,7 @@ fn chunks(pos: [f32], idx: [u32], mn: core.V3, mx: core.V3) -> Vec<Piece> {
 
 /// index of the list that belongs to `key`, made on first use; lists keep the order in which keys appeared
 fn slot_for(mut at: Map<u64, u64>, mut lists: Vec<Vec<u32>>, key: u64) -> u64 {
-    if at.get_view(key) is .Some(x) { return x.to_owned() }
+    if at.get_view(key) is .Some(x) { return x }
     let k = lists.len()
     at.insert(key, k)
     lists.push([])

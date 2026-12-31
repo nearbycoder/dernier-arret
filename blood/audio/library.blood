@@ -45,7 +45,7 @@ struct Library {
 }
 
 fn Library.find(l: Library, key: str) -> Option<u64> {
-    if l.index.get_view_str(key) is .Some(i) { .Some(i.to_owned()) } else { .None }
+    if l.index.get_view_str(key) is .Some(i) { .Some(i) } else { .None }
 }
 
 /// takes over the blob: the clips are cut out of it for as long as the game runs
